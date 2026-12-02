@@ -2,14 +2,14 @@ name: Quantitative Multi-Asset Signal Bot
 
 on:
   schedule:
-    # Live scan + /check polling setiap 5 menit
-    - cron: "*/5 * * * *"
+    # Run every 15 minutes aligned to 15m candle close (+1m buffer for exchange bar settlement)
+    - cron: "1,16,31,46 * * * *"
   workflow_dispatch:
     inputs:
       mode:
-        description: "Execution mode (live | backtest | both | check)"
+        description: "Execution mode"
         required: true
-        default: "live"
+        default: "backtest"
         type: choice
         options:
           - live
@@ -17,24 +17,23 @@ on:
           - both
           - check
 
-concurrency:
-  # Mencegah race condition pada SQLite saat cron berjalan bersamaan
-  group: quant-signal-bot-state
-  cancel-in-progress: false
-
 permissions:
   contents: write
 
 jobs:
-  run-bot:
+  run-signal-bot:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: ${{ github.workspace }}
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
-        with:
-          fetch-depth: 1
+
+      - name: Verify bot.py exists at workspace root
+        run: |
+          test -f bot.py || { echo "ERROR: bot.py missing from repository root"; ls -la; exit 2; }
 
       - name: Set up Python 3.11
         uses: actions/setup-python@v5
@@ -42,29 +41,40 @@ jobs:
           python-version: "3.11"
           cache: "pip"
 
-      - name: Install dependencies
+      - name: Install Python dependencies
         run: |
           python -m pip install --upgrade pip
           pip install -r requirements.txt
 
-      - name: Run Quantitative Signal Bot
+      - name: Restore bot state cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            trading_signals_v4_2.db
+            calibrated_params_v4_2.json
+          key: bot-state-${{ github.ref_name }}-${{ github.run_id }}
+          restore-keys: |
+            bot-state-${{ github.ref_name }}-
+
+      - name: Execute bot
         env:
+          MODE: ${{ github.event.inputs.mode || 'live' }}
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
-          BOT_BALANCE: ${{ secrets.BOT_BALANCE || '10000.0' }}
+          TWELVEDATA_API_KEY: ${{ secrets.TWELVEDATA_API_KEY }}
+          BOT_BALANCE: ${{ vars.BOT_BALANCE || '10000.0' }}
         run: |
-          MODE="${{ github.event.inputs.mode || 'live' }}"
+          set -euo pipefail
           python bot.py --mode "$MODE"
 
-      - name: Persist SQLite State & Calibrated Params
+      - name: Upload backtest & diagnostic artifacts
         if: always()
-        run: |
-          git config user.name "github-actions[bot]"
-          git config user.email "github-actions[bot]@users.noreply.github.com"
-          git add -f trading_signals.db calibrated_params.json backtest_performance_v3.png 2>/dev/null || true
-          if ! git diff --staged --quiet; then
-            git commit -m "chore(state): update signals db & params [skip ci]"
-            git pull --rebase origin "${{ github.ref_name }}" || true
-            git push
-          fi
+        uses: actions/upload-artifact@v4
+        with:
+          name: bot-artifacts-${{ github.run_number }}
+          path: |
+            calibrated_params_v4_2.json
+            backtest_performance_v4_2.png
+            trading_signals_v4_2.db
+          if-no-files-found: ignore
