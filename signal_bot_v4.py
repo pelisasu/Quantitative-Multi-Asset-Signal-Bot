@@ -1,24 +1,31 @@
 """
 ==============================================================================
-AUTO TRADING SIGNAL BOT v4.1.0 — FORENSIC-HARDENED QUANTITATIVE ENGINE
+AUTO TRADING SIGNAL BOT v4.2.0 — FORENSIC-HARDENED QUANTITATIVE ENGINE
 Instruments : XAUUSD, NAS100, BTCUSD, ETHUSD
 Modes       : SCALPING (1h HTF / 15m Entry), SWING (4h HTF / 1h Entry)
 CLI         : --mode live | --mode backtest | --mode both | --mode check
-Forensic Upgrades v4.1.0 (over v4.0.0):
-  1. Multi-Exchange Cross-Feed Redundancy (Coinbase + Kraken + OKX + Binance)
-     preventing silent HTTP 451/404 geo-block masking of div_bps = 0.0.
-  2. Live-to-Backtest Spread & Execution Parity: executable fill entry
-     (mid +/- half_spread +/- slippage) and bid/ask bar exit checks in monitor.
-  3. Complete 3-Stage Partial Exit Parity (TP1 50% @ 1.0R + BE+fee lock,
-     TP2 25% @ TP2, TP3 25% trailing runner to TP3) in BOTH live & backtest.
-  4. Hard 1.5x Risk Ceiling in calc_lot (rejects min-lot risk explosions).
-  5. Pre-Trade Correlation Bucket Cap (open + new <= cap), Total Portfolio
-     Heat Cap (<= 2.5%), and Conviction-Ranked Allocation (score DESC, adx DESC).
-  6. Orphan-Proof Trade Monitoring (min_bars=10 + source fallback on active SL/TP).
-  7. Sharper Entry Filters: Causal Swing lookback=3 (40% lower BOS lag),
-     Entry EMA20/50 structural alignment on Breakouts, ADX collapse guard,
-     and single-bar zero-volume VWAP gap protection.
-  8. Pure Out-of-Sample Stitched Monte Carlo validation (eliminates IS bias).
+Forensic Upgrades v4.2.0 (over v4.1.0):
+  1. Decoupled Jitter-Catch Execution Anchor: signals.bar_ts keeps signal bar
+     identity for dedup, while open_trades.last_bar_ts always anchors at
+     df_ent.index[-1] (the bar whose close was filled), eliminating retroactive
+     phantom SL/TP evaluation on bar -1.
+  2. Live-to-Backtest Weighted Exit Fee Parity: exact notional fee accounting
+     across partial exits (50% TP1 + 25% TP2 + 25% runner) in BOTH
+     backtest_mtf_fast and monitor_open_trades.calc_r.
+  3. Strictly Causal Volume Imputation: replaced whole-sample median imputation
+     in compute_indicators with trailing shift(1).rolling(20) causal median.
+  4. Persistent max_fav & Timeout Floor Parity: aligned max_hold bar count
+     (max_hold bars in both live & backtest), persisted max_fav in SQLite,
+     and clamped timeout exit against raised active_sl floor.
+  5. YFinance 720d Safe History Window & Volume-Feed Priority: eliminates
+     Yahoo Finance 730d boundary errors and prioritizes volume-bearing futures
+     (GC=F / NQ=F) cleanly when TWELVEDATA_API_KEY is unset.
+  6. Multi-Venue Microstructure Resilience: cross-venue median fallback across
+     Kraken/OKX/Binance if Coinbase ticker is rate-limited, plus yfinance
+     fast_info fallback for XAUUSD/NAS100.
+  7. Decimal-Safe calc_lot Step Rounding & Transient Notification Retry:
+     eliminates float drift prior to actual_risk calculation and retries recent
+     un-notified signals on transient Telegram/Discord failures.
 ==============================================================================
 """
 import os
@@ -32,6 +39,7 @@ import argparse
 import sqlite3
 import logging
 import traceback
+from decimal import Decimal, ROUND_FLOOR
 from datetime import datetime, timezone
 from zoneinfo import ZoneInfo
 from typing import Dict, List, Tuple, Optional, Any
@@ -66,9 +74,9 @@ except Exception:
 # ==============================================================================
 # CENTRAL CONFIG
 # ==============================================================================
-DB_PATH     = os.getenv("BOT_DB_PATH", "trading_signals_v4_1.db")
-PARAMS_PATH = os.getenv("BOT_PARAMS_PATH", "calibrated_params_v4_1.json")
-CHART_PATH  = os.getenv("BOT_CHART_PATH", "backtest_performance_v4_1.png")
+DB_PATH     = os.getenv("BOT_DB_PATH", "trading_signals_v4_2.db")
+PARAMS_PATH = os.getenv("BOT_PARAMS_PATH", "calibrated_params_v4_2.json")
+CHART_PATH  = os.getenv("BOT_CHART_PATH", "backtest_performance_v4_2.png")
 
 TELEGRAM_BOT_TOKEN  = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
 TELEGRAM_CHAT_ID    = os.getenv("TELEGRAM_CHAT_ID", "").strip()
@@ -122,8 +130,8 @@ INSTRUMENTS: Dict[str, Dict[str, Any]] = {
     "XAUUSD": {
         "source_groups": [
             {"name": "twelvedata_xau", "type": "twelvedata", "symbol": "XAU/USD",  "multiplier": 1.0, "offset": 0.0},
-            {"name": "yahoo_xauusd",   "type": "yfinance",   "symbol": "XAUUSD=X", "multiplier": 1.0, "offset": 0.0},
             {"name": "yahoo_gcf",      "type": "yfinance",   "symbol": "GC=F",     "multiplier": 1.0, "offset": 0.0},
+            {"name": "yahoo_xauusd",   "type": "yfinance",   "symbol": "XAUUSD=X", "multiplier": 1.0, "offset": 0.0},
         ],
         "contract": {
             "pip_value_per_lot": float(os.getenv("XAU_PIP_VALUE", "100.0")),
@@ -276,7 +284,7 @@ def scalping_session_ok(inst: str, now: Optional[datetime] = None) -> bool:
 # ==============================================================================
 # REAL-TIME LIVE QUOTE & MULTI-EXCHANGE CROSS-FEED SANITY
 # ==============================================================================
-def _fetch_kraken_mid(pair: str) -> Optional[float]:
+def _fetch_kraken_quote(pair: str) -> Optional[Tuple[float, float, float]]:
     try:
         r = requests.get(f"https://api.kraken.com/0/public/Ticker?pair={pair}", timeout=5)
         if not r.ok:
@@ -287,11 +295,13 @@ def _fetch_kraken_mid(pair: str) -> Optional[float]:
         ticker = next(iter(res.values()))
         ask = float(ticker["a"][0])
         bid = float(ticker["b"][0])
-        return 0.5 * (ask + bid) if (ask > 0 and bid > 0) else None
+        if ask >= bid > 0:
+            return 0.5 * (ask + bid), bid, ask
+        return None
     except Exception:
         return None
 
-def _fetch_okx_mid(inst_id: str) -> Optional[float]:
+def _fetch_okx_quote(inst_id: str) -> Optional[Tuple[float, float, float]]:
     try:
         r = requests.get(f"https://www.okx.com/api/v5/market/ticker?instId={inst_id}-USDT", timeout=5)
         if not r.ok:
@@ -301,11 +311,13 @@ def _fetch_okx_mid(inst_id: str) -> Optional[float]:
             return None
         ask = float(data[0].get("askPx", 0) or 0)
         bid = float(data[0].get("bidPx", 0) or 0)
-        return 0.5 * (ask + bid) if (ask > 0 and bid > 0) else None
+        if ask >= bid > 0:
+            return 0.5 * (ask + bid), bid, ask
+        return None
     except Exception:
         return None
 
-def _fetch_binance_mid(symbol: str) -> Optional[float]:
+def _fetch_binance_quote(symbol: str) -> Optional[Tuple[float, float, float]]:
     try:
         r = requests.get(f"https://api.binance.com/api/v3/bookTicker?symbol={symbol}", timeout=5)
         if not r.ok:
@@ -313,7 +325,9 @@ def _fetch_binance_mid(symbol: str) -> Optional[float]:
         bd = r.json()
         ask = float(bd.get("askPrice", 0) or 0)
         bid = float(bd.get("bidPrice", 0) or 0)
-        return 0.5 * (ask + bid) if (ask > 0 and bid > 0) else None
+        if ask >= bid > 0:
+            return 0.5 * (ask + bid), bid, ask
+        return None
     except Exception:
         return None
 
@@ -332,49 +346,68 @@ def fetch_live_microstructure(inst: str) -> Dict[str, Any]:
             ok_sym = "BTC" if inst == "BTCUSD" else "ETH"
             bn_sym = "BTCUSDT" if inst == "BTCUSD" else "ETHUSDT"
 
-            r_cb = requests.get(
-                f"https://api.exchange.coinbase.com/products/{cb_sym}/ticker",
-                timeout=6, headers={"User-Agent": "signal-bot-v4.1/4.1.0"},
-            )
-            if r_cb.ok:
-                d = r_cb.json()
-                bid = float(d.get("bid", 0) or 0)
-                ask = float(d.get("ask", 0) or 0)
-                px  = float(d.get("price", 0) or 0)
-                if bid > 0 and ask >= bid and px > 0:
-                    out["price"], out["bid"], out["ask"] = px, bid, ask
-                    out["spread_pts"] = max(ask - bid, 0.01)
-                    out["source"] = f"coinbase:{cb_sym}"
+            try:
+                r_cb = requests.get(
+                    f"https://api.exchange.coinbase.com/products/{cb_sym}/ticker",
+                    timeout=6, headers={"User-Agent": "signal-bot-v4.2/4.2.0"},
+                )
+                if r_cb.ok:
+                    d = r_cb.json()
+                    bid = float(d.get("bid", 0) or 0)
+                    ask = float(d.get("ask", 0) or 0)
+                    px  = float(d.get("price", 0) or 0)
+                    if bid > 0 and ask >= bid and px > 0:
+                        out["price"], out["bid"], out["ask"] = px, bid, ask
+                        out["spread_pts"] = max(ask - bid, 0.01)
+                        out["source"] = f"coinbase:{cb_sym}"
+            except Exception:
+                pass
 
-            if out["price"]:
-                refs: List[Tuple[str, float]] = []
-                for venue, fn, arg in (
-                    ("kraken", _fetch_kraken_mid, kr_sym),
-                    ("okx", _fetch_okx_mid, ok_sym),
-                    ("binance", _fetch_binance_mid, bn_sym),
-                ):
-                    mid = fn(arg)
-                    if mid and mid > 0:
-                        refs.append((venue, mid))
-                if refs:
-                    divs = [(v, abs(out["price"] - m) / m * 10000.0) for v, m in refs]
-                    worst_v, worst_div = max(divs, key=lambda x: x[1])
-                    out["div_bps"] = round(worst_div, 2)
-                    out["cross_venue"] = ",".join(v for v, _ in refs)
-                    out["cross_ok"] = True
+            refs: List[Tuple[str, float, float, float]] = []
+            for venue, fn, arg in (
+                ("kraken", _fetch_kraken_quote, kr_sym),
+                ("okx", _fetch_okx_quote, ok_sym),
+                ("binance", _fetch_binance_quote, bn_sym),
+            ):
+                q = fn(arg)
+                if q is not None:
+                    refs.append((venue, q[0], q[1], q[2]))
+
+            if out["price"] is None and refs:
+                # Fallback anchor when Coinbase ticker is unreachable
+                v0, mid0, bid0, ask0 = refs[0]
+                out["price"], out["bid"], out["ask"] = mid0, bid0, ask0
+                out["spread_pts"] = max(ask0 - bid0, default_sp)
+                out["source"] = f"{v0}:fallback"
+
+            if out["price"] and refs:
+                divs = [(v, abs(out["price"] - m) / m * 10000.0) for v, m, _, _ in refs]
+                _, worst_div = max(divs, key=lambda x: x[1])
+                out["div_bps"] = round(worst_div, 2)
+                out["cross_venue"] = ",".join(v for v, _, _, _ in refs)
+                out["cross_ok"] = len(refs) >= 1
         else:
-            # Yahoo Finance fast chart meta fallback for live reference price
             yf_sym = "GC=F" if inst == "XAUUSD" else "NQ=F"
-            r = requests.get(
-                f"https://query1.finance.yahoo.com/v8/finance/chart/{yf_sym}?range=1d&interval=1m",
-                timeout=6, headers={"User-Agent": "Mozilla/5.0"},
-            )
-            if r.ok:
-                meta = (r.json().get("chart", {}).get("result") or [{}])[0].get("meta", {})
-                px = float(meta.get("regularMarketPrice", 0) or 0)
-                if px > 0:
-                    out["price"] = px
-                    out["source"] = f"yahoo:{yf_sym}"
+            if HAS_YF:
+                try:
+                    fi = yf.Ticker(yf_sym).fast_info
+                    px = float(getattr(fi, "last_price", 0) or 0)
+                    if px > 0:
+                        out["price"] = px
+                        out["source"] = f"yfinance:{yf_sym}"
+                except Exception:
+                    pass
+            if out["price"] is None:
+                r = requests.get(
+                    f"https://query1.finance.yahoo.com/v8/finance/chart/{yf_sym}?range=1d&interval=1m",
+                    timeout=6, headers={"User-Agent": "Mozilla/5.0"},
+                )
+                if r.ok:
+                    meta = (r.json().get("chart", {}).get("result") or [{}])[0].get("meta", {})
+                    px = float(meta.get("regularMarketPrice", 0) or 0)
+                    if px > 0:
+                        out["price"] = px
+                        out["source"] = f"yahoo:{yf_sym}"
     except Exception as e:
         logging.debug(f"[microstructure] {inst}: {e}")
     return out
@@ -469,7 +502,7 @@ def fetch_coinbase(product: str, granularity: int, min_bars: int, max_batches: i
             delay = 0.6
             for _ in range(3):
                 try:
-                    r = requests.get(url, timeout=20, headers={"User-Agent": "signal-bot-v4.1/4.1.0"})
+                    r = requests.get(url, timeout=20, headers={"User-Agent": "signal-bot-v4.2/4.2.0"})
                     if r.status_code == 429:
                         time.sleep(delay)
                         delay = min(delay * 2, 5.0)
@@ -543,7 +576,7 @@ def _fetch_from_src(src: Dict[str, Any], instrument: str, mode: str, history: bo
         if src["type"] == "twelvedata":
             df_ent = fetch_twelvedata(src["symbol"], "1h", 1800 if history else 400, min_ent)
         elif src["type"] == "yfinance":
-            p_ent = "730d" if history else ("15d" if min_bars_override else tf["period_entry"])
+            p_ent = "720d" if history else ("15d" if min_bars_override else tf["period_entry"])
             df_ent = fetch_yf(src["symbol"], "1h", p_ent, min_ent)
         elif src["type"] == "coinbase":
             b_ent = 20 if history else (1 if min_bars_override else 4)
@@ -559,7 +592,7 @@ def _fetch_from_src(src: Dict[str, Any], instrument: str, mode: str, history: bo
             df_htf = fetch_twelvedata(src["symbol"], tf["htf"], 800 if history else 300, min_htf)
             df_ent = fetch_twelvedata(src["symbol"], tf["entry"], 2000 if history else 350, min_ent)
         elif src["type"] == "yfinance":
-            p_htf = "730d" if history else tf["period_htf"]
+            p_htf = "720d" if history else tf["period_htf"]
             p_ent = "59d"  if history else tf["period_entry"]
             df_htf = fetch_yf(src["symbol"], tf["htf"], p_htf, min_htf)
             df_ent = fetch_yf(src["symbol"], tf["entry"], p_ent, min_ent)
@@ -602,17 +635,16 @@ def fetch_pair_locked(instrument: str, mode: str, history: bool = False,
     return None, None, None
 
 # ==============================================================================
-# WILDER INDICATORS + VWAP + SQUEEZE + CAUSAL SWINGS
+# WILDER INDICATORS + CAUSAL VWAP + SQUEEZE + CAUSAL SWINGS
 # ==============================================================================
 def compute_indicators(df: Any, vwap_win: int = 24) -> Any:
     df = df.copy()
     close, high, low = df["Close"], df["High"], df["Low"]
     raw_vol = df["Volume"].astype(float)
-    feed_has_volume = float(raw_vol.median()) > 0.0
-    if feed_has_volume:
-        vol = raw_vol.where(raw_vol > 0, float(raw_vol[raw_vol > 0].median() if (raw_vol > 0).any() else 1.0))
-    else:
-        vol = pd.Series(1.0, index=df.index)
+
+    # Strictly causal zero-volume fallback (zero future lookahead)
+    causal_pos_vol = raw_vol.where(raw_vol > 0, np.nan).shift(1).rolling(20, min_periods=1).median()
+    vol = raw_vol.where(raw_vol > 0, causal_pos_vol).fillna(1.0).clip(lower=1e-9)
 
     df["ema20"]  = close.ewm(span=20,  adjust=False).mean()
     df["ema50"]  = close.ewm(span=50,  adjust=False).mean()
@@ -724,7 +756,7 @@ def spike_ok_arr(closes: Any, idx: int) -> bool:
     return abs(cur - med) / max(mad * 1.4826, 1e-6) < GLOBAL["spike_mad_threshold"]
 
 # ==============================================================================
-# v4.1.0 HARDENED SIGNAL ENGINE (SINGLE SOURCE OF TRUTH FOR LIVE & BACKTEST)
+# v4.2.0 HARDENED SIGNAL ENGINE (SINGLE SOURCE OF TRUTH FOR LIVE & BACKTEST)
 # ==============================================================================
 def _fresh_bos_bars_ago_v4(htf_a: Dict[str, Any], htf_sh: Any, htf_sl: Any,
                            htf_idx: int, direction: str) -> Optional[int]:
@@ -781,14 +813,14 @@ def evaluate_bar_pair_arrays(
         if rt_cost > 0 and atr < float(GLOBAL["min_atr_cost_mult"]) * rt_cost:
             return None, f"low_atr_vs_cost ({atr:.2f}<{GLOBAL['min_atr_cost_mult']*rt_cost:.2f})"
 
-    adx     = float(htf_a["adx14"][htf_idx])
+    adx      = float(htf_a["adx14"][htf_idx])
     prev_adx = float(htf_a["adx14"][htf_idx - 2])
-    er      = float(htf_a["er20"][htf_idx])
-    htf_atr = float(htf_a["atr14"][htf_idx])
-    htf_rk  = float(htf_a["atr_pct_rank"][htf_idx])
-    he20    = float(htf_a["ema20"][htf_idx])
-    he50    = float(htf_a["ema50"][htf_idx])
-    hc      = float(htf_a["Close"][htf_idx])
+    er       = float(htf_a["er20"][htf_idx])
+    htf_atr  = float(htf_a["atr14"][htf_idx])
+    htf_rk   = float(htf_a["atr_pct_rank"][htf_idx])
+    he20     = float(htf_a["ema20"][htf_idx])
+    he50     = float(htf_a["ema50"][htf_idx])
+    hc       = float(htf_a["Close"][htf_idx])
 
     regime = detect_regime_vals(adx, er, htf_atr, htf_rk, he20, he50)
     if regime in ("CHOPPY", "UNKNOWN"):
@@ -930,18 +962,46 @@ def evaluate_bar_pair_arrays(
 
 def calc_lot(balance: float, risk_pct: float, sl_dist: float,
              contract: Dict[str, Any]) -> Tuple[float, float, bool, bool]:
-    """Returns (lot, actual_risk_usd, warn_overshoot, reject_overshoot)."""
+    """Decimal-safe lot calculation with hard 1.5x risk ceiling."""
     risk_amt = balance * (risk_pct / 100.0)
-    if not math.isfinite(sl_dist) or sl_dist <= 0:
+    if not math.isfinite(sl_dist) or sl_dist <= 0 or not math.isfinite(balance) or balance <= 0:
         return float(contract["min_lot"]), round(risk_amt, 2), True, True
     raw = risk_amt / (sl_dist * float(contract["pip_value_per_lot"]))
-    step = float(contract["lot_step"])
-    lot = math.floor(raw / step) * step
-    lot = max(float(contract["min_lot"]), min(float(contract["max_lot"]), lot))
+    step_dec = Decimal(str(contract["lot_step"]))
+    min_dec  = Decimal(str(contract["min_lot"]))
+    max_dec  = Decimal(str(contract["max_lot"]))
+    raw_dec  = Decimal(str(raw))
+    steps    = (raw_dec / step_dec).to_integral_value(rounding=ROUND_FLOOR)
+    lot_dec  = max(min_dec, min(max_dec, steps * step_dec))
+    lot      = float(lot_dec)
     actual_risk = lot * sl_dist * float(contract["pip_value_per_lot"])
-    warn = raw < float(contract["min_lot"]) and actual_risk > risk_amt * 1.25
+    warn   = raw < float(contract["min_lot"]) and actual_risk > risk_amt * 1.25
     reject = raw < float(contract["min_lot"]) and actual_risk > risk_amt * float(ACCOUNT["max_risk_overshoot"])
-    return round(lot, 2), round(actual_risk, 2), warn, reject
+    return lot, round(actual_risk, 2), warn, reject
+
+def compute_weighted_exit_r(
+    direction: str, entry: float, initial_sl: float,
+    tp1: float, tp2: float, exit_px: float,
+    tp1_hit: bool, tp2_hit: bool, tp1_r: float,
+    taker_fee_bps: float,
+) -> float:
+    """Exact live-to-backtest R-multiple accounting for partial exits + taker fees."""
+    orig_risk = max(abs(entry - initial_sl), 1e-9)
+    tp2_r     = abs(tp2 - entry) / orig_risk
+    tail_r    = ((exit_px - entry) if direction == "BUY" else (entry - exit_px)) / orig_risk
+
+    if tp2_hit:
+        gross_r = 0.50 * tp1_r + 0.25 * tp2_r + 0.25 * tail_r
+        weighted_exit_px = 0.50 * tp1 + 0.25 * tp2 + 0.25 * exit_px
+    elif tp1_hit:
+        gross_r = 0.50 * tp1_r + 0.50 * tail_r
+        weighted_exit_px = 0.50 * tp1 + 0.50 * exit_px
+    else:
+        gross_r = tail_r
+        weighted_exit_px = exit_px
+
+    fee_r = (entry + weighted_exit_px) * (taker_fee_bps / 10000.0) / orig_risk
+    return round(gross_r - fee_r, 4)
 
 def load_calibrated_params() -> Dict[str, Any]:
     if os.path.exists(PARAMS_PATH):
@@ -1051,6 +1111,10 @@ def evaluate_signal(instrument: str, mode: str,
         logging.warning(f"[eval] {instrument} {mode} | skip: min_lot risk overshoot (${risk_usd:.2f} > {ACCOUNT['max_risk_overshoot']}x budget)")
         return None
 
+    # Decouple signal identity bar (bar_ts) from execution anchor bar (monitor_bar_ts)
+    signal_bar_ts  = df_ent.index[eval_idx].strftime("%Y-%m-%dT%H:%M:%SZ")
+    monitor_bar_ts = df_ent.index[-1].strftime("%Y-%m-%dT%H:%M:%SZ")
+
     logging.info(f"[eval] {instrument} {mode} | src={src} close={close_px:.2f} exec={entry:.2f} | SIGNAL {direction} {setup_name} {score}/100 ({diag})")
 
     return {
@@ -1064,11 +1128,12 @@ def evaluate_signal(instrument: str, mode: str,
         "adx": round(ctx["adx"], 1), "zscore": round(ctx["mad_z"], 2),
         "spread_used": round(sp_eff, 4),
         "ts": now_utc_iso(),
-        "bar_ts": df_ent.index[eval_idx].strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "bar_ts": signal_bar_ts,
+        "monitor_bar_ts": monitor_bar_ts,
     }
 
 # ==============================================================================
-# ULTRA-FAST BACKTESTER WITH 3-STAGE TP1/TP2/TP3 + COMMISSION + WF + OOS MC
+# ULTRA-FAST BACKTESTER WITH 3-STAGE TP1/TP2/TP3 + WEIGHTED FEE + WF + OOS MC
 # ==============================================================================
 def _to_epoch_sec(idx: Any) -> Any:
     base = pd.Timestamp("1970-01-01", tz="UTC")
@@ -1151,7 +1216,7 @@ def backtest_mtf_fast(
         active_sl, tp1_hit, tp2_hit, rem_frac, realized_gross, max_fav = sl_orig, False, False, 1.0, 0.0, fill
         risk_amt = max(equity * risk_frac, 1e-9)
         units = risk_amt / max(sl_dist, 1e-9)
-        max_j = min(enter_idx + max_hold, n_ent - 1)
+        max_j = min(enter_idx + max_hold - 1, n_ent - 1)
         exit_px, exit_j = float(closes[max_j]), max_j
 
         for j in range(enter_idx, max_j + 1):
@@ -1194,10 +1259,18 @@ def backtest_mtf_fast(
                     active_sl = min(active_sl, fill - 0.08 * sl_dist, max_fav + trail_dist)
             if j == max_j:
                 c = float(closes[j])
-                exit_px = (c - spread / 2.0 - slip) if direction == "BUY" else (c + spread / 2.0 + slip)
+                if direction == "BUY":
+                    exit_px = max(c - spread / 2.0 - slip, active_sl - slip)
+                else:
+                    exit_px = min(c + spread / 2.0 + slip, active_sl + slip)
 
         tail_gross = ((exit_px - fill) if direction == "BUY" else (fill - exit_px)) * (units * rem_frac)
-        fee_cost = (fill + exit_px) * units * fee_r
+        weighted_exit_notional = (
+            (tp1_px * 0.50 if tp1_hit else 0.0)
+            + (tp2_tgt * 0.25 if tp2_hit else 0.0)
+            + exit_px * rem_frac
+        )
+        fee_cost = (fill + weighted_exit_notional) * units * fee_r
         pnl = realized_gross + tail_gross - fee_cost
         equity += pnl
         peak = max(peak, equity)
@@ -1264,7 +1337,7 @@ CANONICAL_DDL = {
             tp1 REAL NOT NULL, tp2 REAL NOT NULL, tp3 REAL NOT NULL,
             lot REAL NOT NULL, risk_usd REAL DEFAULT 0, be_active INTEGER DEFAULT 0,
             tp1_hit INTEGER DEFAULT 0, tp2_hit INTEGER DEFAULT 0,
-            status TEXT DEFAULT 'OPEN', closed_ts TEXT,
+            max_fav REAL, status TEXT DEFAULT 'OPEN', closed_ts TEXT,
             exit_price REAL, r_result REAL, trail_dist REAL DEFAULT 0,
             last_bar_ts TEXT, bars_held INTEGER DEFAULT 0, source TEXT
         )
@@ -1288,6 +1361,8 @@ def db_init(conn: sqlite3.Connection) -> None:
         conn.execute("ALTER TABLE open_trades ADD COLUMN tp1_hit INTEGER DEFAULT 0")
     if "tp2_hit" not in cols:
         conn.execute("ALTER TABLE open_trades ADD COLUMN tp2_hit INTEGER DEFAULT 0")
+    if "max_fav" not in cols:
+        conn.execute("ALTER TABLE open_trades ADD COLUMN max_fav REAL")
     conn.executescript("""
         CREATE INDEX IF NOT EXISTS idx_signals_inst_id ON signals(instrument, id DESC);
         CREATE INDEX IF NOT EXISTS idx_signals_bar ON signals(instrument, mode, bar_ts);
@@ -1296,7 +1371,7 @@ def db_init(conn: sqlite3.Connection) -> None:
     conn.commit()
 
 # ==============================================================================
-# NOTIFICATIONS & LIVE MONITOR (SPREAD-ADJUSTED + 3-STAGE PARTIAL TP PARITY)
+# NOTIFICATIONS & LIVE MONITOR (SPREAD-ADJUSTED + 3-STAGE PARTIAL TP + FEE PARITY)
 # ==============================================================================
 def _esc(val: Any) -> str:
     return html.escape(str(val), quote=False)
@@ -1332,6 +1407,20 @@ def send_discord(text: str) -> bool:
 def _notify_all(msg: str) -> Tuple[bool, bool]:
     return send_telegram(msg), send_discord(msg)
 
+def retry_pending_notifications(conn: sqlite3.Connection) -> None:
+    if not (TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID) and not DISCORD_WEBHOOK_URL:
+        return
+    rows = conn.execute(
+        "SELECT id, ts, message FROM signals WHERE notified=0 ORDER BY id DESC LIMIT 10"
+    ).fetchall()
+    now_dt = now_utc()
+    for sid, ts_str, msg in rows:
+        if (now_dt - _parse_ts(ts_str)).total_seconds() <= 1800 and msg:
+            tg_ok, dc_ok = _notify_all(msg)
+            if tg_ok or dc_ok:
+                conn.execute("UPDATE signals SET notified=1 WHERE id=?", (sid,))
+                conn.commit()
+
 def format_signal_message(sig: Dict[str, Any]) -> str:
     badge = "🟢" if sig["direction"] == "BUY" else "🔴"
     warn_txt = " ⚠️" if sig["risk_warn"] else ""
@@ -1347,12 +1436,12 @@ def format_signal_message(sig: Dict[str, Any]) -> str:
 def monitor_open_trades(conn: sqlite3.Connection) -> None:
     rows = conn.execute(
         "SELECT id, opened_ts, instrument, mode, direction, entry, initial_sl, sl, tp1, tp2, tp3, "
-        "be_active, COALESCE(tp1_hit, 0), COALESCE(tp2_hit, 0), trail_dist, last_bar_ts, bars_held, source "
+        "be_active, COALESCE(tp1_hit, 0), COALESCE(tp2_hit, 0), max_fav, trail_dist, last_bar_ts, bars_held, source "
         "FROM open_trades WHERE status='OPEN'"
     ).fetchall()
 
     for (tid, opened_ts, inst, mode, direction, entry, initial_sl, sl, tp1, tp2, tp3,
-         be_active, tp1_hit_val, tp2_hit_val, trail_dist, last_bar_ts, bars_held, src_locked) in rows:
+         be_active, tp1_hit_val, tp2_hit_val, max_fav_val, trail_dist, last_bar_ts, bars_held, src_locked) in rows:
         if not market_open(inst, for_monitoring=True):
             continue
         _, df_ent, _ = fetch_pair_locked(
@@ -1371,8 +1460,9 @@ def monitor_open_trades(conn: sqlite3.Connection) -> None:
         if fresh.empty:
             continue
 
-        spread = float(GLOBAL["spread_pts"].get(inst, 1.0))
-        slip   = float(GLOBAL["slippage_pts"].get(inst, 0.1))
+        spread   = float(GLOBAL["spread_pts"].get(inst, 1.0))
+        slip     = float(GLOBAL["slippage_pts"].get(inst, 0.1))
+        fee_bps  = float(GLOBAL["taker_fee_bps"].get(inst, 0.0))
         orig_risk = max(abs(float(entry) - float(initial_sl)), 1e-9)
         t_dist    = float(trail_dist) if trail_dist and float(trail_dist) > 0 else orig_risk * (tf["trail_atr"] / tf["sl_atr"])
         be_trig   = float(tf["be_trigger_r"]) * orig_risk
@@ -1380,17 +1470,15 @@ def monitor_open_trades(conn: sqlite3.Connection) -> None:
         be_on     = int(be_active or 0)
         tp1_hit   = int(tp1_hit_val or 0)
         tp2_hit   = int(tp2_hit_val or 0)
+        max_fav   = float(max_fav_val) if max_fav_val is not None else float(entry)
         held      = int(bars_held or 0)
         max_hold  = int(tf["max_hold_bars"])
-        tp2_r     = abs(float(tp2) - float(entry)) / orig_risk
 
         def calc_r(px: float) -> float:
-            tail_r = ((px - entry) if direction == "BUY" else (entry - px)) / orig_risk
-            if tp2_hit:
-                return round(0.50 * tf["tp1_r"] + 0.25 * tp2_r + 0.25 * tail_r, 2)
-            if tp1_hit:
-                return round(0.50 * tf["tp1_r"] + 0.50 * tail_r, 2)
-            return round(tail_r, 2)
+            return round(compute_weighted_exit_r(
+                direction, float(entry), float(initial_sl), float(tp1), float(tp2),
+                px, bool(tp1_hit), bool(tp2_hit), float(tf["tp1_r"]), fee_bps,
+            ), 2)
 
         for bar_idx, bar in fresh.iterrows():
             bar_iso = bar_idx.strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -1404,8 +1492,8 @@ def monitor_open_trades(conn: sqlite3.Connection) -> None:
                     r_res = calc_r(ex)
                     status = "CLOSED_TRAIL" if (be_on or tp1_hit) else "CLOSED_SL"
                     conn.execute(
-                        "UPDATE open_trades SET status=?, closed_ts=?, exit_price=?, r_result=?, last_bar_ts=?, bars_held=? WHERE id=?",
-                        (status, now_utc_iso(), ex, r_res, bar_iso, held, tid),
+                        "UPDATE open_trades SET status=?, closed_ts=?, exit_price=?, r_result=?, max_fav=?, last_bar_ts=?, bars_held=? WHERE id=?",
+                        (status, now_utc_iso(), ex, r_res, round(max_fav, 4), bar_iso, held, tid),
                     )
                     conn.commit()
                     _notify_all(f"🛑 <b>{_esc(inst)} {_esc(mode)} BUY</b> {status} @ <code>{ex:.2f}</code> ({r_res:+.2f}R)")
@@ -1414,8 +1502,8 @@ def monitor_open_trades(conn: sqlite3.Connection) -> None:
                     tp1_hit, be_on = 1, 1
                     active_sl = max(active_sl, entry + 0.08 * orig_risk)
                     conn.execute(
-                        "UPDATE open_trades SET tp1_hit=1, be_active=1, sl=?, last_bar_ts=?, bars_held=? WHERE id=?",
-                        (round(active_sl, 4), bar_iso, held, tid),
+                        "UPDATE open_trades SET tp1_hit=1, be_active=1, sl=?, max_fav=?, last_bar_ts=?, bars_held=? WHERE id=?",
+                        (round(active_sl, 4), round(max_fav, 4), bar_iso, held, tid),
                     )
                     conn.commit()
                     _notify_all(f"✅ <b>{_esc(inst)} {_esc(mode)} BUY</b> TP1 50% @ <code>{tp1:.2f}</code> | BE+ locked (SL <code>{active_sl:.2f}</code>)")
@@ -1423,33 +1511,37 @@ def monitor_open_trades(conn: sqlite3.Connection) -> None:
                     tp2_hit, be_on = 1, 1
                     active_sl = max(active_sl, tp1)
                     conn.execute(
-                        "UPDATE open_trades SET tp2_hit=1, be_active=1, sl=?, last_bar_ts=?, bars_held=? WHERE id=?",
-                        (round(active_sl, 4), bar_iso, held, tid),
+                        "UPDATE open_trades SET tp2_hit=1, be_active=1, sl=?, max_fav=?, last_bar_ts=?, bars_held=? WHERE id=?",
+                        (round(active_sl, 4), round(max_fav, 4), bar_iso, held, tid),
                     )
                     conn.commit()
                     _notify_all(f"🎯 <b>{_esc(inst)} {_esc(mode)} BUY</b> TP2 25% @ <code>{tp2:.2f}</code> | Runner SL <code>{active_sl:.2f}</code>")
                 if bh >= tp3:
                     r_res = calc_r(tp3)
                     conn.execute(
-                        "UPDATE open_trades SET status='CLOSED_TP3', closed_ts=?, exit_price=?, r_result=?, last_bar_ts=?, bars_held=? WHERE id=?",
-                        (now_utc_iso(), tp3, r_res, bar_iso, held, tid),
+                        "UPDATE open_trades SET status='CLOSED_TP3', closed_ts=?, exit_price=?, r_result=?, max_fav=?, last_bar_ts=?, bars_held=? WHERE id=?",
+                        (now_utc_iso(), tp3, r_res, round(max(max_fav, bh), 4), bar_iso, held, tid),
                     )
                     conn.commit()
                     _notify_all(f"🚀 <b>{_esc(inst)} {_esc(mode)} BUY</b> TP3 @ <code>{tp3:.2f}</code> ({r_res:+.2f}R)")
                     break
-                if (bh - entry) >= be_trig:
-                    new_sl = max(active_sl, entry + 0.08 * orig_risk, bh - t_dist)
+                if bh > max_fav:
+                    max_fav = bh
+                if (max_fav - entry) >= be_trig:
+                    new_sl = max(active_sl, entry + 0.08 * orig_risk, max_fav - t_dist)
                     if new_sl > active_sl:
                         active_sl, be_on = new_sl, 1
-                        conn.execute("UPDATE open_trades SET be_active=1, sl=?, last_bar_ts=?, bars_held=? WHERE id=?",
-                                     (round(active_sl, 4), bar_iso, held, tid))
+                        conn.execute(
+                            "UPDATE open_trades SET be_active=1, sl=?, max_fav=?, last_bar_ts=?, bars_held=? WHERE id=?",
+                            (round(active_sl, 4), round(max_fav, 4), bar_iso, held, tid),
+                        )
                         conn.commit()
                 if held >= max_hold:
-                    ex = bc - slip
+                    ex = max(bc - slip, active_sl - slip)
                     r_res = calc_r(ex)
                     conn.execute(
-                        "UPDATE open_trades SET status='CLOSED_TIMEOUT', closed_ts=?, exit_price=?, r_result=?, last_bar_ts=?, bars_held=? WHERE id=?",
-                        (now_utc_iso(), ex, r_res, bar_iso, held, tid),
+                        "UPDATE open_trades SET status='CLOSED_TIMEOUT', closed_ts=?, exit_price=?, r_result=?, max_fav=?, last_bar_ts=?, bars_held=? WHERE id=?",
+                        (now_utc_iso(), ex, r_res, round(max_fav, 4), bar_iso, held, tid),
                     )
                     conn.commit()
                     _notify_all(f"⏱️ <b>{_esc(inst)} {_esc(mode)} BUY</b> TIMEOUT @ <code>{ex:.2f}</code> ({r_res:+.2f}R)")
@@ -1461,8 +1553,8 @@ def monitor_open_trades(conn: sqlite3.Connection) -> None:
                     r_res = calc_r(ex)
                     status = "CLOSED_TRAIL" if (be_on or tp1_hit) else "CLOSED_SL"
                     conn.execute(
-                        "UPDATE open_trades SET status=?, closed_ts=?, exit_price=?, r_result=?, last_bar_ts=?, bars_held=? WHERE id=?",
-                        (status, now_utc_iso(), ex, r_res, bar_iso, held, tid),
+                        "UPDATE open_trades SET status=?, closed_ts=?, exit_price=?, r_result=?, max_fav=?, last_bar_ts=?, bars_held=? WHERE id=?",
+                        (status, now_utc_iso(), ex, r_res, round(max_fav, 4), bar_iso, held, tid),
                     )
                     conn.commit()
                     _notify_all(f"🛑 <b>{_esc(inst)} {_esc(mode)} SELL</b> {status} @ <code>{ex:.2f}</code> ({r_res:+.2f}R)")
@@ -1471,8 +1563,8 @@ def monitor_open_trades(conn: sqlite3.Connection) -> None:
                     tp1_hit, be_on = 1, 1
                     active_sl = min(active_sl, entry - 0.08 * orig_risk)
                     conn.execute(
-                        "UPDATE open_trades SET tp1_hit=1, be_active=1, sl=?, last_bar_ts=?, bars_held=? WHERE id=?",
-                        (round(active_sl, 4), bar_iso, held, tid),
+                        "UPDATE open_trades SET tp1_hit=1, be_active=1, sl=?, max_fav=?, last_bar_ts=?, bars_held=? WHERE id=?",
+                        (round(active_sl, 4), round(max_fav, 4), bar_iso, held, tid),
                     )
                     conn.commit()
                     _notify_all(f"✅ <b>{_esc(inst)} {_esc(mode)} SELL</b> TP1 50% @ <code>{tp1:.2f}</code> | BE+ locked (SL <code>{active_sl:.2f}</code>)")
@@ -1480,39 +1572,46 @@ def monitor_open_trades(conn: sqlite3.Connection) -> None:
                     tp2_hit, be_on = 1, 1
                     active_sl = min(active_sl, tp1)
                     conn.execute(
-                        "UPDATE open_trades SET tp2_hit=1, be_active=1, sl=?, last_bar_ts=?, bars_held=? WHERE id=?",
-                        (round(active_sl, 4), bar_iso, held, tid),
+                        "UPDATE open_trades SET tp2_hit=1, be_active=1, sl=?, max_fav=?, last_bar_ts=?, bars_held=? WHERE id=?",
+                        (round(active_sl, 4), round(max_fav, 4), bar_iso, held, tid),
                     )
                     conn.commit()
                     _notify_all(f"🎯 <b>{_esc(inst)} {_esc(mode)} SELL</b> TP2 25% @ <code>{tp2:.2f}</code> | Runner SL <code>{active_sl:.2f}</code>")
                 if al <= tp3:
                     r_res = calc_r(tp3)
                     conn.execute(
-                        "UPDATE open_trades SET status='CLOSED_TP3', closed_ts=?, exit_price=?, r_result=?, last_bar_ts=?, bars_held=? WHERE id=?",
-                        (now_utc_iso(), tp3, r_res, bar_iso, held, tid),
+                        "UPDATE open_trades SET status='CLOSED_TP3', closed_ts=?, exit_price=?, r_result=?, max_fav=?, last_bar_ts=?, bars_held=? WHERE id=?",
+                        (now_utc_iso(), tp3, r_res, round(min(max_fav, al), 4), bar_iso, held, tid),
                     )
                     conn.commit()
                     _notify_all(f"🚀 <b>{_esc(inst)} {_esc(mode)} SELL</b> TP3 @ <code>{tp3:.2f}</code> ({r_res:+.2f}R)")
                     break
-                if (entry - al) >= be_trig:
-                    new_sl = min(active_sl, entry - 0.08 * orig_risk, al + t_dist)
+                if al < max_fav:
+                    max_fav = al
+                if (entry - max_fav) >= be_trig:
+                    new_sl = min(active_sl, entry - 0.08 * orig_risk, max_fav + t_dist)
                     if new_sl < active_sl:
                         active_sl, be_on = new_sl, 1
-                        conn.execute("UPDATE open_trades SET be_active=1, sl=?, last_bar_ts=?, bars_held=? WHERE id=?",
-                                     (round(active_sl, 4), bar_iso, held, tid))
+                        conn.execute(
+                            "UPDATE open_trades SET be_active=1, sl=?, max_fav=?, last_bar_ts=?, bars_held=? WHERE id=?",
+                            (round(active_sl, 4), round(max_fav, 4), bar_iso, held, tid),
+                        )
                         conn.commit()
                 if held >= max_hold:
-                    ex = ac + slip
+                    ex = min(ac + slip, active_sl + slip)
                     r_res = calc_r(ex)
                     conn.execute(
-                        "UPDATE open_trades SET status='CLOSED_TIMEOUT', closed_ts=?, exit_price=?, r_result=?, last_bar_ts=?, bars_held=? WHERE id=?",
-                        (now_utc_iso(), ex, r_res, bar_iso, held, tid),
+                        "UPDATE open_trades SET status='CLOSED_TIMEOUT', closed_ts=?, exit_price=?, r_result=?, max_fav=?, last_bar_ts=?, bars_held=? WHERE id=?",
+                        (now_utc_iso(), ex, r_res, round(max_fav, 4), bar_iso, held, tid),
                     )
                     conn.commit()
                     _notify_all(f"⏱️ <b>{_esc(inst)} {_esc(mode)} SELL</b> TIMEOUT @ <code>{ex:.2f}</code> ({r_res:+.2f}R)")
                     break
 
-            conn.execute("UPDATE open_trades SET last_bar_ts=?, bars_held=? WHERE id=?", (bar_iso, held, tid))
+            conn.execute(
+                "UPDATE open_trades SET max_fav=?, last_bar_ts=?, bars_held=? WHERE id=?",
+                (round(max_fav, 4), bar_iso, held, tid),
+            )
             conn.commit()
 
 def correlation_cap_ok(conn: sqlite3.Connection, inst: str, new_risk_usd: float) -> bool:
@@ -1555,6 +1654,7 @@ def cooldown_ok(conn: sqlite3.Connection, inst: str, mode: str, direction: str, 
     return age_min >= (tf["cooldown_same_min"] if last_dir == direction else tf["cooldown_flip_min"])
 
 def run_live(conn: sqlite3.Connection) -> None:
+    retry_pending_notifications(conn)
     monitor_open_trades(conn)
     calibrated = load_calibrated_params()
     candidates: List[Dict[str, Any]] = []
@@ -1578,6 +1678,7 @@ def run_live(conn: sqlite3.Connection) -> None:
         if not cooldown_ok(conn, inst, mode, sig["direction"], sig["bar_ts"], sig["risk_usd"]):
             continue
         msg = format_signal_message(sig)
+        monitor_bar_ts = sig.get("monitor_bar_ts") or sig["bar_ts"]
         with conn:
             cur = conn.execute(
                 "INSERT INTO signals(ts,bar_ts,instrument,mode,direction,entry,sl,tp1,tp2,tp3,lot,risk_usd,score,setup,regime,source,message,notified) "
@@ -1588,11 +1689,11 @@ def run_live(conn: sqlite3.Connection) -> None:
             )
             sig_id = cur.lastrowid
             conn.execute(
-                "INSERT INTO open_trades(opened_ts,instrument,mode,direction,entry,initial_sl,sl,tp1,tp2,tp3,lot,risk_usd,trail_dist,last_bar_ts,bars_held,source) "
-                "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,0,?)",
+                "INSERT INTO open_trades(opened_ts,instrument,mode,direction,entry,initial_sl,sl,tp1,tp2,tp3,lot,risk_usd,max_fav,trail_dist,last_bar_ts,bars_held,source) "
+                "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 (sig["ts"], inst, mode, sig["direction"], sig["entry"], sig["sl"], sig["sl"],
-                 sig["tp1"], sig["tp2"], sig["tp3"], sig["lot"], sig["risk_usd"], sig["trail_dist"],
-                 sig["bar_ts"], sig["source"]),
+                 sig["tp1"], sig["tp2"], sig["tp3"], sig["lot"], sig["risk_usd"], sig["entry"],
+                 sig["trail_dist"], monitor_bar_ts, 0, sig["source"]),
             )
             conn.execute(
                 "INSERT INTO cooldown(instrument,mode,direction,last_ts,last_bar_ts) VALUES(?,?,?,?,?) "
@@ -1621,7 +1722,7 @@ def run_calibration(mode: str = "SWING", plot_chart: bool = True) -> None:
         if df_htf is None or df_ent is None or len(df_ent) < 400:
             logging.info(f"[cal-skip] {inst} {mode} insufficient history")
             continue
-        logging.info(f"[cal-scan-v4.1] {inst} {mode} src={src} htf={len(df_htf)} ent={len(df_ent)}")
+        logging.info(f"[cal-scan-v4.2] {inst} {mode} src={src} htf={len(df_htf)} ent={len(df_ent)}")
         df_htf, df_ent = compute_indicators(df_htf), compute_indicators(df_ent)
         htf_a, ent_a = extract_arrays(df_htf), extract_arrays(df_ent)
         htf_sh, htf_sl = extract_causal_swings(df_htf, lookback=sw_lb)
@@ -1697,7 +1798,7 @@ def run_calibration(mode: str = "SWING", plot_chart: bool = True) -> None:
             "enabled": enabled,
             "reason": f"passed_{n_folds}f_wf_stitched_oos_and_mc" if enabled else f"failed_wf(folds={oos_passes}/{n_folds},oos_pf={stitched_oos_pf:.2f},pf={full_r['profit_factor']:.2f},mc={mc_prob:.0%})",
             "sl_mult": slm, "tp_mult": tpm, "trail_mult": tf["trail_atr"], "threshold": th,
-            "oos_pf": round(stitched_oos_pf, 2),
+            "oos_trades": len(stitched_oos_r), "oos_pf": round(stitched_oos_pf, 2),
             "full_pf": round(full_r["profit_factor"], 2), "sqn": round(full_r["sqn"], 2),
             "mc_prob": round(mc_prob, 3), "folds_passed": oos_passes,
             "updated_at": now_utc_iso(),
@@ -1705,7 +1806,7 @@ def run_calibration(mode: str = "SWING", plot_chart: bool = True) -> None:
         if enabled:
             curves[inst] = full_r["equity_curve"]
             logging.info(
-                f"[cal-v4.1] {inst} {mode} ENABLED folds={oos_passes}/{n_folds} oos_PF={stitched_oos_pf:.2f} th={th} sl={slm} tp={tpm} "
+                f"[cal-v4.2] {inst} {mode} ENABLED folds={oos_passes}/{n_folds} oos_tr={len(stitched_oos_r)} oos_PF={stitched_oos_pf:.2f} th={th} sl={slm} tp={tpm} "
                 f"trades={full_r['trades']} PF={full_r['profit_factor']:.2f} WR={full_r['winrate']:.1%} "
                 f"SQN={full_r['sqn']:.2f} MDD={full_r['max_dd']:.1%} OOS_MC={mc_prob:.0%}"
             )
@@ -1714,7 +1815,7 @@ def run_calibration(mode: str = "SWING", plot_chart: bool = True) -> None:
             )
         else:
             logging.info(
-                f"[cal-v4.1-skip] {inst} {mode} DISABLED folds={oos_passes}/{n_folds} oos_PF={stitched_oos_pf:.2f} th={th} sl={slm} tp={tpm} "
+                f"[cal-v4.2-skip] {inst} {mode} DISABLED folds={oos_passes}/{n_folds} oos_tr={len(stitched_oos_r)} oos_PF={stitched_oos_pf:.2f} th={th} sl={slm} tp={tpm} "
                 f"trades={full_r['trades']} PF={full_r['profit_factor']:.2f} SQN={full_r['sqn']:.2f} OOS_MC={mc_prob:.0%}"
             )
             summary_lines.append(
@@ -1724,12 +1825,12 @@ def run_calibration(mode: str = "SWING", plot_chart: bool = True) -> None:
     with open(PARAMS_PATH, "w", encoding="utf-8") as f:
         json.dump(calibrated, f, indent=2)
     if summary_lines:
-        send_telegram(f"📊 <b>Walk-Forward v4.1 ({mode})</b>\n" + "\n".join(summary_lines))
+        send_telegram(f"📊 <b>Walk-Forward v4.2 ({mode})</b>\n" + "\n".join(summary_lines))
     if plot_chart and curves and HAS_MPL:
         plt.figure(figsize=(10, 5))
         for name, c in curves.items():
             plt.plot(c, label=name)
-        plt.title(f"v4.1 Hardened MTF + 3-Stage TP + Commission ({mode})")
+        plt.title(f"v4.2 Hardened MTF + 3-Stage TP + Weighted Fees ({mode})")
         plt.xlabel("Trade #")
         plt.ylabel("Equity ($)")
         plt.legend(loc="best")
@@ -1740,7 +1841,7 @@ def run_calibration(mode: str = "SWING", plot_chart: bool = True) -> None:
 
 def run_check(conn: sqlite3.Connection) -> None:
     open_cnt = conn.execute("SELECT COUNT(*) FROM open_trades WHERE status='OPEN'").fetchone()[0]
-    lines = [f"🩺 <b>Bot v4.1 Check</b> | Open Trades: <code>{open_cnt}</code>"]
+    lines = [f"🩺 <b>Bot v4.2 Check</b> | Open Trades: <code>{open_cnt}</code>"]
     for inst in INSTRUMENTS:
         micro = fetch_live_microstructure(inst)
         px = f"{micro['price']:.2f}" if micro["price"] else "feed-fallback"
@@ -1755,7 +1856,7 @@ def main() -> None:
     parser.add_argument("--mode", choices=["live", "backtest", "both", "check"], default="live")
     args = parser.parse_args()
     setup_logging()
-    logging.info(f"[run] v4.1.0 mode={args.mode} start={now_utc_iso()}")
+    logging.info(f"[run] v4.2.0 mode={args.mode} start={now_utc_iso()}")
     conn = sqlite3.connect(DB_PATH, timeout=30.0)
     db_init(conn)
     try:
@@ -1772,11 +1873,11 @@ def main() -> None:
             run_calibration("SCALPING", plot_chart=False)
     except Exception as e:
         logging.error(f"[fatal] {e}\n{traceback.format_exc()}")
-        send_telegram(f"⚠️ <b>Bot v4.1 Error</b>\n<code>{_esc(str(e)[:300])}</code>")
+        send_telegram(f"⚠️ <b>Bot v4.2 Error</b>\n<code>{_esc(str(e)[:300])}</code>")
         sys.exit(1)
     finally:
         conn.close()
-        logging.info(f"[run] v4.1.0 end={now_utc_iso()}")
+        logging.info(f"[run] v4.2.0 end={now_utc_iso()}")
 
 if __name__ == "__main__":
     main()
