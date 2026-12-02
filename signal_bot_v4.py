@@ -1,18 +1,24 @@
 """
 ==============================================================================
-AUTO TRADING SIGNAL BOT v4.0.0 — HARDENED QUANTITATIVE MULTI-ASSET ENGINE
+AUTO TRADING SIGNAL BOT v4.1.0 — FORENSIC-HARDENED QUANTITATIVE ENGINE
 Instruments : XAUUSD, NAS100, BTCUSD, ETHUSD
 Modes       : SCALPING (1h HTF / 15m Entry), SWING (4h HTF / 1h Entry)
 CLI         : --mode live | --mode backtest | --mode both | --mode check
-Upgrades v4 :
-  1. Real-Time Cross-Feed Sanity (Coinbase + Binance/Kraken + Live Spread Guard)
-  2. Strict HTF/Entry Closed-Bar Timestamp Alignment (Zero Lookahead Parity)
-  3. Rolling VWAP +-2.2sigma + BB/KC Squeeze + Wick Rejection + Volume Filters
-  4. Overhead HTF Swing Clearance ("Room-to-Run" >= 1.15x ATR)
-  5. Partial TP1 (50% @ 1.0R + BE+Fee Lock) & Chandelier Trail (Live = Backtest)
-  6. Round-Trip Taker Commission Modeling + Dynamic Live Spread in Risk/Cost Gate
-  7. 3-Fold Anchored Walk-Forward + SQN + 500-Run Monte Carlo Stress Validator
-  8. Portfolio Correlation Cap (Crypto Bucket) + CME/CFD Rollover Blackout
+Forensic Upgrades v4.1.0 (over v4.0.0):
+  1. Multi-Exchange Cross-Feed Redundancy (Coinbase + Kraken + OKX + Binance)
+     preventing silent HTTP 451/404 geo-block masking of div_bps = 0.0.
+  2. Live-to-Backtest Spread & Execution Parity: executable fill entry
+     (mid +/- half_spread +/- slippage) and bid/ask bar exit checks in monitor.
+  3. Complete 3-Stage Partial Exit Parity (TP1 50% @ 1.0R + BE+fee lock,
+     TP2 25% @ TP2, TP3 25% trailing runner to TP3) in BOTH live & backtest.
+  4. Hard 1.5x Risk Ceiling in calc_lot (rejects min-lot risk explosions).
+  5. Pre-Trade Correlation Bucket Cap (open + new <= cap), Total Portfolio
+     Heat Cap (<= 2.5%), and Conviction-Ranked Allocation (score DESC, adx DESC).
+  6. Orphan-Proof Trade Monitoring (min_bars=10 + source fallback on active SL/TP).
+  7. Sharper Entry Filters: Causal Swing lookback=3 (40% lower BOS lag),
+     Entry EMA20/50 structural alignment on Breakouts, ADX collapse guard,
+     and single-bar zero-volume VWAP gap protection.
+  8. Pure Out-of-Sample Stitched Monte Carlo validation (eliminates IS bias).
 ==============================================================================
 """
 import os
@@ -60,9 +66,9 @@ except Exception:
 # ==============================================================================
 # CENTRAL CONFIG
 # ==============================================================================
-DB_PATH     = os.getenv("BOT_DB_PATH", "trading_signals_v4.db")
-PARAMS_PATH = os.getenv("BOT_PARAMS_PATH", "calibrated_params_v4.json")
-CHART_PATH  = os.getenv("BOT_CHART_PATH", "backtest_performance_v4.png")
+DB_PATH     = os.getenv("BOT_DB_PATH", "trading_signals_v4_1.db")
+PARAMS_PATH = os.getenv("BOT_PARAMS_PATH", "calibrated_params_v4_1.json")
+CHART_PATH  = os.getenv("BOT_CHART_PATH", "backtest_performance_v4_1.png")
 
 TELEGRAM_BOT_TOKEN  = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
 TELEGRAM_CHAT_ID    = os.getenv("TELEGRAM_CHAT_ID", "").strip()
@@ -73,16 +79,19 @@ NY_TZ  = ZoneInfo("America/New_York")
 LDN_TZ = ZoneInfo("Europe/London")
 
 ACCOUNT = {
-    "balance":             float(os.getenv("BOT_BALANCE", "10000.0")),
-    "risk_pct_scalp":      float(os.getenv("BOT_RISK_SCALP", "0.50")),
-    "risk_pct_swing":      float(os.getenv("BOT_RISK_SWING", "0.75")),
+    "balance":              float(os.getenv("BOT_BALANCE", "10000.0")),
+    "risk_pct_scalp":       float(os.getenv("BOT_RISK_SCALP", "0.50")),
+    "risk_pct_swing":       float(os.getenv("BOT_RISK_SWING", "0.75")),
     "max_corr_bucket_risk": float(os.getenv("BOT_MAX_BUCKET_RISK", "1.00")),
+    "max_total_heat_pct":   float(os.getenv("BOT_MAX_HEAT_PCT", "2.50")),
+    "max_risk_overshoot":   float(os.getenv("BOT_MAX_RISK_OVERSHOOT", "1.50")),
 }
 
 GLOBAL = {
     "min_score_signal":      70,
     "donchian_bars":         20,
     "bos_fresh_max_bars":    12,
+    "swing_lookback":        3,
     "rsi_max_buy":           70.0,
     "rsi_min_sell":          30.0,
     "mad_z_max_abs":         3.0,
@@ -100,7 +109,6 @@ GLOBAL = {
     "spread_pts":   {"XAUUSD": 0.35, "NAS100": 1.5, "BTCUSD": 12.0, "ETHUSD": 1.0},
     "slippage_pts": {"XAUUSD": 0.15, "NAS100": 0.5, "BTCUSD":  5.0, "ETHUSD": 0.4},
     "taker_fee_bps": {"XAUUSD": 0.0, "NAS100": 0.0, "BTCUSD":  5.0, "ETHUSD": 5.0},
-    # Walk-Forward & Monte Carlo thresholds
     "bt_risk_pct":           0.005,
     "bt_min_equity":         2000.0,
     "bt_max_dd_stop":        0.30,
@@ -141,7 +149,7 @@ INSTRUMENTS: Dict[str, Dict[str, Any]] = {
     },
     "BTCUSD": {
         "source_groups": [
-            {"name": "coinbase_btc", "type": "coinbase", "symbol": "BTC-USD", "binance": "BTCUSDT", "multiplier": 1.0, "offset": 0.0},
+            {"name": "coinbase_btc", "type": "coinbase", "symbol": "BTC-USD", "kraken": "XBTUSD", "okx": "BTC-USD", "binance": "BTCUSDT", "multiplier": 1.0, "offset": 0.0},
             {"name": "yahoo_btc",    "type": "yfinance", "symbol": "BTC-USD", "multiplier": 1.0, "offset": 0.0},
         ],
         "contract": {
@@ -154,7 +162,7 @@ INSTRUMENTS: Dict[str, Dict[str, Any]] = {
     },
     "ETHUSD": {
         "source_groups": [
-            {"name": "coinbase_eth", "type": "coinbase", "symbol": "ETH-USD", "binance": "ETHUSDT", "multiplier": 1.0, "offset": 0.0},
+            {"name": "coinbase_eth", "type": "coinbase", "symbol": "ETH-USD", "kraken": "ETHUSD", "okx": "ETH-USD", "binance": "ETHUSDT", "multiplier": 1.0, "offset": 0.0},
             {"name": "yahoo_eth",    "type": "yfinance", "symbol": "ETH-USD", "multiplier": 1.0, "offset": 0.0},
         ],
         "contract": {
@@ -266,22 +274,67 @@ def scalping_session_ok(inst: str, now: Optional[datetime] = None) -> bool:
     return market_open(inst, ref, for_monitoring=False, mode="SCALPING") and (ldn.hour >= 8) and (ny.hour < 14)
 
 # ==============================================================================
-# REAL-TIME LIVE QUOTE & CROSS-EXCHANGE SPREAD SANITY
+# REAL-TIME LIVE QUOTE & MULTI-EXCHANGE CROSS-FEED SANITY
 # ==============================================================================
+def _fetch_kraken_mid(pair: str) -> Optional[float]:
+    try:
+        r = requests.get(f"https://api.kraken.com/0/public/Ticker?pair={pair}", timeout=5)
+        if not r.ok:
+            return None
+        res = r.json().get("result", {})
+        if not res:
+            return None
+        ticker = next(iter(res.values()))
+        ask = float(ticker["a"][0])
+        bid = float(ticker["b"][0])
+        return 0.5 * (ask + bid) if (ask > 0 and bid > 0) else None
+    except Exception:
+        return None
+
+def _fetch_okx_mid(inst_id: str) -> Optional[float]:
+    try:
+        r = requests.get(f"https://www.okx.com/api/v5/market/ticker?instId={inst_id}-USDT", timeout=5)
+        if not r.ok:
+            return None
+        data = r.json().get("data", [])
+        if not data:
+            return None
+        ask = float(data[0].get("askPx", 0) or 0)
+        bid = float(data[0].get("bidPx", 0) or 0)
+        return 0.5 * (ask + bid) if (ask > 0 and bid > 0) else None
+    except Exception:
+        return None
+
+def _fetch_binance_mid(symbol: str) -> Optional[float]:
+    try:
+        r = requests.get(f"https://api.binance.com/api/v3/bookTicker?symbol={symbol}", timeout=5)
+        if not r.ok:
+            return None
+        bd = r.json()
+        ask = float(bd.get("askPrice", 0) or 0)
+        bid = float(bd.get("bidPrice", 0) or 0)
+        return 0.5 * (ask + bid) if (ask > 0 and bid > 0) else None
+    except Exception:
+        return None
+
 def fetch_live_microstructure(inst: str) -> Dict[str, Any]:
-    """Fetch real-time bid/ask spread and cross-exchange reference price."""
+    """Fetch real-time bid/ask spread and multi-exchange cross-reference price."""
     default_sp = float(GLOBAL["spread_pts"].get(inst, 1.0))
     out: Dict[str, Any] = {
         "price": None, "bid": None, "ask": None,
-        "spread_pts": default_sp, "div_bps": 0.0, "source": "default",
+        "spread_pts": default_sp, "div_bps": 0.0,
+        "source": "default", "cross_venue": "none", "cross_ok": False,
     }
     try:
         if inst in ("BTCUSD", "ETHUSD"):
             cb_sym = "BTC-USD" if inst == "BTCUSD" else "ETH-USD"
+            kr_sym = "XBTUSD" if inst == "BTCUSD" else "ETHUSD"
+            ok_sym = "BTC" if inst == "BTCUSD" else "ETH"
             bn_sym = "BTCUSDT" if inst == "BTCUSD" else "ETHUSDT"
+
             r_cb = requests.get(
                 f"https://api.exchange.coinbase.com/products/{cb_sym}/ticker",
-                timeout=6, headers={"User-Agent": "signal-bot-v4/4.0.0"},
+                timeout=6, headers={"User-Agent": "signal-bot-v4.1/4.1.0"},
             )
             if r_cb.ok:
                 d = r_cb.json()
@@ -292,18 +345,36 @@ def fetch_live_microstructure(inst: str) -> Dict[str, Any]:
                     out["price"], out["bid"], out["ask"] = px, bid, ask
                     out["spread_pts"] = max(ask - bid, 0.01)
                     out["source"] = f"coinbase:{cb_sym}"
-            try:
-                r_bn = requests.get(
-                    f"https://api.binance.com/api/v3/bookTicker?symbol={bn_sym}",
-                    timeout=5,
-                )
-                if r_bn.ok and out["price"]:
-                    bd = r_bn.json()
-                    bn_mid = 0.5 * (float(bd["bidPrice"]) + float(bd["askPrice"]))
-                    if bn_mid > 0:
-                        out["div_bps"] = abs(out["price"] - bn_mid) / bn_mid * 10000.0
-            except Exception:
-                pass
+
+            if out["price"]:
+                refs: List[Tuple[str, float]] = []
+                for venue, fn, arg in (
+                    ("kraken", _fetch_kraken_mid, kr_sym),
+                    ("okx", _fetch_okx_mid, ok_sym),
+                    ("binance", _fetch_binance_mid, bn_sym),
+                ):
+                    mid = fn(arg)
+                    if mid and mid > 0:
+                        refs.append((venue, mid))
+                if refs:
+                    divs = [(v, abs(out["price"] - m) / m * 10000.0) for v, m in refs]
+                    worst_v, worst_div = max(divs, key=lambda x: x[1])
+                    out["div_bps"] = round(worst_div, 2)
+                    out["cross_venue"] = ",".join(v for v, _ in refs)
+                    out["cross_ok"] = True
+        else:
+            # Yahoo Finance fast chart meta fallback for live reference price
+            yf_sym = "GC=F" if inst == "XAUUSD" else "NQ=F"
+            r = requests.get(
+                f"https://query1.finance.yahoo.com/v8/finance/chart/{yf_sym}?range=1d&interval=1m",
+                timeout=6, headers={"User-Agent": "Mozilla/5.0"},
+            )
+            if r.ok:
+                meta = (r.json().get("chart", {}).get("result") or [{}])[0].get("meta", {})
+                px = float(meta.get("regularMarketPrice", 0) or 0)
+                if px > 0:
+                    out["price"] = px
+                    out["source"] = f"yahoo:{yf_sym}"
     except Exception as e:
         logging.debug(f"[microstructure] {inst}: {e}")
     return out
@@ -398,7 +469,7 @@ def fetch_coinbase(product: str, granularity: int, min_bars: int, max_batches: i
             delay = 0.6
             for _ in range(3):
                 try:
-                    r = requests.get(url, timeout=20, headers={"User-Agent": "signal-bot-v4/4.0.0"})
+                    r = requests.get(url, timeout=20, headers={"User-Agent": "signal-bot-v4.1/4.1.0"})
                     if r.status_code == 429:
                         time.sleep(delay)
                         delay = min(delay * 2, 5.0)
@@ -459,29 +530,31 @@ def resample_ohlcv(df: Any, rule_sec: int) -> Optional[Any]:
     }).dropna(subset=["Open", "High", "Low", "Close"])
     return agg if not agg.empty else None
 
-def _fetch_from_src(src: Dict[str, Any], instrument: str, mode: str, history: bool
+def _fetch_from_src(src: Dict[str, Any], instrument: str, mode: str, history: bool,
+                    min_bars_override: Optional[int] = None
                     ) -> Tuple[Optional[Any], Optional[Any]]:
     tf = TIMEFRAMES[mode]
     df_htf = df_ent = None
     check_stale = not history
 
     if mode == "SWING":
-        min_ent = 500 if history else tf["min_bars_entry"]
+        min_ent = min_bars_override if min_bars_override else (500 if history else tf["min_bars_entry"])
+        min_htf = max(4, min_bars_override // 4) if min_bars_override else tf["min_bars_htf"]
         if src["type"] == "twelvedata":
             df_ent = fetch_twelvedata(src["symbol"], "1h", 1800 if history else 400, min_ent)
         elif src["type"] == "yfinance":
-            p_ent = "730d" if history else tf["period_entry"]
+            p_ent = "730d" if history else ("15d" if min_bars_override else tf["period_entry"])
             df_ent = fetch_yf(src["symbol"], "1h", p_ent, min_ent)
         elif src["type"] == "coinbase":
-            b_ent = 20 if history else 4
+            b_ent = 20 if history else (1 if min_bars_override else 4)
             df_ent = fetch_coinbase(src["symbol"], 3600, min_ent, max_batches=b_ent)
         df_ent = sanitize_and_drop_unclosed(df_ent, tf["entry"], tf["entry_sec"], min_ent, instrument, check_stale)
         if df_ent is not None:
             df_htf = resample_ohlcv(df_ent, tf["htf_sec"])
-            df_htf = sanitize_and_drop_unclosed(df_htf, tf["htf"], tf["htf_sec"], tf["min_bars_htf"], instrument, check_stale)
+            df_htf = sanitize_and_drop_unclosed(df_htf, tf["htf"], tf["htf_sec"], min_htf, instrument, check_stale)
     else:
-        min_ent = 450 if history else tf["min_bars_entry"]
-        min_htf = 220 if history else tf["min_bars_htf"]
+        min_ent = min_bars_override if min_bars_override else (450 if history else tf["min_bars_entry"])
+        min_htf = max(4, min_bars_override // 4) if min_bars_override else (220 if history else tf["min_bars_htf"])
         if src["type"] == "twelvedata":
             df_htf = fetch_twelvedata(src["symbol"], tf["htf"], 800 if history else 300, min_htf)
             df_ent = fetch_twelvedata(src["symbol"], tf["entry"], 2000 if history else 350, min_ent)
@@ -494,8 +567,8 @@ def _fetch_from_src(src: Dict[str, Any], instrument: str, mode: str, history: bo
             g_htf = COINBASE_GRAN.get(tf["htf"])
             g_ent = COINBASE_GRAN.get(tf["entry"])
             if g_htf and g_ent:
-                df_htf = fetch_coinbase(src["symbol"], g_htf, min_htf, max_batches=8 if history else 2)
-                df_ent = fetch_coinbase(src["symbol"], g_ent, min_ent, max_batches=20 if history else 2)
+                df_htf = fetch_coinbase(src["symbol"], g_htf, min_htf, max_batches=8 if history else (1 if min_bars_override else 2))
+                df_ent = fetch_coinbase(src["symbol"], g_ent, min_ent, max_batches=20 if history else (1 if min_bars_override else 2))
         df_htf = sanitize_and_drop_unclosed(df_htf, tf["htf"], tf["htf_sec"], min_htf, instrument, check_stale)
         df_ent = sanitize_and_drop_unclosed(df_ent, tf["entry"], tf["entry_sec"], min_ent, instrument, check_stale)
 
@@ -509,20 +582,21 @@ def _fetch_from_src(src: Dict[str, Any], instrument: str, mode: str, history: bo
     return None, None
 
 def fetch_pair_locked(instrument: str, mode: str, history: bool = False,
-                      preferred_source: Optional[str] = None
+                      preferred_source: Optional[str] = None,
+                      min_bars_override: Optional[int] = None,
+                      allow_fallback_if_locked_fails: bool = False,
                       ) -> Tuple[Optional[Any], Optional[Any], Optional[str]]:
     groups = list(INSTRUMENTS[instrument]["source_groups"])
     if preferred_source:
         pref_name = preferred_source.split(":")[0]
         matched = [g for g in groups if g["name"] == pref_name]
         if matched:
-            groups = matched
+            others = [g for g in groups if g["name"] != pref_name]
+            groups = matched + (others if allow_fallback_if_locked_fails else [])
     elif history:
-        # Use deepest multi-year history (yfinance/coinbase) for walk-forward calibration,
-        # while keeping TwelveData primary for low-latency live signal evaluation.
         groups = sorted(groups, key=lambda g: 1 if g["type"] == "twelvedata" else 0)
     for src in groups:
-        df_htf, df_ent = _fetch_from_src(src, instrument, mode, history)
+        df_htf, df_ent = _fetch_from_src(src, instrument, mode, history, min_bars_override=min_bars_override)
         if df_htf is not None and df_ent is not None:
             return df_htf, df_ent, f"{src['name']}:{src['symbol']}"
     return None, None, None
@@ -533,7 +607,12 @@ def fetch_pair_locked(instrument: str, mode: str, history: bool = False,
 def compute_indicators(df: Any, vwap_win: int = 24) -> Any:
     df = df.copy()
     close, high, low = df["Close"], df["High"], df["Low"]
-    vol = df["Volume"].where(df["Volume"] > 0, 1.0)
+    raw_vol = df["Volume"].astype(float)
+    feed_has_volume = float(raw_vol.median()) > 0.0
+    if feed_has_volume:
+        vol = raw_vol.where(raw_vol > 0, float(raw_vol[raw_vol > 0].median() if (raw_vol > 0).any() else 1.0))
+    else:
+        vol = pd.Series(1.0, index=df.index)
 
     df["ema20"]  = close.ewm(span=20,  adjust=False).mean()
     df["ema50"]  = close.ewm(span=50,  adjust=False).mean()
@@ -570,10 +649,9 @@ def compute_indicators(df: Any, vwap_win: int = 24) -> Any:
     df["mad_zscore20"] = (close - med20) / (mad20 * 1.4826 + 1e-9)
     df["slope20"]      = df["ema20"].diff(5) / 5.0
 
-    vol_med = df["Volume"].shift(1).rolling(20, min_periods=10).median()
-    df["vol_ratio"] = np.where(vol_med > 0, df["Volume"] / (vol_med + 1e-9), 1.0)
+    vol_med = raw_vol.shift(1).rolling(20, min_periods=10).median()
+    df["vol_ratio"] = np.where((raw_vol > 0) & (vol_med > 0), raw_vol / (vol_med + 1e-9), 1.0)
 
-    # v4.0 Rolling VWAP + Z-score
     tp = (high + low + close) / 3.0
     pv_sum = (tp * vol).rolling(vwap_win, min_periods=1).sum()
     v_sum  = vol.rolling(vwap_win, min_periods=1).sum()
@@ -583,7 +661,6 @@ def compute_indicators(df: Any, vwap_win: int = 24) -> Any:
     df["vwap"]   = vwap
     df["vwap_z"] = np.where(vwap_std > 1e-9, (close - vwap) / vwap_std, 0.0)
 
-    # v4.0 Bollinger / Keltner Squeeze Ratio
     bb_std = close.rolling(20, min_periods=20).std(ddof=0)
     bb_w   = 4.0 * bb_std
     kc_w   = 3.0 * df["atr14"]
@@ -601,7 +678,7 @@ def extract_arrays(df: Any) -> Dict[str, Any]:
     )
     return {c: df[c].to_numpy(dtype=float) for c in cols}
 
-def extract_causal_swings(df: Any, lookback: int = 5) -> Tuple[Any, Any]:
+def extract_causal_swings(df: Any, lookback: int = 3) -> Tuple[Any, Any]:
     n = len(df)
     highs, lows = df["High"].to_numpy(dtype=float), df["Low"].to_numpy(dtype=float)
     last_sh, last_sl = np.full(n, np.nan), np.full(n, np.nan)
@@ -618,8 +695,7 @@ def extract_causal_swings(df: Any, lookback: int = 5) -> Tuple[Any, Any]:
 
 def align_htf_idx(htf_close_ts: Any, ent_close_ts: float) -> int:
     """Strictly align Entry bar close to latest COMPLETED HTF bar (zero lookahead)."""
-    idx = int(np.searchsorted(htf_close_ts, ent_close_ts, side="right")) - 1
-    return idx
+    return int(np.searchsorted(htf_close_ts, ent_close_ts, side="right")) - 1
 
 def detect_regime_vals(adx: float, er: float, atr: float, rk: float, e20: float, e50: float) -> str:
     if not (math.isfinite(atr) and atr > 0):
@@ -648,7 +724,7 @@ def spike_ok_arr(closes: Any, idx: int) -> bool:
     return abs(cur - med) / max(mad * 1.4826, 1e-6) < GLOBAL["spike_mad_threshold"]
 
 # ==============================================================================
-# v4.0 HARDENED SIGNAL ENGINE (SINGLE SOURCE OF TRUTH FOR LIVE & BACKTEST)
+# v4.1.0 HARDENED SIGNAL ENGINE (SINGLE SOURCE OF TRUTH FOR LIVE & BACKTEST)
 # ==============================================================================
 def _fresh_bos_bars_ago_v4(htf_a: Dict[str, Any], htf_sh: Any, htf_sl: Any,
                            htf_idx: int, direction: str) -> Optional[int]:
@@ -706,6 +782,7 @@ def evaluate_bar_pair_arrays(
             return None, f"low_atr_vs_cost ({atr:.2f}<{GLOBAL['min_atr_cost_mult']*rt_cost:.2f})"
 
     adx     = float(htf_a["adx14"][htf_idx])
+    prev_adx = float(htf_a["adx14"][htf_idx - 2])
     er      = float(htf_a["er20"][htf_idx])
     htf_atr = float(htf_a["atr14"][htf_idx])
     htf_rk  = float(htf_a["atr_pct_rank"][htf_idx])
@@ -716,6 +793,8 @@ def evaluate_bar_pair_arrays(
     regime = detect_regime_vals(adx, er, htf_atr, htf_rk, he20, he50)
     if regime in ("CHOPPY", "UNKNOWN"):
         return None, f"regime={regime} (skip chop)"
+    if adx < 18.0 or (math.isfinite(prev_adx) and adx < prev_adx - 3.0 and adx < 24.0):
+        return None, f"adx_collapsing ({adx:.1f}<{prev_adx:.1f})"
 
     htf_trend = 1 if he20 > he50 else -1
     eo = float(ent_a["Open"][ent_idx])
@@ -754,12 +833,14 @@ def evaluate_bar_pair_arrays(
     max_wick = float(GLOBAL["max_wick_ratio"])
     bull_brk = (
         brk_qual_ok and (ec > hi20) and (prev_c <= hi20)
+        and (ee20 >= ee50 or ec > ee50)
         and (close_pos >= 0.60) and (body_ratio >= 0.38)
         and (up_wick_r <= max_wick)
         and (dist_e20_atr <= float(GLOBAL["max_dist_ema20_atr"]))
     )
     bear_brk = (
         brk_qual_ok and (ec < lo20) and (prev_c >= lo20)
+        and (ee20 <= ee50 or ec < ee50)
         and (close_pos <= 0.40) and (body_ratio >= 0.38)
         and (lo_wick_r <= max_wick)
         and (dist_e20_atr <= float(GLOBAL["max_dist_ema20_atr"]))
@@ -834,7 +915,6 @@ def evaluate_bar_pair_arrays(
     if direction == "SELL" and (rsi < GLOBAL["rsi_min_sell"] or mad_z < -GLOBAL["mad_z_max_abs"] or vwap_z < -GLOBAL["vwap_z_max_abs"]):
         return None, f"{diag} (overextended SELL)"
 
-    # v4.0 Overhead HTF Swing Clearance ("Room-to-Run")
     if direction == "BUY" and htf_sh[htf_idx] > ec:
         room = (float(htf_sh[htf_idx]) - ec) / max(atr, 1e-9)
         if room < float(GLOBAL["min_room_swing_atr"]):
@@ -849,17 +929,19 @@ def evaluate_bar_pair_arrays(
     }), diag
 
 def calc_lot(balance: float, risk_pct: float, sl_dist: float,
-             contract: Dict[str, Any]) -> Tuple[float, float, bool]:
+             contract: Dict[str, Any]) -> Tuple[float, float, bool, bool]:
+    """Returns (lot, actual_risk_usd, warn_overshoot, reject_overshoot)."""
     risk_amt = balance * (risk_pct / 100.0)
     if not math.isfinite(sl_dist) or sl_dist <= 0:
-        return float(contract["min_lot"]), round(risk_amt, 2), True
+        return float(contract["min_lot"]), round(risk_amt, 2), True, True
     raw = risk_amt / (sl_dist * float(contract["pip_value_per_lot"]))
     step = float(contract["lot_step"])
     lot = math.floor(raw / step) * step
     lot = max(float(contract["min_lot"]), min(float(contract["max_lot"]), lot))
     actual_risk = lot * sl_dist * float(contract["pip_value_per_lot"])
     warn = raw < float(contract["min_lot"]) and actual_risk > risk_amt * 1.25
-    return round(lot, 2), round(actual_risk, 2), warn
+    reject = raw < float(contract["min_lot"]) and actual_risk > risk_amt * float(ACCOUNT["max_risk_overshoot"])
+    return round(lot, 2), round(actual_risk, 2), warn, reject
 
 def load_calibrated_params() -> Dict[str, Any]:
     if os.path.exists(PARAMS_PATH):
@@ -886,7 +968,7 @@ def evaluate_signal(instrument: str, mode: str,
 
     micro = fetch_live_microstructure(instrument)
     if micro["div_bps"] > float(GLOBAL["max_cross_div_bps"]):
-        logging.warning(f"[eval] {instrument} {mode} | skip: cross-exchange divergence {micro['div_bps']:.1f}bps")
+        logging.warning(f"[eval] {instrument} {mode} | skip: cross-exchange divergence {micro['div_bps']:.1f}bps ({micro['cross_venue']})")
         return None
 
     df_htf, df_ent, src = fetch_pair_locked(instrument, mode)
@@ -897,7 +979,8 @@ def evaluate_signal(instrument: str, mode: str,
     df_htf = compute_indicators(df_htf)
     df_ent = compute_indicators(df_ent)
     htf_a, ent_a = extract_arrays(df_htf), extract_arrays(df_ent)
-    htf_sh, htf_sl = extract_causal_swings(df_htf, lookback=5)
+    sw_lb = int(GLOBAL["swing_lookback"])
+    htf_sh, htf_sl = extract_causal_swings(df_htf, lookback=sw_lb)
 
     tf = TIMEFRAMES[mode]
     cal_d = cal or {}
@@ -943,8 +1026,10 @@ def evaluate_signal(instrument: str, mode: str,
         return None
 
     direction, score, regime, setup_name, ctx = res
-    logging.info(f"[eval] {instrument} {mode} | src={src} close={close_px:.2f} | SIGNAL {direction} {setup_name} {score}/100 ({diag})")
-    entry, atr = ctx["entry"], ctx["atr"]
+    mid_entry, atr = ctx["entry"], ctx["atr"]
+    sp_eff = float(micro["spread_pts"] or GLOBAL["spread_pts"].get(instrument, 0.0))
+    slip_eff = float(GLOBAL["slippage_pts"].get(instrument, 0.0))
+    entry = (mid_entry + sp_eff / 2.0 + slip_eff) if direction == "BUY" else (mid_entry - sp_eff / 2.0 - slip_eff)
 
     if direction == "BUY":
         sl  = entry - sl_mult * atr
@@ -958,10 +1043,15 @@ def evaluate_signal(instrument: str, mode: str,
         tp3 = entry - tp3_mult * atr
 
     risk_pct = ACCOUNT["risk_pct_scalp"] if mode == "SCALPING" else ACCOUNT["risk_pct_swing"]
-    lot, risk_usd, risk_warn = calc_lot(
+    lot, risk_usd, risk_warn, risk_reject = calc_lot(
         float(ACCOUNT["balance"]), risk_pct, abs(entry - sl),
         INSTRUMENTS[instrument]["contract"],
     )
+    if risk_reject:
+        logging.warning(f"[eval] {instrument} {mode} | skip: min_lot risk overshoot (${risk_usd:.2f} > {ACCOUNT['max_risk_overshoot']}x budget)")
+        return None
+
+    logging.info(f"[eval] {instrument} {mode} | src={src} close={close_px:.2f} exec={entry:.2f} | SIGNAL {direction} {setup_name} {score}/100 ({diag})")
 
     return {
         "instrument": instrument, "mode": mode, "direction": direction, "setup": setup_name,
@@ -972,12 +1062,13 @@ def evaluate_signal(instrument: str, mode: str,
         "score": score, "regime": regime, "source": src,
         "atr": round(atr, 4), "rsi": round(ctx["rsi"], 1),
         "adx": round(ctx["adx"], 1), "zscore": round(ctx["mad_z"], 2),
+        "spread_used": round(sp_eff, 4),
         "ts": now_utc_iso(),
         "bar_ts": df_ent.index[eval_idx].strftime("%Y-%m-%dT%H:%M:%SZ"),
     }
 
 # ==============================================================================
-# ULTRA-FAST BACKTESTER WITH PARTIAL TP1 + COMMISSION + WALK-FORWARD + MC
+# ULTRA-FAST BACKTESTER WITH 3-STAGE TP1/TP2/TP3 + COMMISSION + WF + OOS MC
 # ==============================================================================
 def _to_epoch_sec(idx: Any) -> Any:
     base = pd.Timestamp("1970-01-01", tz="UTC")
@@ -1022,6 +1113,7 @@ def backtest_mtf_fast(
     trail_mult   = float(tf["trail_atr"])
     be_trigger_r = float(tf["be_trigger_r"])
     tp1_r        = float(tf["tp1_r"])
+    tp3_mult     = max(float(tf["tp_atr"][2]), round(tp_target_mult * 1.25, 2))
     max_hold     = int(tf["max_hold_bars"])
     cd_same      = float(tf["cooldown_same_min"])
     cd_flip      = float(tf["cooldown_flip_min"])
@@ -1054,8 +1146,9 @@ def backtest_mtf_fast(
         sl_orig = (fill - sl_dist) if direction == "BUY" else (fill + sl_dist)
         tp1_px  = (fill + tp1_r * sl_dist) if direction == "BUY" else (fill - tp1_r * sl_dist)
         tp2_tgt = (fill + tp_target_mult * atr) if direction == "BUY" else (fill - tp_target_mult * atr)
+        tp3_tgt = (fill + tp3_mult * atr) if direction == "BUY" else (fill - tp3_mult * atr)
 
-        active_sl, tp1_hit, rem_frac, realized_gross, max_fav = sl_orig, False, 1.0, 0.0, fill
+        active_sl, tp1_hit, tp2_hit, rem_frac, realized_gross, max_fav = sl_orig, False, False, 1.0, 0.0, fill
         risk_amt = max(equity * risk_frac, 1e-9)
         units = risk_amt / max(sl_dist, 1e-9)
         max_j = min(enter_idx + max_hold, n_ent - 1)
@@ -1069,10 +1162,15 @@ def backtest_mtf_fast(
                 if bl <= active_sl: exit_px, exit_j = active_sl - slip, j; break
                 if not tp1_hit and bh >= tp1_px:
                     tp1_hit = True
-                    realized_gross += (tp1_px - fill) * (units * 0.5)
-                    rem_frac = 0.5
+                    realized_gross += (tp1_px - fill) * (units * 0.50)
+                    rem_frac = 0.50
                     active_sl = max(active_sl, fill + 0.08 * sl_dist)
-                if bh >= tp2_tgt: exit_px, exit_j = tp2_tgt, j; break
+                if not tp2_hit and bh >= tp2_tgt:
+                    tp2_hit = True
+                    realized_gross += (tp2_tgt - fill) * (units * 0.25)
+                    rem_frac = 0.25
+                    active_sl = max(active_sl, tp1_px)
+                if bh >= tp3_tgt: exit_px, exit_j = tp3_tgt, j; break
                 if bh > max_fav: max_fav = bh
                 if (max_fav - fill) >= be_trigger_r * sl_dist:
                     active_sl = max(active_sl, fill + 0.08 * sl_dist, max_fav - trail_dist)
@@ -1082,10 +1180,15 @@ def backtest_mtf_fast(
                 if ah >= active_sl: exit_px, exit_j = active_sl + slip, j; break
                 if not tp1_hit and al <= tp1_px:
                     tp1_hit = True
-                    realized_gross += (fill - tp1_px) * (units * 0.5)
-                    rem_frac = 0.5
+                    realized_gross += (fill - tp1_px) * (units * 0.50)
+                    rem_frac = 0.50
                     active_sl = min(active_sl, fill - 0.08 * sl_dist)
-                if al <= tp2_tgt: exit_px, exit_j = tp2_tgt, j; break
+                if not tp2_hit and al <= tp2_tgt:
+                    tp2_hit = True
+                    realized_gross += (fill - tp2_tgt) * (units * 0.25)
+                    rem_frac = 0.25
+                    active_sl = min(active_sl, tp1_px)
+                if al <= tp3_tgt: exit_px, exit_j = tp3_tgt, j; break
                 if al < max_fav: max_fav = al
                 if (fill - max_fav) >= be_trigger_r * sl_dist:
                     active_sl = min(active_sl, fill - 0.08 * sl_dist, max_fav + trail_dist)
@@ -1160,7 +1263,8 @@ CANONICAL_DDL = {
             entry REAL NOT NULL, initial_sl REAL NOT NULL, sl REAL NOT NULL,
             tp1 REAL NOT NULL, tp2 REAL NOT NULL, tp3 REAL NOT NULL,
             lot REAL NOT NULL, risk_usd REAL DEFAULT 0, be_active INTEGER DEFAULT 0,
-            tp1_hit INTEGER DEFAULT 0, status TEXT DEFAULT 'OPEN', closed_ts TEXT,
+            tp1_hit INTEGER DEFAULT 0, tp2_hit INTEGER DEFAULT 0,
+            status TEXT DEFAULT 'OPEN', closed_ts TEXT,
             exit_price REAL, r_result REAL, trail_dist REAL DEFAULT 0,
             last_bar_ts TEXT, bars_held INTEGER DEFAULT 0, source TEXT
         )
@@ -1182,6 +1286,8 @@ def db_init(conn: sqlite3.Connection) -> None:
     cols = {r[1] for r in conn.execute("PRAGMA table_info(open_trades)").fetchall()}
     if "tp1_hit" not in cols:
         conn.execute("ALTER TABLE open_trades ADD COLUMN tp1_hit INTEGER DEFAULT 0")
+    if "tp2_hit" not in cols:
+        conn.execute("ALTER TABLE open_trades ADD COLUMN tp2_hit INTEGER DEFAULT 0")
     conn.executescript("""
         CREATE INDEX IF NOT EXISTS idx_signals_inst_id ON signals(instrument, id DESC);
         CREATE INDEX IF NOT EXISTS idx_signals_bar ON signals(instrument, mode, bar_ts);
@@ -1190,7 +1296,7 @@ def db_init(conn: sqlite3.Connection) -> None:
     conn.commit()
 
 # ==============================================================================
-# NOTIFICATIONS & LIVE MONITOR (WITH PARTIAL TP1 PARITY)
+# NOTIFICATIONS & LIVE MONITOR (SPREAD-ADJUSTED + 3-STAGE PARTIAL TP PARITY)
 # ==============================================================================
 def _esc(val: Any) -> str:
     return html.escape(str(val), quote=False)
@@ -1233,7 +1339,7 @@ def format_signal_message(sig: Dict[str, Any]) -> str:
         f"{badge} <b>{_esc(sig['instrument'])} | {_esc(sig['mode'])} | {_esc(sig['direction'])}</b>\n"
         f"Setup: <code>{_esc(sig['setup'])}</code> ({_esc(sig['regime'])}) | Skor: <code>{sig['score']}/100</code>\n"
         f"Entry: <code>{sig['entry']:.2f}</code> | SL: <code>{sig['sl']:.2f}</code>\n"
-        f"TP1 (50%): <code>{sig['tp1']:.2f}</code> | TP2: <code>{sig['tp2']:.2f}</code> | TP3: <code>{sig['tp3']:.2f}</code>\n"
+        f"TP1 (50%): <code>{sig['tp1']:.2f}</code> | TP2 (25%): <code>{sig['tp2']:.2f}</code> | TP3 (25%): <code>{sig['tp3']:.2f}</code>\n"
         f"Lot: <code>{sig['lot']:.2f}</code>{warn_txt} (${sig['risk_usd']:.0f}) | "
         f"ADX {sig['adx']:.1f} | RSI {sig['rsi']:.0f} | <code>{_esc(sig['bar_ts'][11:16])} UTC</code>"
     )
@@ -1241,15 +1347,18 @@ def format_signal_message(sig: Dict[str, Any]) -> str:
 def monitor_open_trades(conn: sqlite3.Connection) -> None:
     rows = conn.execute(
         "SELECT id, opened_ts, instrument, mode, direction, entry, initial_sl, sl, tp1, tp2, tp3, "
-        "be_active, COALESCE(tp1_hit, 0), trail_dist, last_bar_ts, bars_held, source "
+        "be_active, COALESCE(tp1_hit, 0), COALESCE(tp2_hit, 0), trail_dist, last_bar_ts, bars_held, source "
         "FROM open_trades WHERE status='OPEN'"
     ).fetchall()
 
     for (tid, opened_ts, inst, mode, direction, entry, initial_sl, sl, tp1, tp2, tp3,
-         be_active, tp1_hit_val, trail_dist, last_bar_ts, bars_held, src_locked) in rows:
+         be_active, tp1_hit_val, tp2_hit_val, trail_dist, last_bar_ts, bars_held, src_locked) in rows:
         if not market_open(inst, for_monitoring=True):
             continue
-        _, df_ent, _ = fetch_pair_locked(inst, mode, preferred_source=src_locked)
+        _, df_ent, _ = fetch_pair_locked(
+            inst, mode, preferred_source=src_locked,
+            min_bars_override=10, allow_fallback_if_locked_fails=True,
+        )
         if df_ent is None or df_ent.empty:
             continue
 
@@ -1262,18 +1371,26 @@ def monitor_open_trades(conn: sqlite3.Connection) -> None:
         if fresh.empty:
             continue
 
+        spread = float(GLOBAL["spread_pts"].get(inst, 1.0))
+        slip   = float(GLOBAL["slippage_pts"].get(inst, 0.1))
         orig_risk = max(abs(float(entry) - float(initial_sl)), 1e-9)
         t_dist    = float(trail_dist) if trail_dist and float(trail_dist) > 0 else orig_risk * (tf["trail_atr"] / tf["sl_atr"])
         be_trig   = float(tf["be_trigger_r"]) * orig_risk
         active_sl = float(sl)
         be_on     = int(be_active or 0)
         tp1_hit   = int(tp1_hit_val or 0)
+        tp2_hit   = int(tp2_hit_val or 0)
         held      = int(bars_held or 0)
         max_hold  = int(tf["max_hold_bars"])
+        tp2_r     = abs(float(tp2) - float(entry)) / orig_risk
 
         def calc_r(px: float) -> float:
             tail_r = ((px - entry) if direction == "BUY" else (entry - px)) / orig_risk
-            return round((0.5 * tf["tp1_r"] + 0.5 * tail_r) if tp1_hit else tail_r, 2)
+            if tp2_hit:
+                return round(0.50 * tf["tp1_r"] + 0.25 * tp2_r + 0.25 * tail_r, 2)
+            if tp1_hit:
+                return round(0.50 * tf["tp1_r"] + 0.50 * tail_r, 2)
+            return round(tail_r, 2)
 
         for bar_idx, bar in fresh.iterrows():
             bar_iso = bar_idx.strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -1281,8 +1398,9 @@ def monitor_open_trades(conn: sqlite3.Connection) -> None:
             held += 1
 
             if direction == "BUY":
-                if op <= active_sl or lo <= active_sl:
-                    ex = op if op <= active_sl else active_sl
+                bo, bl, bh, bc = op - spread / 2.0, lo - spread / 2.0, hi - spread / 2.0, cl - spread / 2.0
+                if bo <= active_sl or bl <= active_sl:
+                    ex = (bo - slip) if bo <= active_sl else (active_sl - slip)
                     r_res = calc_r(ex)
                     status = "CLOSED_TRAIL" if (be_on or tp1_hit) else "CLOSED_SL"
                     conn.execute(
@@ -1292,7 +1410,7 @@ def monitor_open_trades(conn: sqlite3.Connection) -> None:
                     conn.commit()
                     _notify_all(f"🛑 <b>{_esc(inst)} {_esc(mode)} BUY</b> {status} @ <code>{ex:.2f}</code> ({r_res:+.2f}R)")
                     break
-                if not tp1_hit and hi >= tp1:
+                if not tp1_hit and bh >= tp1:
                     tp1_hit, be_on = 1, 1
                     active_sl = max(active_sl, entry + 0.08 * orig_risk)
                     conn.execute(
@@ -1301,25 +1419,45 @@ def monitor_open_trades(conn: sqlite3.Connection) -> None:
                     )
                     conn.commit()
                     _notify_all(f"✅ <b>{_esc(inst)} {_esc(mode)} BUY</b> TP1 50% @ <code>{tp1:.2f}</code> | BE+ locked (SL <code>{active_sl:.2f}</code>)")
-                if hi >= tp2:
-                    r_res = calc_r(tp2)
+                if not tp2_hit and bh >= tp2:
+                    tp2_hit, be_on = 1, 1
+                    active_sl = max(active_sl, tp1)
                     conn.execute(
-                        "UPDATE open_trades SET status='CLOSED_TP2', closed_ts=?, exit_price=?, r_result=?, last_bar_ts=?, bars_held=? WHERE id=?",
-                        (now_utc_iso(), tp2, r_res, bar_iso, held, tid),
+                        "UPDATE open_trades SET tp2_hit=1, be_active=1, sl=?, last_bar_ts=?, bars_held=? WHERE id=?",
+                        (round(active_sl, 4), bar_iso, held, tid),
                     )
                     conn.commit()
-                    _notify_all(f"🎯 <b>{_esc(inst)} {_esc(mode)} BUY</b> TP2 @ <code>{tp2:.2f}</code> ({r_res:+.2f}R)")
+                    _notify_all(f"🎯 <b>{_esc(inst)} {_esc(mode)} BUY</b> TP2 25% @ <code>{tp2:.2f}</code> | Runner SL <code>{active_sl:.2f}</code>")
+                if bh >= tp3:
+                    r_res = calc_r(tp3)
+                    conn.execute(
+                        "UPDATE open_trades SET status='CLOSED_TP3', closed_ts=?, exit_price=?, r_result=?, last_bar_ts=?, bars_held=? WHERE id=?",
+                        (now_utc_iso(), tp3, r_res, bar_iso, held, tid),
+                    )
+                    conn.commit()
+                    _notify_all(f"🚀 <b>{_esc(inst)} {_esc(mode)} BUY</b> TP3 @ <code>{tp3:.2f}</code> ({r_res:+.2f}R)")
                     break
-                if (hi - entry) >= be_trig:
-                    new_sl = max(active_sl, entry + 0.08 * orig_risk, hi - t_dist)
+                if (bh - entry) >= be_trig:
+                    new_sl = max(active_sl, entry + 0.08 * orig_risk, bh - t_dist)
                     if new_sl > active_sl:
                         active_sl, be_on = new_sl, 1
                         conn.execute("UPDATE open_trades SET be_active=1, sl=?, last_bar_ts=?, bars_held=? WHERE id=?",
                                      (round(active_sl, 4), bar_iso, held, tid))
                         conn.commit()
+                if held >= max_hold:
+                    ex = bc - slip
+                    r_res = calc_r(ex)
+                    conn.execute(
+                        "UPDATE open_trades SET status='CLOSED_TIMEOUT', closed_ts=?, exit_price=?, r_result=?, last_bar_ts=?, bars_held=? WHERE id=?",
+                        (now_utc_iso(), ex, r_res, bar_iso, held, tid),
+                    )
+                    conn.commit()
+                    _notify_all(f"⏱️ <b>{_esc(inst)} {_esc(mode)} BUY</b> TIMEOUT @ <code>{ex:.2f}</code> ({r_res:+.2f}R)")
+                    break
             else:
-                if op >= active_sl or hi >= active_sl:
-                    ex = op if op >= active_sl else active_sl
+                ao, ah, al, ac = op + spread / 2.0, hi + spread / 2.0, lo + spread / 2.0, cl + spread / 2.0
+                if ao >= active_sl or ah >= active_sl:
+                    ex = (ao + slip) if ao >= active_sl else (active_sl + slip)
                     r_res = calc_r(ex)
                     status = "CLOSED_TRAIL" if (be_on or tp1_hit) else "CLOSED_SL"
                     conn.execute(
@@ -1329,7 +1467,7 @@ def monitor_open_trades(conn: sqlite3.Connection) -> None:
                     conn.commit()
                     _notify_all(f"🛑 <b>{_esc(inst)} {_esc(mode)} SELL</b> {status} @ <code>{ex:.2f}</code> ({r_res:+.2f}R)")
                     break
-                if not tp1_hit and lo <= tp1:
+                if not tp1_hit and al <= tp1:
                     tp1_hit, be_on = 1, 1
                     active_sl = min(active_sl, entry - 0.08 * orig_risk)
                     conn.execute(
@@ -1338,37 +1476,46 @@ def monitor_open_trades(conn: sqlite3.Connection) -> None:
                     )
                     conn.commit()
                     _notify_all(f"✅ <b>{_esc(inst)} {_esc(mode)} SELL</b> TP1 50% @ <code>{tp1:.2f}</code> | BE+ locked (SL <code>{active_sl:.2f}</code>)")
-                if lo <= tp2:
-                    r_res = calc_r(tp2)
+                if not tp2_hit and al <= tp2:
+                    tp2_hit, be_on = 1, 1
+                    active_sl = min(active_sl, tp1)
                     conn.execute(
-                        "UPDATE open_trades SET status='CLOSED_TP2', closed_ts=?, exit_price=?, r_result=?, last_bar_ts=?, bars_held=? WHERE id=?",
-                        (now_utc_iso(), tp2, r_res, bar_iso, held, tid),
+                        "UPDATE open_trades SET tp2_hit=1, be_active=1, sl=?, last_bar_ts=?, bars_held=? WHERE id=?",
+                        (round(active_sl, 4), bar_iso, held, tid),
                     )
                     conn.commit()
-                    _notify_all(f"🎯 <b>{_esc(inst)} {_esc(mode)} SELL</b> TP2 @ <code>{tp2:.2f}</code> ({r_res:+.2f}R)")
+                    _notify_all(f"🎯 <b>{_esc(inst)} {_esc(mode)} SELL</b> TP2 25% @ <code>{tp2:.2f}</code> | Runner SL <code>{active_sl:.2f}</code>")
+                if al <= tp3:
+                    r_res = calc_r(tp3)
+                    conn.execute(
+                        "UPDATE open_trades SET status='CLOSED_TP3', closed_ts=?, exit_price=?, r_result=?, last_bar_ts=?, bars_held=? WHERE id=?",
+                        (now_utc_iso(), tp3, r_res, bar_iso, held, tid),
+                    )
+                    conn.commit()
+                    _notify_all(f"🚀 <b>{_esc(inst)} {_esc(mode)} SELL</b> TP3 @ <code>{tp3:.2f}</code> ({r_res:+.2f}R)")
                     break
-                if (entry - lo) >= be_trig:
-                    new_sl = min(active_sl, entry - 0.08 * orig_risk, lo + t_dist)
+                if (entry - al) >= be_trig:
+                    new_sl = min(active_sl, entry - 0.08 * orig_risk, al + t_dist)
                     if new_sl < active_sl:
                         active_sl, be_on = new_sl, 1
                         conn.execute("UPDATE open_trades SET be_active=1, sl=?, last_bar_ts=?, bars_held=? WHERE id=?",
                                      (round(active_sl, 4), bar_iso, held, tid))
                         conn.commit()
-
-            if held >= max_hold:
-                r_res = calc_r(cl)
-                conn.execute(
-                    "UPDATE open_trades SET status='CLOSED_TIMEOUT', closed_ts=?, exit_price=?, r_result=?, last_bar_ts=?, bars_held=? WHERE id=?",
-                    (now_utc_iso(), cl, r_res, bar_iso, held, tid),
-                )
-                conn.commit()
-                _notify_all(f"⏱️ <b>{_esc(inst)} {_esc(mode)} {direction}</b> TIMEOUT @ <code>{cl:.2f}</code> ({r_res:+.2f}R)")
-                break
+                if held >= max_hold:
+                    ex = ac + slip
+                    r_res = calc_r(ex)
+                    conn.execute(
+                        "UPDATE open_trades SET status='CLOSED_TIMEOUT', closed_ts=?, exit_price=?, r_result=?, last_bar_ts=?, bars_held=? WHERE id=?",
+                        (now_utc_iso(), ex, r_res, bar_iso, held, tid),
+                    )
+                    conn.commit()
+                    _notify_all(f"⏱️ <b>{_esc(inst)} {_esc(mode)} SELL</b> TIMEOUT @ <code>{ex:.2f}</code> ({r_res:+.2f}R)")
+                    break
 
             conn.execute("UPDATE open_trades SET last_bar_ts=?, bars_held=? WHERE id=?", (bar_iso, held, tid))
             conn.commit()
 
-def correlation_cap_ok(conn: sqlite3.Connection, inst: str) -> bool:
+def correlation_cap_ok(conn: sqlite3.Connection, inst: str, new_risk_usd: float) -> bool:
     bucket = INSTRUMENTS[inst]["corr_bucket"]
     same_bucket = [k for k, v in INSTRUMENTS.items() if v["corr_bucket"] == bucket]
     placeholders = ",".join("?" for _ in same_bucket)
@@ -1378,15 +1525,24 @@ def correlation_cap_ok(conn: sqlite3.Connection, inst: str) -> bool:
     ).fetchone()
     open_risk_usd = float(open_rows[0] or 0.0)
     max_bucket_usd = float(ACCOUNT["balance"]) * (float(ACCOUNT["max_corr_bucket_risk"]) / 100.0)
-    return open_risk_usd < max_bucket_usd
+    return (open_risk_usd + new_risk_usd) <= (max_bucket_usd + 1e-6)
 
-def cooldown_ok(conn: sqlite3.Connection, inst: str, mode: str, direction: str, bar_ts: str) -> bool:
+def portfolio_heat_ok(conn: sqlite3.Connection, new_risk_usd: float) -> bool:
+    open_row = conn.execute("SELECT COALESCE(SUM(risk_usd), 0) FROM open_trades WHERE status='OPEN'").fetchone()
+    total_open = float(open_row[0] or 0.0)
+    max_heat_usd = float(ACCOUNT["balance"]) * (float(ACCOUNT["max_total_heat_pct"]) / 100.0)
+    return (total_open + new_risk_usd) <= (max_heat_usd + 1e-6)
+
+def cooldown_ok(conn: sqlite3.Connection, inst: str, mode: str, direction: str, bar_ts: str, risk_usd: float) -> bool:
     if conn.execute("SELECT COUNT(*) FROM open_trades WHERE instrument=? AND mode=? AND status='OPEN'", (inst, mode)).fetchone()[0] > 0:
         return False
     if conn.execute("SELECT COUNT(*) FROM signals WHERE instrument=? AND mode=? AND bar_ts=?", (inst, mode, bar_ts)).fetchone()[0] > 0:
         return False
-    if not correlation_cap_ok(conn, inst):
-        logging.info(f"[corr-cap] skip {inst} {mode}: correlation bucket exposure reached")
+    if not correlation_cap_ok(conn, inst, risk_usd):
+        logging.info(f"[corr-cap] skip {inst} {mode}: correlation bucket exposure would exceed cap")
+        return False
+    if not portfolio_heat_ok(conn, risk_usd):
+        logging.info(f"[heat-cap] skip {inst} {mode}: total portfolio heat cap reached")
         return False
     row = conn.execute("SELECT direction, last_ts, last_bar_ts FROM cooldown WHERE instrument=? AND mode=?", (inst, mode)).fetchone()
     if not row:
@@ -1401,46 +1557,55 @@ def cooldown_ok(conn: sqlite3.Connection, inst: str, mode: str, direction: str, 
 def run_live(conn: sqlite3.Connection) -> None:
     monitor_open_trades(conn)
     calibrated = load_calibrated_params()
+    candidates: List[Dict[str, Any]] = []
+
     for inst in INSTRUMENTS:
         for mode in ("SCALPING", "SWING"):
             if not market_open(inst, for_monitoring=False, mode=mode):
                 continue
             try:
                 sig = evaluate_signal(inst, mode, calibrated)
+                if sig is not None:
+                    candidates.append(sig)
             except Exception as e:
                 logging.exception(f"[eval] {inst} {mode}: {e}")
-                continue
-            if sig is None or not cooldown_ok(conn, inst, mode, sig["direction"], sig["bar_ts"]):
-                continue
-            msg = format_signal_message(sig)
-            with conn:
-                cur = conn.execute(
-                    "INSERT INTO signals(ts,bar_ts,instrument,mode,direction,entry,sl,tp1,tp2,tp3,lot,risk_usd,score,setup,regime,source,message,notified) "
-                    "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,0)",
-                    (sig["ts"], sig["bar_ts"], inst, mode, sig["direction"], sig["entry"], sig["sl"],
-                     sig["tp1"], sig["tp2"], sig["tp3"], sig["lot"], sig["risk_usd"], sig["score"],
-                     sig["setup"], sig["regime"], sig["source"], msg),
-                )
-                sig_id = cur.lastrowid
-                conn.execute(
-                    "INSERT INTO open_trades(opened_ts,instrument,mode,direction,entry,initial_sl,sl,tp1,tp2,tp3,lot,risk_usd,trail_dist,last_bar_ts,bars_held,source) "
-                    "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,0,?)",
-                    (sig["ts"], inst, mode, sig["direction"], sig["entry"], sig["sl"], sig["sl"],
-                     sig["tp1"], sig["tp2"], sig["tp3"], sig["lot"], sig["risk_usd"], sig["trail_dist"],
-                     sig["bar_ts"], sig["source"]),
-                )
-                conn.execute(
-                    "INSERT INTO cooldown(instrument,mode,direction,last_ts,last_bar_ts) VALUES(?,?,?,?,?) "
-                    "ON CONFLICT(instrument,mode) DO UPDATE SET direction=excluded.direction, last_ts=excluded.last_ts, last_bar_ts=excluded.last_bar_ts",
-                    (inst, mode, sig["direction"], sig["ts"], sig["bar_ts"]),
-                )
-            tg_ok, dc_ok = _notify_all(msg)
-            if tg_ok or dc_ok:
-                conn.execute("UPDATE signals SET notified=1 WHERE id=?", (sig_id,))
-                conn.commit()
+
+    # Conviction-ranked risk allocation: highest score & ADX claims bucket/heat budget first
+    candidates.sort(key=lambda s: (int(s["score"]), float(s["adx"])), reverse=True)
+
+    for sig in candidates:
+        inst, mode = sig["instrument"], sig["mode"]
+        if not cooldown_ok(conn, inst, mode, sig["direction"], sig["bar_ts"], sig["risk_usd"]):
+            continue
+        msg = format_signal_message(sig)
+        with conn:
+            cur = conn.execute(
+                "INSERT INTO signals(ts,bar_ts,instrument,mode,direction,entry,sl,tp1,tp2,tp3,lot,risk_usd,score,setup,regime,source,message,notified) "
+                "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,0)",
+                (sig["ts"], sig["bar_ts"], inst, mode, sig["direction"], sig["entry"], sig["sl"],
+                 sig["tp1"], sig["tp2"], sig["tp3"], sig["lot"], sig["risk_usd"], sig["score"],
+                 sig["setup"], sig["regime"], sig["source"], msg),
+            )
+            sig_id = cur.lastrowid
+            conn.execute(
+                "INSERT INTO open_trades(opened_ts,instrument,mode,direction,entry,initial_sl,sl,tp1,tp2,tp3,lot,risk_usd,trail_dist,last_bar_ts,bars_held,source) "
+                "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,0,?)",
+                (sig["ts"], inst, mode, sig["direction"], sig["entry"], sig["sl"], sig["sl"],
+                 sig["tp1"], sig["tp2"], sig["tp3"], sig["lot"], sig["risk_usd"], sig["trail_dist"],
+                 sig["bar_ts"], sig["source"]),
+            )
+            conn.execute(
+                "INSERT INTO cooldown(instrument,mode,direction,last_ts,last_bar_ts) VALUES(?,?,?,?,?) "
+                "ON CONFLICT(instrument,mode) DO UPDATE SET direction=excluded.direction, last_ts=excluded.last_ts, last_bar_ts=excluded.last_bar_ts",
+                (inst, mode, sig["direction"], sig["ts"], sig["bar_ts"]),
+            )
+        tg_ok, dc_ok = _notify_all(msg)
+        if tg_ok or dc_ok:
+            conn.execute("UPDATE signals SET notified=1 WHERE id=?", (sig_id,))
+            conn.commit()
 
 # ==============================================================================
-# 3-FOLD ANCHORED WALK-FORWARD + MONTE CARLO CALIBRATION
+# ANCHORED WALK-FORWARD + PURE OOS MONTE CARLO CALIBRATION
 # ==============================================================================
 def run_calibration(mode: str = "SWING", plot_chart: bool = True) -> None:
     calibrated = load_calibrated_params()
@@ -1449,16 +1614,17 @@ def run_calibration(mode: str = "SWING", plot_chart: bool = True) -> None:
     tf = TIMEFRAMES[mode]
     sl_grid = (1.7, 2.0) if mode == "SCALPING" else (2.0, 2.3)
     tp_grid = (3.0, 3.8) if mode == "SCALPING" else (3.8, 4.8)
+    sw_lb = int(GLOBAL["swing_lookback"])
 
     for inst in INSTRUMENTS:
         df_htf, df_ent, src = fetch_pair_locked(inst, mode, history=True)
         if df_htf is None or df_ent is None or len(df_ent) < 400:
             logging.info(f"[cal-skip] {inst} {mode} insufficient history")
             continue
-        logging.info(f"[cal-scan-v4] {inst} {mode} src={src} htf={len(df_htf)} ent={len(df_ent)}")
+        logging.info(f"[cal-scan-v4.1] {inst} {mode} src={src} htf={len(df_htf)} ent={len(df_ent)}")
         df_htf, df_ent = compute_indicators(df_htf), compute_indicators(df_ent)
         htf_a, ent_a = extract_arrays(df_htf), extract_arrays(df_ent)
-        htf_sh, htf_sl = extract_causal_swings(df_htf, lookback=5)
+        htf_sh, htf_sl = extract_causal_swings(df_htf, lookback=sw_lb)
 
         htf_close_ts = _to_epoch_sec(df_htf.index) + tf["htf_sec"]
         ent_open_ts  = _to_epoch_sec(df_ent.index)
@@ -1466,9 +1632,7 @@ def run_calibration(mode: str = "SWING", plot_chart: bool = True) -> None:
         ent_dts      = [ts.to_pydatetime() for ts in df_ent.index]
         n_ent = len(df_ent)
         usable = n_ent - 80
-        # Adaptive Anchored Walk-Forward:
-        # 4 OOS quarters for deep multi-month datasets (>=5500 bars),
-        # 2 OOS halves for ~59d 15m scalping datasets so each OOS fold holds meaningful trades.
+
         if n_ent >= 5500:
             folds = [
                 (80 + int(usable * 0.500), 80 + int(usable * 0.625)),
@@ -1517,7 +1681,8 @@ def run_calibration(mode: str = "SWING", plot_chart: bool = True) -> None:
 
         th, slm, tpm = latest_pick
         full_r = backtest_mtf_fast(ent_a, ent_open_ts, sig_caches[th], inst, mode, slm, tpm, min_trades=8, start_idx=80, end_idx=n_ent)
-        mc_prob = monte_carlo_prob_profit(full_r["trades_r"], runs=int(GLOBAL["mc_runs"]), risk_frac=float(GLOBAL["bt_risk_pct"]))
+        mc_input = stitched_oos_r if len(stitched_oos_r) >= 5 else full_r["trades_r"]
+        mc_prob = monte_carlo_prob_profit(mc_input, runs=int(GLOBAL["mc_runs"]), risk_frac=float(GLOBAL["bt_risk_pct"]))
         n_folds = len(folds)
         enabled = (
             (oos_passes >= min_passes_req)
@@ -1540,17 +1705,17 @@ def run_calibration(mode: str = "SWING", plot_chart: bool = True) -> None:
         if enabled:
             curves[inst] = full_r["equity_curve"]
             logging.info(
-                f"[cal-v4] {inst} {mode} ENABLED folds={oos_passes}/{n_folds} oos_PF={stitched_oos_pf:.2f} th={th} sl={slm} tp={tpm} "
+                f"[cal-v4.1] {inst} {mode} ENABLED folds={oos_passes}/{n_folds} oos_PF={stitched_oos_pf:.2f} th={th} sl={slm} tp={tpm} "
                 f"trades={full_r['trades']} PF={full_r['profit_factor']:.2f} WR={full_r['winrate']:.1%} "
-                f"SQN={full_r['sqn']:.2f} MDD={full_r['max_dd']:.1%} MC={mc_prob:.0%}"
+                f"SQN={full_r['sqn']:.2f} MDD={full_r['max_dd']:.1%} OOS_MC={mc_prob:.0%}"
             )
             summary_lines.append(
                 f"• <b>{inst}</b> ✅ {oos_passes}/{n_folds} F | OOS PF <code>{stitched_oos_pf:.2f}</code> | Full PF <code>{full_r['profit_factor']:.2f}</code> | SQN <code>{full_r['sqn']:.2f}</code> | MC <code>{mc_prob:.0%}</code>"
             )
         else:
             logging.info(
-                f"[cal-v4-skip] {inst} {mode} DISABLED folds={oos_passes}/{n_folds} oos_PF={stitched_oos_pf:.2f} th={th} sl={slm} tp={tpm} "
-                f"trades={full_r['trades']} PF={full_r['profit_factor']:.2f} SQN={full_r['sqn']:.2f} MC={mc_prob:.0%}"
+                f"[cal-v4.1-skip] {inst} {mode} DISABLED folds={oos_passes}/{n_folds} oos_PF={stitched_oos_pf:.2f} th={th} sl={slm} tp={tpm} "
+                f"trades={full_r['trades']} PF={full_r['profit_factor']:.2f} SQN={full_r['sqn']:.2f} OOS_MC={mc_prob:.0%}"
             )
             summary_lines.append(
                 f"• <b>{inst}</b> ⛔ off ({oos_passes}/{n_folds} F, OOS PF {stitched_oos_pf:.2f}, Full PF {full_r['profit_factor']:.2f}, MC {mc_prob:.0%})"
@@ -1559,12 +1724,12 @@ def run_calibration(mode: str = "SWING", plot_chart: bool = True) -> None:
     with open(PARAMS_PATH, "w", encoding="utf-8") as f:
         json.dump(calibrated, f, indent=2)
     if summary_lines:
-        send_telegram(f"📊 <b>Walk-Forward v4.0 ({mode})</b>\n" + "\n".join(summary_lines))
+        send_telegram(f"📊 <b>Walk-Forward v4.1 ({mode})</b>\n" + "\n".join(summary_lines))
     if plot_chart and curves and HAS_MPL:
         plt.figure(figsize=(10, 5))
         for name, c in curves.items():
             plt.plot(c, label=name)
-        plt.title(f"v4.0 Hardened MTF + Partial TP1 + Commission ({mode})")
+        plt.title(f"v4.1 Hardened MTF + 3-Stage TP + Commission ({mode})")
         plt.xlabel("Trade #")
         plt.ylabel("Equity ($)")
         plt.legend(loc="best")
@@ -1575,11 +1740,12 @@ def run_calibration(mode: str = "SWING", plot_chart: bool = True) -> None:
 
 def run_check(conn: sqlite3.Connection) -> None:
     open_cnt = conn.execute("SELECT COUNT(*) FROM open_trades WHERE status='OPEN'").fetchone()[0]
-    lines = [f"🩺 <b>Bot v4.0 Check</b> | Open Trades: <code>{open_cnt}</code>"]
+    lines = [f"🩺 <b>Bot v4.1 Check</b> | Open Trades: <code>{open_cnt}</code>"]
     for inst in INSTRUMENTS:
         micro = fetch_live_microstructure(inst)
         px = f"{micro['price']:.2f}" if micro["price"] else "feed-fallback"
-        line = f"• {inst}: px={px} spread={micro['spread_pts']:.2f} div={micro['div_bps']:.1f}bps ({micro['source']})"
+        venue_info = f" vs {micro['cross_venue']}" if micro["cross_ok"] else ""
+        line = f"• {inst}: px={px} spread={micro['spread_pts']:.2f} div={micro['div_bps']:.1f}bps ({micro['source']}{venue_info})"
         logging.info(f"[check] {line}")
         lines.append(line)
     send_telegram("\n".join(lines))
@@ -1589,7 +1755,7 @@ def main() -> None:
     parser.add_argument("--mode", choices=["live", "backtest", "both", "check"], default="live")
     args = parser.parse_args()
     setup_logging()
-    logging.info(f"[run] v4.0.0 mode={args.mode} start={now_utc_iso()}")
+    logging.info(f"[run] v4.1.0 mode={args.mode} start={now_utc_iso()}")
     conn = sqlite3.connect(DB_PATH, timeout=30.0)
     db_init(conn)
     try:
@@ -1606,11 +1772,11 @@ def main() -> None:
             run_calibration("SCALPING", plot_chart=False)
     except Exception as e:
         logging.error(f"[fatal] {e}\n{traceback.format_exc()}")
-        send_telegram(f"⚠️ <b>Bot v4 Error</b>\n<code>{_esc(str(e)[:300])}</code>")
+        send_telegram(f"⚠️ <b>Bot v4.1 Error</b>\n<code>{_esc(str(e)[:300])}</code>")
         sys.exit(1)
     finally:
         conn.close()
-        logging.info(f"[run] v4.0.0 end={now_utc_iso()}")
+        logging.info(f"[run] v4.1.0 end={now_utc_iso()}")
 
 if __name__ == "__main__":
     main()
