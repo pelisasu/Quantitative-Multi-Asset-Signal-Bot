@@ -96,7 +96,7 @@ jobs:
           if-no-files-found: ignore
 
       - name: Self-chain next production run
-        if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+        if: always() && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
         env:
           GH_TOKEN: ${{ github.token }}
         run: |

@@ -1,6 +1,6 @@
 """
 ==============================================================================
-AUTO TRADING SIGNAL BOT v4.2.0 — FORENSIC-HARDENED QUANTITATIVE ENGINE
+AUTO TRADING SIGNAL BOT v4.3.0 — FORENSIC-HARDENED QUANTITATIVE ENGINE
 Instruments : XAUUSD, NAS100, BTCUSD, ETHUSD
 Modes       : SCALPING (1h HTF / 15m Entry), SWING (4h HTF / 1h Entry)
 CLI         : --mode live | --mode backtest | --mode both | --mode check
@@ -26,6 +26,12 @@ Forensic Upgrades v4.2.0 (over v4.1.0):
   7. Decimal-Safe calc_lot Step Rounding & Transient Notification Retry:
      eliminates float drift prior to actual_risk calculation and retries recent
      un-notified signals on transient Telegram/Discord failures.
+Forensic Upgrades v4.3.0 (over v4.2.0):
+  1. State-Gated Daily Auto-Recalibration: live runs transparently trigger the
+     full anchored walk-forward + OOS Monte-Carlo calibration once per
+     BOT_CALIBRATE_INTERVAL_H hours (default 24h), keeping enable/disable gates
+     evidence-fresh without manual backtest dispatches; failures are non-fatal
+     and retried on the next run.
 ==============================================================================
 """
 import os
@@ -94,6 +100,8 @@ ACCOUNT = {
     "max_total_heat_pct":   float(os.getenv("BOT_MAX_HEAT_PCT", "2.50")),
     "max_risk_overshoot":   float(os.getenv("BOT_MAX_RISK_OVERSHOOT", "1.50")),
 }
+
+CALIBRATE_INTERVAL_H = float(os.getenv("BOT_CALIBRATE_INTERVAL_H", "24.0"))
 
 GLOBAL = {
     "min_score_signal":      70,
@@ -349,7 +357,7 @@ def fetch_live_microstructure(inst: str) -> Dict[str, Any]:
             try:
                 r_cb = requests.get(
                     f"https://api.exchange.coinbase.com/products/{cb_sym}/ticker",
-                    timeout=6, headers={"User-Agent": "signal-bot-v4.2/4.2.0"},
+                    timeout=6, headers={"User-Agent": "signal-bot-v4.3/4.3.0"},
                 )
                 if r_cb.ok:
                     d = r_cb.json()
@@ -502,7 +510,7 @@ def fetch_coinbase(product: str, granularity: int, min_bars: int, max_batches: i
             delay = 0.6
             for _ in range(3):
                 try:
-                    r = requests.get(url, timeout=20, headers={"User-Agent": "signal-bot-v4.2/4.2.0"})
+                    r = requests.get(url, timeout=20, headers={"User-Agent": "signal-bot-v4.3/4.3.0"})
                     if r.status_code == 429:
                         time.sleep(delay)
                         delay = min(delay * 2, 5.0)
@@ -1722,7 +1730,7 @@ def run_calibration(mode: str = "SWING", plot_chart: bool = True) -> None:
         if df_htf is None or df_ent is None or len(df_ent) < 400:
             logging.info(f"[cal-skip] {inst} {mode} insufficient history")
             continue
-        logging.info(f"[cal-scan-v4.2] {inst} {mode} src={src} htf={len(df_htf)} ent={len(df_ent)}")
+        logging.info(f"[cal-scan-v4.3] {inst} {mode} src={src} htf={len(df_htf)} ent={len(df_ent)}")
         df_htf, df_ent = compute_indicators(df_htf), compute_indicators(df_ent)
         htf_a, ent_a = extract_arrays(df_htf), extract_arrays(df_ent)
         htf_sh, htf_sl = extract_causal_swings(df_htf, lookback=sw_lb)
@@ -1806,7 +1814,7 @@ def run_calibration(mode: str = "SWING", plot_chart: bool = True) -> None:
         if enabled:
             curves[inst] = full_r["equity_curve"]
             logging.info(
-                f"[cal-v4.2] {inst} {mode} ENABLED folds={oos_passes}/{n_folds} oos_tr={len(stitched_oos_r)} oos_PF={stitched_oos_pf:.2f} th={th} sl={slm} tp={tpm} "
+                f"[cal-v4.3] {inst} {mode} ENABLED folds={oos_passes}/{n_folds} oos_tr={len(stitched_oos_r)} oos_PF={stitched_oos_pf:.2f} th={th} sl={slm} tp={tpm} "
                 f"trades={full_r['trades']} PF={full_r['profit_factor']:.2f} WR={full_r['winrate']:.1%} "
                 f"SQN={full_r['sqn']:.2f} MDD={full_r['max_dd']:.1%} OOS_MC={mc_prob:.0%}"
             )
@@ -1815,7 +1823,7 @@ def run_calibration(mode: str = "SWING", plot_chart: bool = True) -> None:
             )
         else:
             logging.info(
-                f"[cal-v4.2-skip] {inst} {mode} DISABLED folds={oos_passes}/{n_folds} oos_tr={len(stitched_oos_r)} oos_PF={stitched_oos_pf:.2f} th={th} sl={slm} tp={tpm} "
+                f"[cal-v4.3-skip] {inst} {mode} DISABLED folds={oos_passes}/{n_folds} oos_tr={len(stitched_oos_r)} oos_PF={stitched_oos_pf:.2f} th={th} sl={slm} tp={tpm} "
                 f"trades={full_r['trades']} PF={full_r['profit_factor']:.2f} SQN={full_r['sqn']:.2f} OOS_MC={mc_prob:.0%}"
             )
             summary_lines.append(
@@ -1825,12 +1833,12 @@ def run_calibration(mode: str = "SWING", plot_chart: bool = True) -> None:
     with open(PARAMS_PATH, "w", encoding="utf-8") as f:
         json.dump(calibrated, f, indent=2)
     if summary_lines:
-        send_telegram(f"📊 <b>Walk-Forward v4.2 ({mode})</b>\n" + "\n".join(summary_lines))
+        send_telegram(f"📊 <b>Walk-Forward v4.3 ({mode})</b>\n" + "\n".join(summary_lines))
     if plot_chart and curves and HAS_MPL:
         plt.figure(figsize=(10, 5))
         for name, c in curves.items():
             plt.plot(c, label=name)
-        plt.title(f"v4.2 Hardened MTF + 3-Stage TP + Weighted Fees ({mode})")
+        plt.title(f"v4.3 Hardened MTF + 3-Stage TP + Weighted Fees ({mode})")
         plt.xlabel("Trade #")
         plt.ylabel("Equity ($)")
         plt.legend(loc="best")
@@ -1839,9 +1847,50 @@ def run_calibration(mode: str = "SWING", plot_chart: bool = True) -> None:
         plt.savefig(CHART_PATH, dpi=110)
         plt.close()
 
+def state_get(conn: sqlite3.Connection, key: str, default: Optional[str] = None) -> Optional[str]:
+    row = conn.execute("SELECT value FROM state WHERE key=?", (key,)).fetchone()
+    return row[0] if row else default
+
+def state_set(conn: sqlite3.Connection, key: str, value: str) -> None:
+    with conn:
+        conn.execute(
+            "INSERT INTO state(key,value) VALUES(?,?) "
+            "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+            (key, str(value)),
+        )
+
+def calibration_due(conn: sqlite3.Connection) -> bool:
+    last = state_get(conn, "last_cal_ts")
+    if not last:
+        return True
+    try:
+        age_h = (now_utc() - _parse_ts(last)).total_seconds() / 3600.0
+    except Exception:
+        return True
+    return age_h >= float(CALIBRATE_INTERVAL_H)
+
+def run_daily_calibration_if_due(conn: sqlite3.Connection) -> None:
+    if not calibration_due(conn):
+        return
+    logging.info("[cal-daily] due: running state-gated daily calibration")
+    try:
+        run_calibration("SWING", plot_chart=True)
+        run_calibration("SCALPING", plot_chart=False)
+        state_set(conn, "last_cal_ts", now_utc_iso())
+        cal = load_calibrated_params()
+        lines = ["🧪 <b>Bot v4.3 Daily Calibration</b> | " + now_utc_iso()]
+        for key in sorted(cal):
+            d = cal[key] or {}
+            flag = "✅ ENABLED" if d.get("enabled", True) else "⛔ DISABLED"
+            mc = int(round(100.0 * float(d.get("mc_prob", 0.0) or 0.0)))
+            lines.append(f"• {key}: {flag} | oos_PF={d.get('oos_pf')} PF={d.get('full_pf')} MC={mc}%")
+        _notify_all("\n".join(lines))
+    except Exception as e:
+        logging.error(f"[cal-daily] failed (will retry on next run): {e}")
+
 def run_check(conn: sqlite3.Connection) -> None:
     open_cnt = conn.execute("SELECT COUNT(*) FROM open_trades WHERE status='OPEN'").fetchone()[0]
-    lines = [f"🩺 <b>Bot v4.2 Check</b> | Open Trades: <code>{open_cnt}</code>"]
+    lines = [f"🩺 <b>Bot v4.3 Check</b> | Open Trades: <code>{open_cnt}</code>"]
     for inst in INSTRUMENTS:
         micro = fetch_live_microstructure(inst)
         px = f"{micro['price']:.2f}" if micro["price"] else "feed-fallback"
@@ -1856,7 +1905,7 @@ def main() -> None:
     parser.add_argument("--mode", choices=["live", "backtest", "both", "check"], default="live")
     args = parser.parse_args()
     setup_logging()
-    logging.info(f"[run] v4.2.0 mode={args.mode} start={now_utc_iso()}")
+    logging.info(f"[run] v4.3.0 mode={args.mode} start={now_utc_iso()}")
     conn = sqlite3.connect(DB_PATH, timeout=30.0)
     db_init(conn)
     try:
@@ -1866,6 +1915,7 @@ def main() -> None:
             if not HAS_DATA_LIBS:
                 raise RuntimeError("Missing numpy/pandas dependencies")
             run_live(conn)
+            run_daily_calibration_if_due(conn)
         if args.mode in ("backtest", "both"):
             if not HAS_DATA_LIBS:
                 raise RuntimeError("Missing numpy/pandas dependencies")
@@ -1873,11 +1923,11 @@ def main() -> None:
             run_calibration("SCALPING", plot_chart=False)
     except Exception as e:
         logging.error(f"[fatal] {e}\n{traceback.format_exc()}")
-        send_telegram(f"⚠️ <b>Bot v4.2 Error</b>\n<code>{_esc(str(e)[:300])}</code>")
+        send_telegram(f"⚠️ <b>Bot v4.3 Error</b>\n<code>{_esc(str(e)[:300])}</code>")
         sys.exit(1)
     finally:
         conn.close()
-        logging.info(f"[run] v4.2.0 end={now_utc_iso()}")
+        logging.info(f"[run] v4.3.0 end={now_utc_iso()}")
 
 if __name__ == "__main__":
     main()
