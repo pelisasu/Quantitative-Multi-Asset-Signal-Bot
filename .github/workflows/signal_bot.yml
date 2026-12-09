@@ -2,27 +2,34 @@ name: Quantitative Multi-Asset Signal Bot
 
 on:
   schedule:
-    # Run every 15 minutes aligned to 15m candle close (+1m buffer for exchange bar settlement)
+    # Backup cadence only: the primary loop is the self-chaining dispatch step.
     - cron: "1,16,31,46 * * * *"
   workflow_dispatch:
     inputs:
       mode:
         description: "Execution mode"
         required: true
-        default: "backtest"
+        default: "live"
         type: choice
         options:
           - live
           - backtest
           - both
           - check
+  pull_request:
 
 permissions:
   contents: write
+  actions: write
+
+concurrency:
+  group: signal-bot-${{ github.ref }}
+  cancel-in-progress: false
 
 jobs:
   run-signal-bot:
     runs-on: ubuntu-latest
+    timeout-minutes: 60
     defaults:
       run:
         working-directory: ${{ github.workspace }}
@@ -47,6 +54,7 @@ jobs:
           pip install -r requirements.txt
 
       - name: Restore bot state cache
+        if: github.event_name != 'pull_request'
         uses: actions/cache@v4
         with:
           path: |
@@ -56,7 +64,15 @@ jobs:
           restore-keys: |
             bot-state-${{ github.ref_name }}-
 
+      - name: Run deterministic selfcheck
+        if: github.event_name == 'pull_request'
+        run: |
+          set -euo pipefail
+          python -m unittest discover -s tests -v
+          python bot.py --mode check
+
       - name: Execute bot
+        if: github.event_name != 'pull_request'
         env:
           MODE: ${{ github.event.inputs.mode || 'live' }}
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
@@ -69,7 +85,7 @@ jobs:
           python bot.py --mode "$MODE"
 
       - name: Upload backtest & diagnostic artifacts
-        if: always()
+        if: always() && github.event_name != 'pull_request'
         uses: actions/upload-artifact@v4
         with:
           name: bot-artifacts-${{ github.run_number }}
@@ -78,3 +94,12 @@ jobs:
             backtest_performance_v4_2.png
             trading_signals_v4_2.db
           if-no-files-found: ignore
+
+      - name: Self-chain next production run
+        if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          sleep $((270 + RANDOM % 60))
+          gh workflow run signal_bot.yml --ref main -f mode=live
