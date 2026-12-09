@@ -61,6 +61,21 @@ class ForensicBotTests(unittest.TestCase):
         self.assertTrue(bot.market_open("NAS100", ny_rth, mode="SCALPING"))
         self.assertTrue(bot.scalping_session_ok("NAS100", ny_rth))
 
+    def test_state_table_and_daily_calibration_gate(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            conn = sqlite3.connect(os.path.join(tmp, "test.db"))
+            bot.db_init(conn)
+            self.assertIsNone(bot.state_get(conn, "last_cal_ts"))
+            self.assertTrue(bot.calibration_due(conn))
+
+            bot.state_set(conn, "last_cal_ts", bot.now_utc_iso())
+            self.assertEqual(bot.state_get(conn, "last_cal_ts"), bot.now_utc_iso())
+            self.assertFalse(bot.calibration_due(conn))
+
+            bot.state_set(conn, "last_cal_ts", "2026-01-01T00:00:00Z")
+            self.assertTrue(bot.calibration_due(conn))
+            conn.close()
+
     def test_sqlite_schema_and_portfolio_caps(self):
         with tempfile.TemporaryDirectory() as tmp:
             db_file = os.path.join(tmp, "test.db")
