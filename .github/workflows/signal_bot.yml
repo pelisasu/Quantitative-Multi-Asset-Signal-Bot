@@ -2,10 +2,11 @@ name: Quantitative Multi-Asset Signal Bot
 
 on:
   schedule:
-    # Standard cron only (no sleep-loop). Evidence: GitHub throttled the 15-min
-    # cron to 1-2 fires/day on this repo, so we use 6 slots/hour to maximize
-    # the chance of catching fresh H1 bars while staying quota-friendly.
+    # Standard cron only (no sleep-loop). Evidence: GitHub throttles scheduled
+    # runs on this repo to ~1-2 fires/day. Two redundant registrations at
+    # different minute phases maximize the chance that at least one slot fires.
     - cron: "*/10 * * * *"
+    - cron: "7,27,47 * * * *"
   workflow_dispatch:
     inputs:
       mode:
