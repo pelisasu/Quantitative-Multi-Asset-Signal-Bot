@@ -137,7 +137,7 @@ HIBERNATE_SL_STREAK = int(os.getenv("BOT_HIBERNATE_SL_STREAK", "3"))
 HIBERNATE_HOURS     = float(os.getenv("BOT_HIBERNATE_HOURS", "24"))
 _REJECTS: Dict[str, int] = {}
 _NEWS_CACHE: Dict[str, Any] = {"ts": 0.0, "events": None}
-MAX_SIGNAL_AGE_MIN = {"SCALPING": 12.0, "SWING": 45.0}
+MAX_SIGNAL_AGE_MIN = {"SCALPING": 12.0, "SWING": 75.0}
 MAX_ENTRY_DRIFT_FRAC = 0.30
 
 GLOBAL = {
@@ -1162,6 +1162,7 @@ def evaluate_signal(instrument: str, mode: str,
         tp3 = entry - tp3_mult * atr
 
     risk_pct = ACCOUNT["risk_pct_scalp"] if mode == "SCALPING" else ACCOUNT["risk_pct_swing"]
+    risk_pct *= float(GLOBAL.get("live_risk_scale", 1.0))
     lot, risk_usd, risk_warn, risk_reject = calc_lot(
         float(ACCOUNT["balance"]), risk_pct, abs(entry - sl),
         INSTRUMENTS[instrument]["contract"],
@@ -1427,6 +1428,15 @@ CANONICAL_DDL = {
         )
     """,
     "state": "CREATE TABLE {tbl} (key TEXT PRIMARY KEY, value TEXT)",
+    "shadow_signals": """
+        CREATE TABLE {tbl} (
+            id INTEGER PRIMARY KEY AUTOINCREMENT, ts TEXT NOT NULL,
+            instrument TEXT NOT NULL, mode TEXT NOT NULL, strategy TEXT NOT NULL,
+            direction TEXT NOT NULL, bar_ts TEXT NOT NULL,
+            entry REAL, sl REAL, tp REAL, outcome TEXT DEFAULT 'OPEN', r_result REAL,
+            UNIQUE(instrument, mode, strategy, bar_ts)
+        )
+    """,
 }
 
 def db_init(conn: sqlite3.Connection) -> None:
@@ -1513,7 +1523,8 @@ def format_signal_message(sig: Dict[str, Any]) -> str:
         f"Entry (market): <code>{sig['entry']:.2f}</code>\n"
         f"SL: <code>{sig['sl']:.2f}</code> | TP: <code>{sig['tp2']:.2f}</code>\n"
         f"Lot: <code>{sig['lot']:.2f}</code>{warn_txt} (${sig['risk_usd']:.0f}) | "
-        f"ADX {sig['adx']:.1f} | RSI {sig['rsi']:.0f} | <code>{_esc(sig['bar_ts'][11:16])} UTC</code>"
+        f"ADX {sig['adx']:.1f} | RSI {sig['rsi']:.0f} | <code>{_esc(sig['bar_ts'][11:16])} UTC</code>\n"
+        f"\u26a1 Eksekusi \u226415 mnt; skip jika harga geser >30% jarak SL; tanpa SL = tidak trade."
     )
 
 def monitor_open_trades(conn: sqlite3.Connection) -> None:
@@ -1743,6 +1754,7 @@ def run_live(conn: sqlite3.Connection) -> None:
     monitor_open_trades(conn)
     check_circuit_breaker(conn)
     update_weekly_lock(conn)
+    GLOBAL["live_risk_scale"] = early_warning_update(conn)
     if hibernation_active(conn):
         logging.warning("[safe-mode] hibernation active: live signal generation skipped")
         return
@@ -2107,6 +2119,32 @@ def check_circuit_breaker(conn: sqlite3.Connection) -> None:
         logging.warning(f"[safe-mode] {streak} SL beruntun -> hibernasi sampai {until}")
         _notify_all(f"\U0001f6d1 <b>SAFE MODE</b>: {streak} SL beruntun terdeteksi. Bot hibernasi {HIBERNATE_HOURS:.0f} jam untuk melindungi modal.")
 
+def early_warning_update(conn: sqlite3.Connection) -> float:
+    rows = conn.execute(
+        "SELECT r_result FROM open_trades WHERE status!='OPEN' AND r_result IS NOT NULL "
+        "ORDER BY closed_ts DESC LIMIT 10"
+    ).fetchall()
+    rs = [float(r[0]) for r in rows if r[0] is not None]
+    try:
+        scale = float(state_get(conn, "risk_scale", "1.0") or 1.0)
+    except Exception:
+        scale = 1.0
+    if len(rs) >= 5:
+        wr = sum(1 for r in rs if r > 0) / len(rs)
+        avg_r = sum(rs) / len(rs)
+        if scale >= 1.0 and (avg_r <= -0.30 or wr <= 0.30):
+            state_set(conn, "risk_scale", "0.5")
+            state_set(conn, "waspada_ts", now_utc_iso())
+            logging.warning(f"[waspada] early warning: wr={wr:.0%} avgR={avg_r:+.2f} (last {len(rs)}) -> risk x0.5")
+            _notify_all("\u26a0\ufe0f <b>WASPADA</b>: performa 10 sinyal terakhir melemah (WR " + f"{wr:.0%}" + ", avgR " + f"{avg_r:+.2f}" + "R). Risiko per trade otomatis diturunkan 50%.")
+            return 0.5
+        if scale < 1.0 and avg_r > 0.05:
+            state_set(conn, "risk_scale", "1.0")
+            logging.info("[waspada] recovery: avgR positif -> risk scale kembali 1.0")
+            _notify_all("\u2705 <b>PULIH</b>: performa membaik. Risiko per trade kembali normal.")
+            return 1.0
+    return scale
+
 def state_get(conn: sqlite3.Connection, key: str, default: Optional[str] = None) -> Optional[str]:
     row = conn.execute("SELECT value FROM state WHERE key=?", (key,)).fetchone()
     return row[0] if row else default
@@ -2173,6 +2211,108 @@ def _replay_signal_manual(df_ent: Any, bar_ts: str, direction: str,
     except Exception:
         return None
 
+SHADOW_CANDIDATES = {
+    "th70": {"threshold_delta": 4},
+    "tp60": {"tp_override": 6.0},
+}
+
+def run_shadow_evaluation(conn: sqlite3.Connection) -> List[str]:
+    logging.info("[shadow] evaluation start")
+    cal = load_calibrated_params()
+    last = state_get(conn, "last_shadow_ts")
+    since_dt = _parse_ts(last) if last else (now_utc() - timedelta(days=2))
+    since_ts = since_dt.timestamp()
+    report: List[str] = []
+    now_iso = now_utc_iso()
+    for key, base in sorted(cal.items()):
+        if not isinstance(base, dict) or not base.get("enabled", False):
+            continue
+        inst, mode = key.split(":", 1)
+        try:
+            df_htf, df_ent, _ = fetch_pair_locked(inst, mode, history=True)
+            if df_htf is None or df_ent is None or len(df_ent) < 400:
+                continue
+            df_htf, df_ent = compute_indicators(df_htf), compute_indicators(df_ent)
+            htf_a, ent_a = extract_arrays(df_htf), extract_arrays(df_ent)
+            htf_sh, htf_sl = extract_causal_swings(df_htf, lookback=int(GLOBAL["swing_lookback"]))
+            tf = TIMEFRAMES[mode]
+            htf_close_ts = _to_epoch_sec(df_htf.index) + tf["htf_sec"]
+            ent_open_ts = _to_epoch_sec(df_ent.index)
+            ent_close_ts = ent_open_ts + tf["entry_sec"]
+            ent_dts = [ts.to_pydatetime() for ts in df_ent.index]
+            base_th = int(base.get("threshold", 66) or 66)
+            base_sl = float(base.get("sl_mult", 2.3) or 2.3)
+            base_tp = float(base.get("tp_mult", 4.8) or 4.8)
+            base_pf = float(base.get("oos_pf") or 0.0)
+            spr = float(GLOBAL["spread_pts"].get(inst, 1.0))
+            slp = float(GLOBAL["slippage_pts"].get(inst, 0.1))
+            for strat, cfg in SHADOW_CANDIDATES.items():
+                th = base_th + int(cfg.get("threshold_delta", 0))
+                tp_mult = float(cfg.get("tp_override", base_tp))
+                sc = precompute_signals_for_threshold(htf_a, htf_sh, htf_sl, htf_close_ts, ent_a, ent_close_ts, ent_dts, inst, mode, th)
+                if sc is None:
+                    continue
+                n = len(df_ent)
+                for i in range(80, n - 2):
+                    if ent_open_ts[i] <= since_ts or sc[i] is None:
+                        continue
+                    bar_ts = ent_dts[i].strftime("%Y-%m-%dT%H:%M:%SZ")
+                    dup = conn.execute(
+                        "SELECT 1 FROM shadow_signals WHERE instrument=? AND mode=? AND strategy=? AND bar_ts=?",
+                        (inst, mode, strat, bar_ts),
+                    ).fetchone()
+                    if dup:
+                        continue
+                    direction, atr = sc[i]
+                    atr = float(atr)
+                    sl_dist = base_sl * atr
+                    if direction == "BUY":
+                        fill = float(ent_a["Open"][i + 1]) + spr / 2.0 + slp
+                        sl_p, tp_p = fill - sl_dist, fill + tp_mult * atr
+                    else:
+                        fill = float(ent_a["Open"][i + 1]) - spr / 2.0 - slp
+                        sl_p, tp_p = fill + sl_dist, fill - tp_mult * atr
+                    r = _replay_signal_manual(df_ent, bar_ts, direction, fill, sl_p, tp_p)
+                    outcome = "OPEN" if r is None else ("WIN" if r > 0 else "LOSS")
+                    conn.execute(
+                        "INSERT OR IGNORE INTO shadow_signals(ts,instrument,mode,strategy,direction,bar_ts,entry,sl,tp,outcome,r_result) "
+                        "VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+                        (now_iso, inst, mode, strat, direction, bar_ts, round(fill, 4), round(sl_p, 4), round(tp_p, 4), outcome, r),
+                    )
+                open_rows = conn.execute(
+                    "SELECT id, direction, bar_ts, entry, sl, tp FROM shadow_signals "
+                    "WHERE instrument=? AND mode=? AND strategy=? AND outcome='OPEN'",
+                    (inst, mode, strat),
+                ).fetchall()
+                for rid, d, bts, e, s, t in open_rows:
+                    r = _replay_signal_manual(df_ent, bts, d, float(e), float(s), float(t))
+                    if r is not None:
+                        conn.execute("UPDATE shadow_signals SET outcome=?, r_result=? WHERE id=?", ("WIN" if r > 0 else "LOSS", r, rid))
+                conn.commit()
+                res = conn.execute(
+                    "SELECT r_result FROM shadow_signals WHERE instrument=? AND mode=? AND strategy=? AND r_result IS NOT NULL",
+                    (inst, mode, strat),
+                ).fetchall()
+                n_res = len(res)
+                if n_res == 0:
+                    continue
+                rs_ = [float(x[0]) for x in res]
+                gw = sum(r for r in rs_ if r > 0)
+                gl = abs(sum(r for r in rs_ if r < 0))
+                pf = (gw / gl) if gl > 1e-9 else (999.0 if gw > 0 else 0.0)
+                verdict = ""
+                if n_res >= 20 and pf > 1.0 and (base_pf <= 0 or pf >= base_pf):
+                    verdict = " \u2192 KANDIDAT PROMOSI"
+                elif n_res >= 20:
+                    verdict = " \u2192 TIDAK DIPROMOSIKAN"
+                report.append("\U0001f9ec " + f"{inst} {mode} shadow[{strat}]: n={n_res} PF={pf:.2f} (baseline {base_pf:.2f})" + verdict)
+                logging.info(f"[shadow] {inst} {mode} {strat} n={n_res} pf={pf:.2f}")
+        except Exception as e:
+            logging.error(f"[shadow] {inst} {mode}: {e}")
+    state_set(conn, "last_shadow_ts", now_utc_iso())
+    logging.info("[shadow] done")
+    return report
+
 def run_audit(conn: sqlite3.Connection) -> None:
     logging.info("[audit] forensic audit start")
     check_circuit_breaker(conn)
@@ -2180,6 +2320,7 @@ def run_audit(conn: sqlite3.Connection) -> None:
     hibernating = hibernation_active(conn)
 
     run_daily_calibration_if_due(conn)
+    early_warning_update(conn)
 
     last = state_get(conn, "last_audit_ts")
     since_iso = last or (now_utc() - timedelta(days=7)).strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -2266,6 +2407,13 @@ def run_audit(conn: sqlite3.Connection) -> None:
 
     if hibernating:
         lines.append("\U0001f6d1 Bot dalam SAFE MODE \u2014 tidak mengirim sinyal baru sampai hibernasi berakhir.")
+    try:
+        lines.extend(run_shadow_evaluation(conn))
+    except Exception as e:
+        logging.error(f"[shadow] failed: {e}")
+    scale = float(state_get(conn, "risk_scale", "1.0") or 1.0)
+    if scale < 1.0:
+        lines.append("\u26a0\ufe0f Risiko per trade diturunkan 50% (mode WASPADA aktif).")
     send_telegram("\n".join(lines))
     state_set(conn, "last_audit_ts", now_utc_iso())
     logging.info("[audit] done")
@@ -2287,7 +2435,7 @@ def main() -> None:
     parser.add_argument("--mode", choices=["live", "backtest", "both", "check", "audit"], default="live")
     args = parser.parse_args()
     setup_logging()
-    logging.info(f"[run] v4.5.0 mode={args.mode} start={now_utc_iso()}")
+    logging.info(f"[run] v4.5.1 mode={args.mode} start={now_utc_iso()}")
     conn = sqlite3.connect(DB_PATH, timeout=30.0)
     db_init(conn)
     _state_conn_ref["conn"] = conn
@@ -2325,7 +2473,7 @@ def main() -> None:
         except Exception:
             pass
         conn.close()
-        logging.info(f"[run] v4.5.0 end={now_utc_iso()}")
+        logging.info(f"[run] v4.5.1 end={now_utc_iso()}")
 
 if __name__ == "__main__":
     main()

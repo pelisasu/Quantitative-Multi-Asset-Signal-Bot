@@ -2,10 +2,10 @@ name: Quantitative Multi-Asset Signal Bot
 
 on:
   schedule:
-    # Standard cron only (every 15 min). No self-chaining sleep loop: it burns
-    # quota and violates GitHub Actions policy. Swing (H1/H4) does not need
-    # sub-minute latency; a 15-min cadence is plenty.
-    - cron: "1,16,31,46 * * * *"
+    # Standard cron only (no sleep-loop). Evidence: GitHub throttled the 15-min
+    # cron to 1-2 fires/day on this repo, so we use 6 slots/hour to maximize
+    # the chance of catching fresh H1 bars while staying quota-friendly.
+    - cron: "*/10 * * * *"
   workflow_dispatch:
     inputs:
       mode:

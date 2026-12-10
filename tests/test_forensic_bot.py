@@ -250,5 +250,64 @@ class SafetyInvariantTests(unittest.TestCase):
         bot._REJECTS.clear()
 
 
+class V451FeatureTests(unittest.TestCase):
+    def test_early_warning_sets_and_resets_risk_scale(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            conn = sqlite3.connect(os.path.join(tmp, "t.db"))
+            bot.db_init(conn)
+            now_iso = bot.now_utc_iso()
+            row = (now_iso, "XAUUSD", "SWING", "BUY", 2000.0, 1990.0, 1990.0, 2020.0, 2030.0, 2040.0, 0.01, 50.0, "CLOSED_SL", now_iso, -1.0)
+            for _ in range(5):
+                conn.execute(
+                    "INSERT INTO open_trades(opened_ts,instrument,mode,direction,entry,initial_sl,sl,tp1,tp2,tp3,lot,risk_usd,status,closed_ts,r_result) "
+                    "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", row,
+                )
+            conn.commit()
+            self.assertAlmostEqual(bot.early_warning_update(conn), 0.5)
+            self.assertEqual(bot.state_get(conn, "risk_scale"), "0.5")
+            for i in range(6):
+                conn.execute(
+                    "INSERT INTO open_trades(opened_ts,instrument,mode,direction,entry,initial_sl,sl,tp1,tp2,tp3,lot,risk_usd,status,closed_ts,r_result) "
+                    "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    (now_iso, "XAUUSD", "SWING", "BUY", 2000.0, 1990.0, 1990.0, 2020.0, 2030.0, 2040.0, 0.01, 50.0, "CLOSED_TP", now_iso, 2.0),
+                )
+            conn.commit()
+            self.assertAlmostEqual(bot.early_warning_update(conn), 1.0)
+            self.assertEqual(bot.state_get(conn, "risk_scale"), "1.0")
+            conn.close()
+
+    def test_shadow_signals_table_unique_constraint(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            conn = sqlite3.connect(os.path.join(tmp, "t.db"))
+            bot.db_init(conn)
+            cols = {r[1] for r in conn.execute("PRAGMA table_info(shadow_signals)").fetchall()}
+            self.assertIn("strategy", cols)
+            self.assertIn("outcome", cols)
+            args = ("2026-12-10T00:00:00Z", "BTCUSD", "SWING", "th70", "BUY", "2026-12-10T09:00:00Z", 1.0, 0.9, 1.2, "OPEN", None)
+            conn.execute(
+                "INSERT INTO shadow_signals(ts,instrument,mode,strategy,direction,bar_ts,entry,sl,tp,outcome,r_result) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+                args,
+            )
+            conn.execute(
+                "INSERT OR IGNORE INTO shadow_signals(ts,instrument,mode,strategy,direction,bar_ts,entry,sl,tp,outcome,r_result) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+                args,
+            )
+            conn.commit()
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM shadow_signals").fetchone()[0], 1)
+            conn.close()
+
+    def test_signal_message_contains_execution_contract(self):
+        sig = {
+            "instrument": "BTCUSD", "mode": "SWING", "direction": "BUY",
+            "bar_ts": "2026-12-10T09:00:00Z", "score": 80, "setup": "trend",
+            "regime": "TREND", "entry": 48000.0, "sl": 47400.0, "tp2": 49200.0,
+            "lot": 0.02, "risk_warn": False, "risk_usd": 50.0, "adx": 27.0, "rsi": 55.0,
+        }
+        msg = bot.format_signal_message(sig)
+        self.assertIn("15 mnt", msg)
+        self.assertIn("30%", msg)
+        self.assertIn("tidak trade", msg)
+
+
 if __name__ == "__main__":
     unittest.main()
