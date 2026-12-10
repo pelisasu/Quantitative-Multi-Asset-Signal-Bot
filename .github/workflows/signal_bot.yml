@@ -2,7 +2,9 @@ name: Quantitative Multi-Asset Signal Bot
 
 on:
   schedule:
-    # Backup cadence only: the primary loop is the self-chaining dispatch step.
+    # Standard cron only (every 15 min). No self-chaining sleep loop: it burns
+    # quota and violates GitHub Actions policy. Swing (H1/H4) does not need
+    # sub-minute latency; a 15-min cadence is plenty.
     - cron: "1,16,31,46 * * * *"
   workflow_dispatch:
     inputs:
@@ -13,14 +15,12 @@ on:
         type: choice
         options:
           - live
-          - backtest
-          - both
           - check
+          - audit
   pull_request:
 
 permissions:
-  contents: write
-  actions: write
+  contents: read
 
 concurrency:
   group: signal-bot-${{ github.ref }}
@@ -29,7 +29,7 @@ concurrency:
 jobs:
   run-signal-bot:
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 10
     defaults:
       run:
         working-directory: ${{ github.workspace }}
@@ -84,6 +84,19 @@ jobs:
           set -euo pipefail
           python bot.py --mode "$MODE"
 
+      - name: Dead-man's switch alarm (production failure)
+        if: failure() && github.event_name != 'pull_request'
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+        run: |
+          if [ -n "${TELEGRAM_BOT_TOKEN:-}" ] && [ -n "${TELEGRAM_CHAT_ID:-}" ]; then
+            curl -s -X POST "https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendMessage" \
+              -d chat_id="${TELEGRAM_CHAT_ID}" \
+              -d parse_mode=HTML \
+              --data-urlencode text="<b>ALARM PRODUKSI</b>: run bot gagal pada ${GITHUB_RUN_ID}. Bot tidak mengirim sinyal sampai run berikutnya sukses. Cek tab Actions untuk log."
+          fi
+
       - name: Upload backtest & diagnostic artifacts
         if: always() && github.event_name != 'pull_request'
         uses: actions/upload-artifact@v4
@@ -95,11 +108,11 @@ jobs:
             trading_signals_v4_2.db
           if-no-files-found: ignore
 
-      - name: Self-chain next production run
-        if: always() && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          sleep $((270 + RANDOM % 60))
-          gh workflow run signal_bot.yml --ref main -f mode=live
+      - name: Save bot state cache
+        if: always() && github.event_name != 'pull_request'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            trading_signals_v4_2.db
+            calibrated_params_v4_2.json
+          key: bot-state-${{ github.ref_name }}-${{ github.run_id }}

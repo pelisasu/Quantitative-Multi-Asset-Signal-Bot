@@ -1,1 +1,108 @@
-# Quantitative-Multi-Asset-Signal-Bot
+# Bot Sinyal Trading v4.5.0 (XAUUSD, BTCUSD, ETHUSD, NAS100 — Mode Swing)
+
+Bot sinyal trading otomatis yang berjalan penuh di GitHub Actions (gratis, tanpa server).
+Bot menganalisis pasar hanya dari **bar yang sudah tertutup** (anti-lookahead, anti-repaint),
+lalu mengirim sinyal lengkap ke **Telegram**: arah, Entry, SL, TP1–TP3, lot, dan metrik kualitas.
+
+> **Jujur dari awal:** backtest profit ≠ profit di masa depan. Semua angka di notifikasi
+> adalah hasil pengukuran nyata, bukan janji. Bot dirancang untuk **memilih-milih** —
+> mayoritas waktu ia mengirim `NO_SIGNAL`, dan itu perilaku yang benar.
+
+## Status Mode (v4.5.0)
+
+| Instrumen | Swing (H1/H4) | Scalping (15m/1h) |
+|---|---|---|
+| XAUUSD | ✅ aktif jika lolos kalibrasi harian | ⛔ dimatikan struktural |
+| BTCUSD | ✅ aktif jika lolos kalibrasi harian | ⛔ dimatikan struktural |
+| ETHUSD | ✅ aktif jika lolos kalibrasi harian | ⛔ dimatikan struktural |
+| NAS100 | ⛔ gagal gerbang backtest manual | ⛔ dimatikan struktural |
+
+**Kenapa scalping dimatikan?** GitHub Actions hanya bisa jalan tiap 15 menit (cron).
+Sinyal scalping dari bar 15 menit basi dalam ±12 menit — saat notifikasi dibaca,
+harga sudah tidak valid. Sama seperti menerka lampu lalu lintas yang sudah lewat.
+Swing (bar 1 jam / 4 jam) tidak kehilangan apa-apa dengan jeda 15 menit.
+
+## Cara Membaca Sinyal di Telegram
+
+```
+🟢 BUY XAUUSD SWING
+Entry (market): 2650.00
+SL: 2638.00 | TP: 2692.00
+Lot: 0.03 | Risiko: $30
+Bar close: 2026-12-14 10:00 UTC
+Skor 78 | ADX 27 | regime: trend | PF(OOS) 1.56
+```
+
+- **BUY/SELL** — arah posisi.
+- **Entry (market)** — eksekusi di harga pasar saat Anda baca (boleh beda tipis dari angka).
+- **SL** — stop loss. **Wajib dipasang. Tidak ada SL = tidak trade.**
+- **TP** — target satu posisi penuh (hasil kalibrasi gaya eksekusi manual: 1 posisi,
+  1 SL, 1 TP, tanpa trailing — supaya yang dites backtest sama dengan yang bisa Anda jalankan).
+- **Lot** — dihitung dari saldo × risiko per trade ÷ jarak SL, dibulatkan ke kelipatan 0.01.
+- Baris terakhir = metrik kualitas (skor konfluensi, kekuatan tren ADX, rezim, PF out-of-sample).
+
+**Aturan main Anda:** eksekusi tidak wajib. Kalau harga sudah lari jauh (>30% jarak SL),
+lewati — bot juga otomatis membatalkan sinyal basi seperti itu.
+
+## Rem Keselamatan (berjalan otomatis)
+
+1. **Weekly drawdown lock −3%**: rugi minggu berjalan mencapai 3% saldo → sinyal baru dikunci sampai Senin.
+2. **Safe mode / hibernasi**: 3 SL beruntun → bot berhenti 24 jam dan memberi tahu Telegram.
+3. **Gerbang berita**: 45 menit sebelum/sesudah rilis USD berdampak tinggi (FOMC, NFP, CPI) → tidak ada sinyal.
+4. **Gap Senin**: 2 jam pertama setelah pasar buka Senin → tidak ada sinyal (spread belum stabil).
+5. **Akhir pekan & rollover**: sinyal emas/indeks diblokir di luar jam pasar.
+6. **Idempotensi**: satu bar = satu sinyal unik (`signal_id`), tidak akan dobel walau run ulang.
+7. **Sinyal basi dibuang**: umur sinyal melewati batas atau harga geser >30% jarak SL → tidak dikirim.
+
+## Yang Berjalan di GitHub (Anda Tidak Perlu Apa-Apa)
+
+- **Workflow produksi** (`signal_bot.yml`): cron tiap 15 menit, durasi < 60 detik, tanpa loop sleep.
+- **Workflow audit harian** (`bot_audit.yml`): tiap pagi 04:05 UTC — kalibrasi ulang walk-forward,
+  audit forensik (setiap sinyal di-replay vs harga nyata), deteksi *strategy decay* (label
+  **"PERLU KALIBRASI ULANG"** ke Telegram kalau performa live turun jauh di bawah baseline backtest),
+  laporan penolakan ("kenapa bot diam?"), laporan mingguan tiap Senin, dan **dead-man's switch**
+  (alarm kalau 3 run produksi gagal beruntun).
+- **State** (database SQLite + parameter kalibrasi) disimpan lewat GitHub Actions Cache —
+  tidak pernah di-commit ke `main`.
+
+## Cara Mengubah Risiko (satu tempat, tanpa sentuh kode)
+
+Buka **Settings > Secrets and variables > Actions > tab Variables**:
+
+| Nama variabel | Default | Arti |
+|---|---|---|
+| `BOT_BALANCE` | `10000.0` | Saldo akun Anda (USD) |
+| `BOT_RISK_PCT` | lihat `bot.py` (≈0.75%) | Risiko per trade (% saldo) |
+
+Semakin kecil saldo, makin sering lot minimum 0.01 tidak cukup kecil → bot menolak
+sinyal (proteksi bawaan, bukan bug).
+
+## Cara Mematikan Bot (sementara / permanen)
+
+- Sementara: tab **Actions > Quantitative Multi-Asset Signal Bot > ⋯ > Disable workflow**.
+- Permanen: hapus file `.github/workflows/signal_bot.yml` via commit, atau disable kedua workflow.
+
+## Jurnal Eksekusi Manual (Mohon Diisi Setelah Trade)
+
+Untuk membandingkan sinyal bot vs hasil nyata di MT5, catat ringkas per trade —
+balas notifikasi Telegram-nya atau simpan di catatan dengan format:
+
+```
+YYYY-MM-DD | XAUUSD SWING BUY | Entry 2650.00 | SL 2638.00 TP 2692.00 | Lot 0.03
+Hasil: TP / SL / batal manual | R: +2.0 / -1.0 | Catatan: (mis. eksekusi telat 5 menit)
+```
+
+Data ini yang dibandingkan audit forensik harian dengan teori backtest — kalau realita
+jauh lebih buruk (slippage, eksekusi telat), angka audit akan menunjukkannya.
+
+## Struktur Teknis (ringkas)
+
+- `bot.py` — semua: data layer (failover multi-sumber gratis + kalibrasi anchor spot),
+  mesin sinyal deterministik (konfluensi skor + filter rezim ADX/EMA multi-timeframe),
+  kalibrasi walk-forward + Monte Carlo dengan gerbang `PF(OOS) ≥ 1.05` dan `MC ≥ 55%`,
+  backtest gaya eksekusi manual (spread + slippage, SL-prioritas di bar ambigu),
+  gerbang keselamatan, SQLite state, notifikasi Telegram.
+- `tests/test_forensic_bot.py` — 15 unit test invarian (urutan harga, lot 0.01,
+  jam pasar/gap Senin, news gate, weekly lock, hibernasi, dedup, SL-prioritas replay).
+  CI **merah** jika ada perubahan kode yang melanggar konstanta keselamatan.
+- `.github/workflows/signal_bot.yml` + `bot_audit.yml` — produksi + audit.

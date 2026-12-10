@@ -1,6 +1,6 @@
 """
 ==============================================================================
-AUTO TRADING SIGNAL BOT v4.4.0 — FORENSIC-HARDENED QUANTITATIVE ENGINE
+AUTO TRADING SIGNAL BOT v4.5.0 — FORENSIC-HARDENED QUANTITATIVE ENGINE
 Instruments : XAUUSD, NAS100, BTCUSD, ETHUSD
 Modes       : SCALPING (1h HTF / 15m Entry), SWING (4h HTF / 1h Entry)
 CLI         : --mode live | --mode backtest | --mode both | --mode check
@@ -26,6 +26,22 @@ Forensic Upgrades v4.2.0 (over v4.1.0):
   7. Decimal-Safe calc_lot Step Rounding & Transient Notification Retry:
      eliminates float drift prior to actual_risk calculation and retries recent
      un-notified signals on transient Telegram/Discord failures.
+Forensic Upgrades v4.5.0 (over v4.4.0) — SWING FOCUS + SAFETY BRAKES:
+  1. SCALPING structurally disabled by default (BOT_ENABLE_SCALPING): CI cron
+     latency exceeds signal freshness for 15m execution; free M15 history depth
+     is insufficient for honest walk-forward. SWING (H1/H4) only.
+  2. High-Impact USD News Gate: free ForexFactory weekly calendar (no key),
+     blocks +/-45min around high-impact USD releases; cached in SQLite with a
+     7-day circuit breaker (stale cache -> fail-open with warning).
+  3. Weekend Gap Protection: no signals for the first 2 hours after the CME
+     weekend open (Sun 18:00-20:00 NY) and Monday 00:00-02:00 NY.
+  4. Weekly Drawdown Lock: closed-trade PnL of the running week <= -3% of
+     balance locks new signals until next Monday 00:00 UTC.
+  5. Performance Circuit Breaker: 3 consecutive losing closed trades (internal
+     audit book) -> SAFE MODE hibernation 24h with Telegram notification.
+  6. signal_id idempotency: sha1(symbol|mode|bar_ts|direction) unique-checked
+     in SQLite before send - retries never duplicate a signal.
+  7. Price-order invariant enforced in the signal path itself and unit-tested.
 Forensic Upgrades v4.4.0 (over v4.3.0) — MANUAL-EXECUTION PARITY:
   1. Exit-Style Parity with MT5 manual execution: backtest/gates now default to
      BOT_EXIT_STYLE=manual — one full-size position, one SL, one TP, no BE/trail
@@ -48,6 +64,7 @@ import sys
 import html
 import json
 import time
+import hashlib
 import math
 import random
 import argparse
@@ -55,7 +72,7 @@ import sqlite3
 import logging
 import traceback
 from decimal import Decimal, ROUND_FLOOR
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 from typing import Dict, List, Tuple, Optional, Any
 
@@ -112,6 +129,14 @@ ACCOUNT = {
 
 CALIBRATE_INTERVAL_H = float(os.getenv("BOT_CALIBRATE_INTERVAL_H", "24.0"))
 EXIT_STYLE      = os.getenv("BOT_EXIT_STYLE", "manual").strip().lower()
+ENABLE_SCALPING = os.getenv("BOT_ENABLE_SCALPING", "0") == "1"
+NEWS_FEED_URL   = os.getenv("BOT_NEWS_FEED_URL", "https://nfs.faireconomy.media/ff_calendar_thisweek.xml")
+NEWS_BLOCK_MIN  = float(os.getenv("BOT_NEWS_BLOCK_MIN", "45"))
+WEEKLY_DD_LOCK_PCT  = float(os.getenv("BOT_WEEKLY_DD_LOCK_PCT", "3.0"))
+HIBERNATE_SL_STREAK = int(os.getenv("BOT_HIBERNATE_SL_STREAK", "3"))
+HIBERNATE_HOURS     = float(os.getenv("BOT_HIBERNATE_HOURS", "24"))
+_REJECTS: Dict[str, int] = {}
+_NEWS_CACHE: Dict[str, Any] = {"ts": 0.0, "events": None}
 MAX_SIGNAL_AGE_MIN = {"SCALPING": 12.0, "SWING": 45.0}
 MAX_ENTRY_DRIFT_FRAC = 0.30
 
@@ -1038,22 +1063,35 @@ def evaluate_signal(instrument: str, mode: str,
     cal = (calibrated or {}).get(f"{instrument}:{mode}")
     if cal is not None and not cal.get("enabled", True):
         logging.info(f"[eval] {instrument} {mode} | skip: disabled ({cal.get('reason', 'oos_fail')})")
+        note_reject("disabled")
         return None
     if rollover_blackout(instrument):
         logging.info(f"[eval] {instrument} {mode} | skip: daily rollover blackout")
+        note_reject("rollover")
+        return None
+    if weekend_gap_blackout(instrument):
+        logging.info(f"[eval] {instrument} {mode} | skip: weekend/Monday gap protection")
+        note_reject("gap_monday")
+        return None
+    if news_blackout(instrument):
+        logging.info(f"[eval] {instrument} {mode} | skip: high-impact USD news window (+/-{NEWS_BLOCK_MIN:.0f}m)")
+        note_reject("news")
         return None
     if mode == "SCALPING" and not scalping_session_ok(instrument):
         logging.info(f"[eval] {instrument} {mode} | skip: outside scalp session")
+        note_reject("session")
         return None
 
     micro = fetch_live_microstructure(instrument)
     if micro["div_bps"] > float(GLOBAL["max_cross_div_bps"]):
         logging.warning(f"[eval] {instrument} {mode} | skip: cross-exchange divergence {micro['div_bps']:.1f}bps ({micro['cross_venue']})")
+        note_reject("spread")
         return None
 
     df_htf, df_ent, src = fetch_pair_locked(instrument, mode)
     if df_htf is None or df_ent is None:
         logging.info(f"[eval] {instrument} {mode} | skip: no fresh/sufficient data")
+        note_reject("data")
         return None
 
     df_htf = compute_indicators(df_htf)
@@ -1103,6 +1141,7 @@ def evaluate_signal(instrument: str, mode: str,
     close_px = float(ent_a["Close"][-1])
     if res is None:
         logging.info(f"[eval] {instrument} {mode} | src={src} close={close_px:.2f} | {diag}")
+        note_reject("choppy" if "CHOPPY" in str(diag) else ("score" if "score<" in str(diag) else "gate"))
         return None
 
     direction, score, regime, setup_name, ctx = res
@@ -1129,11 +1168,20 @@ def evaluate_signal(instrument: str, mode: str,
     )
     if risk_reject:
         logging.warning(f"[eval] {instrument} {mode} | skip: min_lot risk overshoot (${risk_usd:.2f} > {ACCOUNT['max_risk_overshoot']}x budget)")
+        note_reject("risk")
         return None
 
     # Decouple signal identity bar (bar_ts) from execution anchor bar (monitor_bar_ts)
     signal_bar_ts  = df_ent.index[eval_idx].strftime("%Y-%m-%dT%H:%M:%SZ")
     monitor_bar_ts = df_ent.index[-1].strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    if not validate_price_order({
+        "direction": direction, "entry": round(entry, 4), "sl": round(sl, 4),
+        "tp1": round(tp1, 4), "tp2": round(tp2, 4), "tp3": round(tp3, 4),
+    }):
+        logging.error(f"[eval] {instrument} {mode} | price-order invariant violated - signal dropped")
+        note_reject("invariant")
+        return None
 
     logging.info(f"[eval] {instrument} {mode} | src={src} close={close_px:.2f} exec={entry:.2f} | SIGNAL {direction} {setup_name} {score}/100 ({diag})")
 
@@ -1386,6 +1434,9 @@ def db_init(conn: sqlite3.Connection) -> None:
     conn.execute("PRAGMA busy_timeout=5000;")
     for tbl, ddl in CANONICAL_DDL.items():
         conn.execute(ddl.format(tbl=f"IF NOT EXISTS {tbl}"))
+    scol = {r[1] for r in conn.execute("PRAGMA table_info(signals)").fetchall()}
+    if "signal_id" not in scol:
+        conn.execute("ALTER TABLE signals ADD COLUMN signal_id TEXT")
     cols = {r[1] for r in conn.execute("PRAGMA table_info(open_trades)").fetchall()}
     if "tp1_hit" not in cols:
         conn.execute("ALTER TABLE open_trades ADD COLUMN tp1_hit INTEGER DEFAULT 0")
@@ -1396,6 +1447,7 @@ def db_init(conn: sqlite3.Connection) -> None:
     conn.executescript("""
         CREATE INDEX IF NOT EXISTS idx_signals_inst_id ON signals(instrument, id DESC);
         CREATE INDEX IF NOT EXISTS idx_signals_bar ON signals(instrument, mode, bar_ts);
+        CREATE INDEX IF NOT EXISTS idx_signals_sid ON signals(signal_id);
         CREATE INDEX IF NOT EXISTS idx_open_trades_status ON open_trades(status, instrument, mode);
     """)
     conn.commit()
@@ -1670,9 +1722,11 @@ def cooldown_ok(conn: sqlite3.Connection, inst: str, mode: str, direction: str, 
         return False
     if not correlation_cap_ok(conn, inst, risk_usd):
         logging.info(f"[corr-cap] skip {inst} {mode}: correlation bucket exposure would exceed cap")
+        note_reject("portfolio")
         return False
     if not portfolio_heat_ok(conn, risk_usd):
         logging.info(f"[heat-cap] skip {inst} {mode}: total portfolio heat cap reached")
+        note_reject("portfolio")
         return False
     row = conn.execute("SELECT direction, last_ts, last_bar_ts FROM cooldown WHERE instrument=? AND mode=?", (inst, mode)).fetchone()
     if not row:
@@ -1687,11 +1741,22 @@ def cooldown_ok(conn: sqlite3.Connection, inst: str, mode: str, direction: str, 
 def run_live(conn: sqlite3.Connection) -> None:
     retry_pending_notifications(conn)
     monitor_open_trades(conn)
+    check_circuit_breaker(conn)
+    update_weekly_lock(conn)
+    if hibernation_active(conn):
+        logging.warning("[safe-mode] hibernation active: live signal generation skipped")
+        return
+    if weekly_drawdown_locked(conn):
+        logging.warning("[weekly-lock] active: live signal generation skipped")
+        return
     calibrated = load_calibrated_params()
     candidates: List[Dict[str, Any]] = []
 
     for inst in INSTRUMENTS:
         for mode in ("SCALPING", "SWING"):
+            if mode == "SCALPING" and not ENABLE_SCALPING:
+                note_reject("scalping_off")
+                continue
             if not market_open(inst, for_monitoring=False, mode=mode):
                 continue
             try:
@@ -1707,6 +1772,7 @@ def run_live(conn: sqlite3.Connection) -> None:
     for sig in candidates:
         inst, mode = sig["instrument"], sig["mode"]
         if not cooldown_ok(conn, inst, mode, sig["direction"], sig["bar_ts"], sig["risk_usd"]):
+            note_reject("cooldown")
             continue
 
         sig_age_min = (now_utc() - _parse_ts(sig["bar_ts"])).total_seconds() / 60.0
@@ -1721,17 +1787,22 @@ def run_live(conn: sqlite3.Connection) -> None:
                 f"[stale-skip] {inst} {mode} {sig['direction']} bar={sig['bar_ts']} "
                 f"age={sig_age_min:.1f}m (max {max_age_min:.0f}m) drift={drift_frac*100:.2f}% — not actionable, skipped"
             )
+            note_reject("stale")
             continue
 
+        signal_id = make_signal_id(inst, mode, sig["bar_ts"], sig["direction"])
+        if conn.execute("SELECT 1 FROM signals WHERE signal_id=? LIMIT 1", (signal_id,)).fetchone():
+            logging.info(f"[dedup] {inst} {mode} {sig['direction']} bar={sig['bar_ts']} already signaled ({signal_id})")
+            continue
         msg = format_signal_message(sig)
         monitor_bar_ts = sig.get("monitor_bar_ts") or sig["bar_ts"]
         with conn:
             cur = conn.execute(
-                "INSERT INTO signals(ts,bar_ts,instrument,mode,direction,entry,sl,tp1,tp2,tp3,lot,risk_usd,score,setup,regime,source,message,notified) "
-                "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,0)",
+                "INSERT INTO signals(ts,bar_ts,instrument,mode,direction,entry,sl,tp1,tp2,tp3,lot,risk_usd,score,setup,regime,source,message,notified,signal_id) "
+                "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,0,?)",
                 (sig["ts"], sig["bar_ts"], inst, mode, sig["direction"], sig["entry"], sig["sl"],
                  sig["tp1"], sig["tp2"], sig["tp3"], sig["lot"], sig["risk_usd"], sig["score"],
-                 sig["setup"], sig["regime"], sig["source"], msg),
+                 sig["setup"], sig["regime"], sig["source"], msg, signal_id),
             )
             sig_id = cur.lastrowid
             conn.execute(
@@ -1762,7 +1833,7 @@ def run_calibration(mode: str = "SWING", plot_chart: bool = True) -> None:
     sl_grid = (1.7, 2.0) if mode == "SCALPING" else (2.0, 2.3)
     tp_grid = (3.0, 3.8) if mode == "SCALPING" else (3.8, 4.8)
     if str(EXIT_STYLE) == "manual":
-        tp_grid = (2.0, 3.0, 3.8, 4.8) if mode == "SCALPING" else (2.2, 3.0, 3.8, 4.8)
+        tp_grid = (2.0, 3.0, 3.8, 4.8) if mode == "SCALPING" else (2.2, 3.0, 3.8, 4.8, 6.0)
     sw_lb = int(GLOBAL["swing_lookback"])
 
     for inst in INSTRUMENTS:
@@ -1830,6 +1901,17 @@ def run_calibration(mode: str = "SWING", plot_chart: bool = True) -> None:
 
         th, slm, tpm = latest_pick
         full_r = backtest_mtf_fast(ent_a, ent_open_ts, sig_caches[th], inst, mode, slm, tpm, min_trades=8, start_idx=80, end_idx=n_ent)
+        stress_r = None
+        base_spread_cal = float(GLOBAL["spread_pts"].get(inst, 1.0))
+        base_slip_cal = float(GLOBAL["slippage_pts"].get(inst, 0.1))
+        try:
+            GLOBAL["spread_pts"][inst] = base_spread_cal * 2.0
+            GLOBAL["slippage_pts"][inst] = base_slip_cal * 2.0
+            stress_r = backtest_mtf_fast(ent_a, ent_open_ts, sig_caches[th], inst, mode, slm, tpm, min_trades=1, start_idx=80, end_idx=n_ent)
+        finally:
+            GLOBAL["spread_pts"][inst] = base_spread_cal
+            GLOBAL["slippage_pts"][inst] = base_slip_cal
+        stress_pf = float(stress_r["profit_factor"])
         mc_input = stitched_oos_r if len(stitched_oos_r) >= 5 else full_r["trades_r"]
         mc_prob = monte_carlo_prob_profit(mc_input, runs=int(GLOBAL["mc_runs"]), risk_frac=float(GLOBAL["bt_risk_pct"]))
         n_folds = len(folds)
@@ -1840,14 +1922,16 @@ def run_calibration(mode: str = "SWING", plot_chart: bool = True) -> None:
             and (full_r["trades"] >= 8)
             and (full_r["profit_factor"] >= float(GLOBAL["bt_min_profit_factor"]))
             and (mc_prob >= float(GLOBAL["mc_min_prob_profit"]))
+            and (stress_pf >= 1.0)
         )
 
         calibrated[f"{inst}:{mode}"] = {
             "enabled": enabled,
-            "reason": f"passed_{n_folds}f_wf_stitched_oos_and_mc" if enabled else f"failed_wf(folds={oos_passes}/{n_folds},oos_pf={stitched_oos_pf:.2f},pf={full_r['profit_factor']:.2f},mc={mc_prob:.0%})",
+            "reason": f"passed_{n_folds}f_wf_stitched_oos_and_mc_stress2x" if enabled else f"failed_wf(folds={oos_passes}/{n_folds},oos_pf={stitched_oos_pf:.2f},pf={full_r['profit_factor']:.2f},mc={mc_prob:.0%},stress2x={stress_pf:.2f})",
             "sl_mult": slm, "tp_mult": tpm, "trail_mult": tf["trail_atr"], "threshold": th,
             "oos_trades": len(stitched_oos_r), "oos_pf": round(stitched_oos_pf, 2),
             "full_pf": round(full_r["profit_factor"], 2), "sqn": round(full_r["sqn"], 2),
+            "stress_pf_2x": round(stress_pf, 2),
             "mc_prob": round(mc_prob, 3), "folds_passed": oos_passes,
             "updated_at": now_utc_iso(),
         }
@@ -1856,7 +1940,7 @@ def run_calibration(mode: str = "SWING", plot_chart: bool = True) -> None:
             logging.info(
                 f"[cal-v4.4] {inst} {mode} ENABLED folds={oos_passes}/{n_folds} oos_tr={len(stitched_oos_r)} oos_PF={stitched_oos_pf:.2f} th={th} sl={slm} tp={tpm} "
                 f"trades={full_r['trades']} PF={full_r['profit_factor']:.2f} WR={full_r['winrate']:.1%} "
-                f"SQN={full_r['sqn']:.2f} MDD={full_r['max_dd']:.1%} OOS_MC={mc_prob:.0%}"
+                f"SQN={full_r['sqn']:.2f} MDD={full_r['max_dd']:.1%} OOS_MC={mc_prob:.0%} STRESS2X_PF={stress_pf:.2f}"
             )
             summary_lines.append(
                 f"• <b>{inst}</b> ✅ {oos_passes}/{n_folds} F | OOS PF <code>{stitched_oos_pf:.2f}</code> | Full PF <code>{full_r['profit_factor']:.2f}</code> | SQN <code>{full_r['sqn']:.2f}</code> | MC <code>{mc_prob:.0%}</code>"
@@ -1864,7 +1948,7 @@ def run_calibration(mode: str = "SWING", plot_chart: bool = True) -> None:
         else:
             logging.info(
                 f"[cal-v4.4-skip] {inst} {mode} DISABLED folds={oos_passes}/{n_folds} oos_tr={len(stitched_oos_r)} oos_PF={stitched_oos_pf:.2f} th={th} sl={slm} tp={tpm} "
-                f"trades={full_r['trades']} PF={full_r['profit_factor']:.2f} SQN={full_r['sqn']:.2f} OOS_MC={mc_prob:.0%}"
+                f"trades={full_r['trades']} PF={full_r['profit_factor']:.2f} SQN={full_r['sqn']:.2f} OOS_MC={mc_prob:.0%} STRESS2X_PF={stress_pf:.2f}"
             )
             summary_lines.append(
                 f"• <b>{inst}</b> ⛔ off ({oos_passes}/{n_folds} F, OOS PF {stitched_oos_pf:.2f}, Full PF {full_r['profit_factor']:.2f}, MC {mc_prob:.0%})"
@@ -1886,6 +1970,142 @@ def run_calibration(mode: str = "SWING", plot_chart: bool = True) -> None:
         plt.tight_layout()
         plt.savefig(CHART_PATH, dpi=110)
         plt.close()
+
+def note_reject(category: str) -> None:
+    _REJECTS[category] = _REJECTS.get(category, 0) + 1
+
+def make_signal_id(instrument: str, mode: str, bar_ts: str, direction: str) -> str:
+    raw = f"{instrument}|{mode}|{bar_ts}|{direction}"
+    return hashlib.sha1(raw.encode("utf-8")).hexdigest()[:16]
+
+def _parse_ff_datetime(date_s: str, time_s: str) -> Optional[datetime]:
+    for fmt in ("%Y-%m-%d %I:%M%p", "%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M"):
+        try:
+            return datetime.strptime(f"{date_s.strip()} {time_s.strip()}", fmt).replace(tzinfo=timezone.utc)
+        except Exception:
+            continue
+    return None
+
+def fetch_news_events() -> List[Tuple[str, str]]:
+    now_s = time.time()
+    if _NEWS_CACHE["events"] is not None and (now_s - float(_NEWS_CACHE["ts"])) < 900:
+        return _NEWS_CACHE["events"]
+    events: Optional[List[Tuple[str, str]]] = None
+    try:
+        r = requests.get(NEWS_FEED_URL, timeout=8, headers={"User-Agent": "signal-bot-v4.5/4.5.0"})
+        if r.ok:
+            import xml.etree.ElementTree as ET
+            root = ET.fromstring(r.content)
+            parsed: List[Tuple[str, str]] = []
+            for ev in root.iter("event"):
+                try:
+                    if (ev.findtext("country") or "").strip() != "USD":
+                        continue
+                    if (ev.findtext("impact") or "").strip().lower() != "high":
+                        continue
+                    title = (ev.findtext("title") or "").strip()
+                    dt = _parse_ff_datetime(ev.findtext("date") or "", ev.findtext("time") or "")
+                    if title and dt:
+                        parsed.append((dt.strftime("%Y-%m-%dT%H:%M:%SZ"), title))
+                except Exception:
+                    continue
+            if parsed:
+                events = parsed
+    except Exception:
+        events = None
+    if events is not None:
+        _NEWS_CACHE["events"], _NEWS_CACHE["ts"] = events, now_s
+        return events
+    try:
+        cached = json.loads(state_get_cache("news_cache") or "null")
+        if cached and (now_s - float(cached.get("ts", 0))) < 7 * 24 * 3600:
+            logging.warning("[news-gate] feed unreachable: using cached calendar (circuit breaker)")
+            events = [(e["ts"], e["title"]) for e in cached.get("events", [])]
+    except Exception:
+        events = []
+    if events is None:
+        events = []
+    _NEWS_CACHE["events"], _NEWS_CACHE["ts"] = events, now_s
+    return events
+
+_state_conn_ref: Dict[str, Any] = {}
+
+def state_get_cache(key: str) -> Optional[str]:
+    conn = _state_conn_ref.get("conn")
+    if conn is None:
+        return None
+    return state_get(conn, key)
+
+def news_blackout(inst: str, now: Optional[datetime] = None) -> bool:
+    if INSTRUMENTS[inst]["kind"] == "crypto":
+        return False
+    ref = now or now_utc()
+    for iso, _title in fetch_news_events():
+        dt = _parse_ts(iso)
+        if abs((ref - dt).total_seconds()) <= NEWS_BLOCK_MIN * 60.0:
+            return True
+    return False
+
+def weekend_gap_blackout(inst: str, now: Optional[datetime] = None) -> bool:
+    if INSTRUMENTS[inst]["kind"] == "crypto":
+        return False
+    ny = (now or now_utc()).astimezone(NY_TZ)
+    mins = ny.hour * 60 + ny.minute
+    if ny.weekday() == 6 and 18 * 60 <= mins < 20 * 60:
+        return True
+    if ny.weekday() == 0 and mins < 2 * 60:
+        return True
+    return False
+
+def validate_price_order(sig: Dict[str, Any]) -> bool:
+    e, s1 = float(sig["entry"]), float(sig["sl"])
+    t1, t2, t3 = float(sig["tp1"]), float(sig["tp2"]), float(sig["tp3"])
+    if sig["direction"] == "BUY":
+        return s1 < e < t1 < t2 < t3
+    return s1 > e > t1 > t2 > t3
+
+def weekly_drawdown_locked(conn: sqlite3.Connection) -> bool:
+    lock_until = state_get(conn, "weekly_lock_until")
+    return bool(lock_until) and _parse_ts(lock_until) > now_utc()
+
+def update_weekly_lock(conn: sqlite3.Connection) -> bool:
+    now = now_utc()
+    week_start = (now - timedelta(days=now.weekday())).replace(hour=0, minute=0, second=0, microsecond=0)
+    rows = conn.execute(
+        "SELECT risk_usd, r_result FROM open_trades WHERE status!='OPEN' AND closed_ts IS NOT NULL AND closed_ts>=?",
+        (week_start.strftime("%Y-%m-%dT%H:%M:%SZ"),),
+    ).fetchall()
+    pnl_usd = sum(float(ru or 0.0) * float(rr or 0.0) for ru, rr in rows)
+    bal = float(ACCOUNT["balance"])
+    if bal > 0 and rows and pnl_usd <= -bal * (WEEKLY_DD_LOCK_PCT / 100.0):
+        state_set(conn, "weekly_lock_until", (week_start + timedelta(days=7)).strftime("%Y-%m-%dT%H:%M:%SZ"))
+        logging.warning(f"[weekly-lock] week PnL {pnl_usd:.2f} USD <= -{WEEKLY_DD_LOCK_PCT}%: signals locked until next Monday")
+        _notify_all(f"\U0001f512 <b>Weekly Drawdown Lock</b>: rugi minggu ini {pnl_usd:.2f} USD (\u2264 -{WEEKLY_DD_LOCK_PCT}% saldo). Sinyal baru dikunci sampai Senin depan.")
+        return True
+    return False
+
+def hibernation_active(conn: sqlite3.Connection) -> bool:
+    until = state_get(conn, "hibernate_until")
+    return bool(until) and _parse_ts(until) > now_utc()
+
+def check_circuit_breaker(conn: sqlite3.Connection) -> None:
+    if hibernation_active(conn):
+        return
+    rows = conn.execute(
+        "SELECT r_result FROM open_trades WHERE status!='OPEN' AND r_result IS NOT NULL "
+        "ORDER BY closed_ts DESC LIMIT ?", (HIBERNATE_SL_STREAK,),
+    ).fetchall()
+    streak = 0
+    for (rr,) in rows:
+        if rr is not None and float(rr) < 0:
+            streak += 1
+        else:
+            break
+    if streak >= HIBERNATE_SL_STREAK:
+        until = (now_utc() + timedelta(hours=HIBERNATE_HOURS)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        state_set(conn, "hibernate_until", until)
+        logging.warning(f"[safe-mode] {streak} SL beruntun -> hibernasi sampai {until}")
+        _notify_all(f"\U0001f6d1 <b>SAFE MODE</b>: {streak} SL beruntun terdeteksi. Bot hibernasi {HIBERNATE_HOURS:.0f} jam untuk melindungi modal.")
 
 def state_get(conn: sqlite3.Connection, key: str, default: Optional[str] = None) -> Optional[str]:
     row = conn.execute("SELECT value FROM state WHERE key=?", (key,)).fetchone()
@@ -1918,7 +2138,7 @@ def run_daily_calibration_if_due(conn: sqlite3.Connection) -> None:
         run_calibration("SCALPING", plot_chart=False)
         state_set(conn, "last_cal_ts", now_utc_iso())
         cal = load_calibrated_params()
-        lines = ["🧪 <b>Bot v4.4 Daily Calibration</b> | " + now_utc_iso()]
+        lines = ["🧪 <b>Bot v4.5 Daily Calibration</b> | " + now_utc_iso()]
         for key in sorted(cal):
             d = cal[key] or {}
             flag = "✅ ENABLED" if d.get("enabled", True) else "⛔ DISABLED"
@@ -1928,9 +2148,131 @@ def run_daily_calibration_if_due(conn: sqlite3.Connection) -> None:
     except Exception as e:
         logging.error(f"[cal-daily] failed (will retry on next run): {e}")
 
+def _replay_signal_manual(df_ent: Any, bar_ts: str, direction: str,
+                          entry: float, sl: float, tp: float) -> Optional[float]:
+    try:
+        sec = _to_epoch_sec(df_ent.index)
+        start = _parse_ts(bar_ts).timestamp() + 1.0
+        risk = abs(float(entry) - float(sl))
+        if risk <= 0:
+            return None
+        for i in range(len(df_ent)):
+            if sec[i] <= start:
+                continue
+            bar = df_ent.iloc[i]
+            hi, lo = float(bar["High"]), float(bar["Low"])
+            if direction == "BUY":
+                hit_sl, hit_tp = lo <= sl, hi >= tp
+            else:
+                hit_sl, hit_tp = hi >= sl, lo <= tp
+            if hit_sl:
+                return -1.0
+            if hit_tp:
+                return ((tp - entry) / risk) if direction == "BUY" else ((entry - tp) / risk)
+        return None
+    except Exception:
+        return None
+
+def run_audit(conn: sqlite3.Connection) -> None:
+    logging.info("[audit] forensic audit start")
+    check_circuit_breaker(conn)
+    update_weekly_lock(conn)
+    hibernating = hibernation_active(conn)
+
+    run_daily_calibration_if_due(conn)
+
+    last = state_get(conn, "last_audit_ts")
+    since_iso = last or (now_utc() - timedelta(days=7)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    rows = conn.execute(
+        "SELECT instrument, mode, bar_ts, direction, entry, sl, tp2 FROM signals "
+        "WHERE notified=1 AND ts > ? ORDER BY ts ASC", (since_iso,)
+    ).fetchall()
+    by_key: Dict[Tuple[str, str], List[Tuple[str, str, float, float, float]]] = {}
+    for inst, mode, bar_ts, direction, entry, sl, tp2 in rows:
+        by_key.setdefault((str(inst), str(mode)), []).append(
+            (str(bar_ts), str(direction), float(entry), float(sl), float(tp2))
+        )
+
+    total_n, total_r = 0, 0.0
+    wins = 0
+    streak, max_streak = 0, 0
+    decay_flags: List[str] = []
+    lines = [f"\U0001f50e <b>Bot v4.5 Audit Forensik</b> | {now_utc_iso()}"]
+    if hibernating:
+        lines.append("\u26a0\ufe0f Status: SAFE MODE (hibernasi aktif)")
+    cal = load_calibrated_params()
+    for (inst, mode), sigs in sorted(by_key.items()):
+        _, df_ent, _ = fetch_pair_locked(inst, mode, min_bars_override=10)
+        if df_ent is None or df_ent.empty:
+            logging.warning(f"[audit] {inst} {mode}: no data for replay")
+            continue
+        base = cal.get(f"{inst}:{mode}") or {}
+        baseline_pf = float(base.get("oos_pf") or 0.0)
+        n = w = 0
+        s_r = 0.0
+        gross_win = gross_loss = 0.0
+        for bar_ts, direction, entry, sl, tp2 in sigs:
+            r = _replay_signal_manual(df_ent, bar_ts, direction, entry, sl, tp2)
+            if r is None:
+                continue
+            n += 1
+            s_r += r
+            total_n += 1
+            total_r += r
+            if r > 0:
+                w += 1
+                wins += 1
+                gross_win += r
+                streak = 0
+            else:
+                gross_loss += -r
+                streak += 1
+                max_streak = max(max_streak, streak)
+        if n == 0:
+            lines.append(f"\u2022 {inst} {mode}: 0 sinyal terevaluasi (masih berjalan/kosong)")
+            continue
+        pf = (gross_win / gross_loss) if gross_loss > 1e-9 else (999.0 if gross_win > 0 else 0.0)
+        verdict = "OK"
+        if baseline_pf > 0 and pf < 0.8 * baseline_pf:
+            verdict = "PERLU KALIBRASI ULANG"
+        if max_streak >= HIBERNATE_SL_STREAK:
+            verdict = "PERLU KALIBRASI ULANG"
+        if verdict != "OK":
+            decay_flags.append(f"{inst} {mode}")
+        lines.append(f"\u2022 {inst} {mode}: n={n} WR={100.0*w/n:.0f}% PF={pf:.2f} (baseline OOS PF={baseline_pf:.2f}) sumR={s_r:+.2f} \u2192 {verdict}")
+        logging.info(f"[audit] {inst} {mode} n={n} wr={100.0*w/max(n,1):.1f} pf={pf:.2f} verdict={verdict}")
+
+    if total_n > 0:
+        lines.append(f"Total: {total_n} sinyal | winrate={100.0*wins/total_n:.0f}% | total R={total_r:+.2f}R | SL beruntun maks={max_streak}")
+    else:
+        lines.append("Total: 0 sinyal sejak audit terakhir (bot selektif = normal)")
+    if decay_flags:
+        lines.append("\u26a0\ufe0f <b>PERLU KALIBRASI ULANG</b>: " + ", ".join(decay_flags))
+
+    try:
+        rej = json.loads(state_get(conn, "reject_counts") or "{}")
+    except Exception:
+        rej = {}
+    if rej:
+        top = ", ".join(f"{k}={v}" for k, v in sorted(rej.items(), key=lambda kv: -kv[1])[:8])
+        lines.append(f"Alasan penolakan (akumulasi): {top}")
+
+    wk = now_utc().isocalendar()
+    week_key = f"{wk[0]}-W{wk[1]:02d}"
+    if now_utc().weekday() == 0 and state_get(conn, "last_weekly_report") != week_key:
+        open_cnt = conn.execute("SELECT COUNT(*) FROM open_trades WHERE status='OPEN'").fetchone()[0]
+        lines.insert(1, f"\U0001f4c5 <b>Laporan Mingguan {week_key}</b> | posisi terbuka: {open_cnt}")
+        state_set(conn, "last_weekly_report", week_key)
+
+    if hibernating:
+        lines.append("\U0001f6d1 Bot dalam SAFE MODE \u2014 tidak mengirim sinyal baru sampai hibernasi berakhir.")
+    send_telegram("\n".join(lines))
+    state_set(conn, "last_audit_ts", now_utc_iso())
+    logging.info("[audit] done")
+
 def run_check(conn: sqlite3.Connection) -> None:
     open_cnt = conn.execute("SELECT COUNT(*) FROM open_trades WHERE status='OPEN'").fetchone()[0]
-    lines = [f"🩺 <b>Bot v4.4 Check</b> | Open Trades: <code>{open_cnt}</code>"]
+    lines = [f"🩺 <b>Bot v4.5 Check</b> | Open Trades: <code>{open_cnt}</code>"]
     for inst in INSTRUMENTS:
         micro = fetch_live_microstructure(inst)
         px = f"{micro['price']:.2f}" if micro["price"] else "feed-fallback"
@@ -1942,12 +2284,13 @@ def run_check(conn: sqlite3.Connection) -> None:
 
 def main() -> None:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--mode", choices=["live", "backtest", "both", "check"], default="live")
+    parser.add_argument("--mode", choices=["live", "backtest", "both", "check", "audit"], default="live")
     args = parser.parse_args()
     setup_logging()
-    logging.info(f"[run] v4.4.0 mode={args.mode} start={now_utc_iso()}")
+    logging.info(f"[run] v4.5.0 mode={args.mode} start={now_utc_iso()}")
     conn = sqlite3.connect(DB_PATH, timeout=30.0)
     db_init(conn)
+    _state_conn_ref["conn"] = conn
     try:
         if args.mode == "check":
             run_check(conn)
@@ -1955,7 +2298,10 @@ def main() -> None:
             if not HAS_DATA_LIBS:
                 raise RuntimeError("Missing numpy/pandas dependencies")
             run_live(conn)
-            run_daily_calibration_if_due(conn)
+        if args.mode == "audit":
+            if not HAS_DATA_LIBS:
+                raise RuntimeError("Missing numpy/pandas dependencies")
+            run_audit(conn)
         if args.mode in ("backtest", "both"):
             if not HAS_DATA_LIBS:
                 raise RuntimeError("Missing numpy/pandas dependencies")
@@ -1966,8 +2312,20 @@ def main() -> None:
         send_telegram(f"⚠️ <b>Bot v4.3 Error</b>\n<code>{_esc(str(e)[:300])}</code>")
         sys.exit(1)
     finally:
+        try:
+            if _REJECTS:
+                try:
+                    raw = conn.execute("SELECT value FROM state WHERE key='reject_counts'").fetchone()
+                    cur = json.loads(raw[0]) if raw else {}
+                except Exception:
+                    cur = {}
+                for k, v in _REJECTS.items():
+                    cur[k] = int(cur.get(k, 0)) + int(v)
+                state_set(conn, "reject_counts", json.dumps(cur))
+        except Exception:
+            pass
         conn.close()
-        logging.info(f"[run] v4.4.0 end={now_utc_iso()}")
+        logging.info(f"[run] v4.5.0 end={now_utc_iso()}")
 
 if __name__ == "__main__":
     main()

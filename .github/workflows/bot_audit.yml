@@ -1,0 +1,97 @@
+name: Bot Daily Audit (Forensik & Dead-Man's Switch)
+
+on:
+  schedule:
+    # Once a day, well outside the production cron minutes.
+    - cron: "5 4 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: bot-audit-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  daily-audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: "pip"
+
+      - name: Install Python dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Restore bot state cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            trading_signals_v4_2.db
+            calibrated_params_v4_2.json
+          key: bot-state-${{ github.ref_name }}-${{ github.run_id }}
+          restore-keys: |
+            bot-state-${{ github.ref_name }}-
+
+      - name: Run forensic audit (calibration + replay + decay + weekly report)
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
+          TWELVEDATA_API_KEY: ${{ secrets.TWELVEDATA_API_KEY }}
+          BOT_BALANCE: ${{ vars.BOT_BALANCE || '10000.0' }}
+        run: |
+          set -euo pipefail
+          python bot.py --mode audit
+
+      - name: Dead-man's switch (3 consecutive failed production runs)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+        run: |
+          set -euo pipefail
+          CONCLS=$(gh run list --workflow=signal_bot.yml --branch main --limit 3 \
+            --json conclusion --jq 'if length == 3 then ([.[].conclusion] | all(. == "failure")) else false end')
+          if [ "$CONCLS" = "true" ]; then
+            if [ -n "${TELEGRAM_BOT_TOKEN:-}" ] && [ -n "${TELEGRAM_CHAT_ID:-}" ]; then
+              curl -s -X POST "https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendMessage" \
+                -d chat_id="${TELEGRAM_CHAT_ID}" \
+                -d parse_mode=HTML \
+                --data-urlencode text="<b>DEAD-MAN ALERT</b>: 3 run produksi terakhir GAGAL berturut-turut. Bot mungkin mati diam-diam. Segera cek tab Actions."
+            fi
+            echo "DEAD-MAN: 3 consecutive production failures detected."
+          else
+            echo "DEAD-MAN: production runs healthy."
+          fi
+
+      - name: Upload audit artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: bot-audit-artifacts-${{ github.run_number }}
+          path: |
+            calibrated_params_v4_2.json
+            backtest_performance_v4_2.png
+            trading_signals_v4_2.db
+          if-no-files-found: ignore
+
+      - name: Save bot state cache
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            trading_signals_v4_2.db
+            calibrated_params_v4_2.json
+          key: bot-state-${{ github.ref_name }}-${{ github.run_id }}
