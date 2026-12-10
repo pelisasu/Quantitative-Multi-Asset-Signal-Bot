@@ -1,6 +1,6 @@
 """
 ==============================================================================
-AUTO TRADING SIGNAL BOT v4.3.0 — FORENSIC-HARDENED QUANTITATIVE ENGINE
+AUTO TRADING SIGNAL BOT v4.4.0 — FORENSIC-HARDENED QUANTITATIVE ENGINE
 Instruments : XAUUSD, NAS100, BTCUSD, ETHUSD
 Modes       : SCALPING (1h HTF / 15m Entry), SWING (4h HTF / 1h Entry)
 CLI         : --mode live | --mode backtest | --mode both | --mode check
@@ -26,6 +26,15 @@ Forensic Upgrades v4.2.0 (over v4.1.0):
   7. Decimal-Safe calc_lot Step Rounding & Transient Notification Retry:
      eliminates float drift prior to actual_risk calculation and retries recent
      un-notified signals on transient Telegram/Discord failures.
+Forensic Upgrades v4.4.0 (over v4.3.0) — MANUAL-EXECUTION PARITY:
+  1. Exit-Style Parity with MT5 manual execution: backtest/gates now default to
+     BOT_EXIT_STYLE=manual — one full-size position, one SL, one TP, no BE/trail
+     partials — so enable/disable gates and calibrated SL/TP reflect a plan a
+     human can actually execute; staged (TP1 50%/TP2 25%/trail) remains available.
+  2. Send-Time Actionability Gate: signals older than the per-mode freshness
+     window or drifted >30% of the SL distance from the live price are never
+     sent (logged, marked expired) — stale signals cannot be executed by mistake.
+  3. Single-TP Telegram plan with explicit bar-close timestamp.
 Forensic Upgrades v4.3.0 (over v4.2.0):
   1. State-Gated Daily Auto-Recalibration: live runs transparently trigger the
      full anchored walk-forward + OOS Monte-Carlo calibration once per
@@ -102,6 +111,9 @@ ACCOUNT = {
 }
 
 CALIBRATE_INTERVAL_H = float(os.getenv("BOT_CALIBRATE_INTERVAL_H", "24.0"))
+EXIT_STYLE      = os.getenv("BOT_EXIT_STYLE", "manual").strip().lower()
+MAX_SIGNAL_AGE_MIN = {"SCALPING": 12.0, "SWING": 45.0}
+MAX_ENTRY_DRIFT_FRAC = 0.30
 
 GLOBAL = {
     "min_score_signal":      70,
@@ -357,7 +369,7 @@ def fetch_live_microstructure(inst: str) -> Dict[str, Any]:
             try:
                 r_cb = requests.get(
                     f"https://api.exchange.coinbase.com/products/{cb_sym}/ticker",
-                    timeout=6, headers={"User-Agent": "signal-bot-v4.3/4.3.0"},
+                    timeout=6, headers={"User-Agent": "signal-bot-v4.4/4.4.0"},
                 )
                 if r_cb.ok:
                     d = r_cb.json()
@@ -1177,8 +1189,10 @@ def backtest_mtf_fast(
     ent_a: Dict[str, Any], ent_open_ts: Any, sig_cache: List[Optional[Tuple[str, float]]],
     instrument: str, mode: str, sl_mult: float, tp_target_mult: float,
     min_trades: int, start_idx: int = 80, end_idx: Optional[int] = None,
+    exit_style: Optional[str] = None,
 ) -> Dict[str, Any]:
     tf = TIMEFRAMES[mode]
+    manual_exit = (exit_style or EXIT_STYLE).lower() == "manual"
     spread = float(GLOBAL["spread_pts"].get(instrument, 1.0))
     slip   = float(GLOBAL["slippage_pts"].get(instrument, 0.1))
     fee_r  = float(GLOBAL["taker_fee_bps"].get(instrument, 0.0)) / 10000.0
@@ -1233,6 +1247,10 @@ def backtest_mtf_fast(
                 bo, bl, bh = o - spread / 2.0, l - spread / 2.0, h - spread / 2.0
                 if bo <= active_sl: exit_px, exit_j = bo - slip, j; break
                 if bl <= active_sl: exit_px, exit_j = active_sl - slip, j; break
+                if manual_exit:
+                    if bh >= tp2_tgt: exit_px, exit_j = tp2_tgt, j; break
+                    if bh > max_fav: max_fav = bh
+                    if j != max_j: continue
                 if not tp1_hit and bh >= tp1_px:
                     tp1_hit = True
                     realized_gross += (tp1_px - fill) * (units * 0.50)
@@ -1251,6 +1269,10 @@ def backtest_mtf_fast(
                 ao, ah, al = o + spread / 2.0, h + spread / 2.0, l + spread / 2.0
                 if ao >= active_sl: exit_px, exit_j = ao + slip, j; break
                 if ah >= active_sl: exit_px, exit_j = active_sl + slip, j; break
+                if manual_exit:
+                    if al <= tp2_tgt: exit_px, exit_j = tp2_tgt, j; break
+                    if al < max_fav: max_fav = al
+                    if j != max_j: continue
                 if not tp1_hit and al <= tp1_px:
                     tp1_hit = True
                     realized_gross += (fill - tp1_px) * (units * 0.50)
@@ -1434,9 +1456,10 @@ def format_signal_message(sig: Dict[str, Any]) -> str:
     warn_txt = " ⚠️" if sig["risk_warn"] else ""
     return (
         f"{badge} <b>{_esc(sig['instrument'])} | {_esc(sig['mode'])} | {_esc(sig['direction'])}</b>\n"
-        f"Setup: <code>{_esc(sig['setup'])}</code> ({_esc(sig['regime'])}) | Skor: <code>{sig['score']}/100</code>\n"
-        f"Entry: <code>{sig['entry']:.2f}</code> | SL: <code>{sig['sl']:.2f}</code>\n"
-        f"TP1 (50%): <code>{sig['tp1']:.2f}</code> | TP2 (25%): <code>{sig['tp2']:.2f}</code> | TP3 (25%): <code>{sig['tp3']:.2f}</code>\n"
+        f"Bar close: <code>{_esc(sig['bar_ts'])}</code> (UTC) | Skor: <code>{sig['score']}/100</code>\n"
+        f"Setup: <code>{_esc(sig['setup'])}</code> ({_esc(sig['regime'])})\n"
+        f"Entry (market): <code>{sig['entry']:.2f}</code>\n"
+        f"SL: <code>{sig['sl']:.2f}</code> | TP: <code>{sig['tp2']:.2f}</code>\n"
         f"Lot: <code>{sig['lot']:.2f}</code>{warn_txt} (${sig['risk_usd']:.0f}) | "
         f"ADX {sig['adx']:.1f} | RSI {sig['rsi']:.0f} | <code>{_esc(sig['bar_ts'][11:16])} UTC</code>"
     )
@@ -1685,6 +1708,21 @@ def run_live(conn: sqlite3.Connection) -> None:
         inst, mode = sig["instrument"], sig["mode"]
         if not cooldown_ok(conn, inst, mode, sig["direction"], sig["bar_ts"], sig["risk_usd"]):
             continue
+
+        sig_age_min = (now_utc() - _parse_ts(sig["bar_ts"])).total_seconds() / 60.0
+        max_age_min = float(MAX_SIGNAL_AGE_MIN.get(mode, 30.0))
+        micro_now = fetch_live_microstructure(inst)
+        drift_frac = 0.0
+        if micro_now.get("price"):
+            drift_frac = abs(float(micro_now["price"]) - float(sig["entry"])) / max(abs(float(sig["entry"])), 1e-9)
+        sl_frac = abs(float(sig["entry"]) - float(sig["sl"])) / max(abs(float(sig["entry"])), 1e-9)
+        if sig_age_min > max_age_min or drift_frac > float(MAX_ENTRY_DRIFT_FRAC) * sl_frac:
+            logging.warning(
+                f"[stale-skip] {inst} {mode} {sig['direction']} bar={sig['bar_ts']} "
+                f"age={sig_age_min:.1f}m (max {max_age_min:.0f}m) drift={drift_frac*100:.2f}% — not actionable, skipped"
+            )
+            continue
+
         msg = format_signal_message(sig)
         monitor_bar_ts = sig.get("monitor_bar_ts") or sig["bar_ts"]
         with conn:
@@ -1723,6 +1761,8 @@ def run_calibration(mode: str = "SWING", plot_chart: bool = True) -> None:
     tf = TIMEFRAMES[mode]
     sl_grid = (1.7, 2.0) if mode == "SCALPING" else (2.0, 2.3)
     tp_grid = (3.0, 3.8) if mode == "SCALPING" else (3.8, 4.8)
+    if str(EXIT_STYLE) == "manual":
+        tp_grid = (2.0, 3.0, 3.8, 4.8) if mode == "SCALPING" else (2.2, 3.0, 3.8, 4.8)
     sw_lb = int(GLOBAL["swing_lookback"])
 
     for inst in INSTRUMENTS:
@@ -1730,7 +1770,7 @@ def run_calibration(mode: str = "SWING", plot_chart: bool = True) -> None:
         if df_htf is None or df_ent is None or len(df_ent) < 400:
             logging.info(f"[cal-skip] {inst} {mode} insufficient history")
             continue
-        logging.info(f"[cal-scan-v4.3] {inst} {mode} src={src} htf={len(df_htf)} ent={len(df_ent)}")
+        logging.info(f"[cal-scan-v4.4] {inst} {mode} src={src} htf={len(df_htf)} ent={len(df_ent)}")
         df_htf, df_ent = compute_indicators(df_htf), compute_indicators(df_ent)
         htf_a, ent_a = extract_arrays(df_htf), extract_arrays(df_ent)
         htf_sh, htf_sl = extract_causal_swings(df_htf, lookback=sw_lb)
@@ -1814,7 +1854,7 @@ def run_calibration(mode: str = "SWING", plot_chart: bool = True) -> None:
         if enabled:
             curves[inst] = full_r["equity_curve"]
             logging.info(
-                f"[cal-v4.3] {inst} {mode} ENABLED folds={oos_passes}/{n_folds} oos_tr={len(stitched_oos_r)} oos_PF={stitched_oos_pf:.2f} th={th} sl={slm} tp={tpm} "
+                f"[cal-v4.4] {inst} {mode} ENABLED folds={oos_passes}/{n_folds} oos_tr={len(stitched_oos_r)} oos_PF={stitched_oos_pf:.2f} th={th} sl={slm} tp={tpm} "
                 f"trades={full_r['trades']} PF={full_r['profit_factor']:.2f} WR={full_r['winrate']:.1%} "
                 f"SQN={full_r['sqn']:.2f} MDD={full_r['max_dd']:.1%} OOS_MC={mc_prob:.0%}"
             )
@@ -1823,7 +1863,7 @@ def run_calibration(mode: str = "SWING", plot_chart: bool = True) -> None:
             )
         else:
             logging.info(
-                f"[cal-v4.3-skip] {inst} {mode} DISABLED folds={oos_passes}/{n_folds} oos_tr={len(stitched_oos_r)} oos_PF={stitched_oos_pf:.2f} th={th} sl={slm} tp={tpm} "
+                f"[cal-v4.4-skip] {inst} {mode} DISABLED folds={oos_passes}/{n_folds} oos_tr={len(stitched_oos_r)} oos_PF={stitched_oos_pf:.2f} th={th} sl={slm} tp={tpm} "
                 f"trades={full_r['trades']} PF={full_r['profit_factor']:.2f} SQN={full_r['sqn']:.2f} OOS_MC={mc_prob:.0%}"
             )
             summary_lines.append(
@@ -1833,12 +1873,12 @@ def run_calibration(mode: str = "SWING", plot_chart: bool = True) -> None:
     with open(PARAMS_PATH, "w", encoding="utf-8") as f:
         json.dump(calibrated, f, indent=2)
     if summary_lines:
-        send_telegram(f"📊 <b>Walk-Forward v4.3 ({mode})</b>\n" + "\n".join(summary_lines))
+        send_telegram(f"📊 <b>Walk-Forward v4.4 ({mode})</b>\n" + "\n".join(summary_lines))
     if plot_chart and curves and HAS_MPL:
         plt.figure(figsize=(10, 5))
         for name, c in curves.items():
             plt.plot(c, label=name)
-        plt.title(f"v4.3 Hardened MTF + 3-Stage TP + Weighted Fees ({mode})")
+        plt.title(f"v4.4 Hardened MTF + 3-Stage TP + Weighted Fees ({mode})")
         plt.xlabel("Trade #")
         plt.ylabel("Equity ($)")
         plt.legend(loc="best")
@@ -1878,7 +1918,7 @@ def run_daily_calibration_if_due(conn: sqlite3.Connection) -> None:
         run_calibration("SCALPING", plot_chart=False)
         state_set(conn, "last_cal_ts", now_utc_iso())
         cal = load_calibrated_params()
-        lines = ["🧪 <b>Bot v4.3 Daily Calibration</b> | " + now_utc_iso()]
+        lines = ["🧪 <b>Bot v4.4 Daily Calibration</b> | " + now_utc_iso()]
         for key in sorted(cal):
             d = cal[key] or {}
             flag = "✅ ENABLED" if d.get("enabled", True) else "⛔ DISABLED"
@@ -1890,7 +1930,7 @@ def run_daily_calibration_if_due(conn: sqlite3.Connection) -> None:
 
 def run_check(conn: sqlite3.Connection) -> None:
     open_cnt = conn.execute("SELECT COUNT(*) FROM open_trades WHERE status='OPEN'").fetchone()[0]
-    lines = [f"🩺 <b>Bot v4.3 Check</b> | Open Trades: <code>{open_cnt}</code>"]
+    lines = [f"🩺 <b>Bot v4.4 Check</b> | Open Trades: <code>{open_cnt}</code>"]
     for inst in INSTRUMENTS:
         micro = fetch_live_microstructure(inst)
         px = f"{micro['price']:.2f}" if micro["price"] else "feed-fallback"
@@ -1905,7 +1945,7 @@ def main() -> None:
     parser.add_argument("--mode", choices=["live", "backtest", "both", "check"], default="live")
     args = parser.parse_args()
     setup_logging()
-    logging.info(f"[run] v4.3.0 mode={args.mode} start={now_utc_iso()}")
+    logging.info(f"[run] v4.4.0 mode={args.mode} start={now_utc_iso()}")
     conn = sqlite3.connect(DB_PATH, timeout=30.0)
     db_init(conn)
     try:
@@ -1927,7 +1967,7 @@ def main() -> None:
         sys.exit(1)
     finally:
         conn.close()
-        logging.info(f"[run] v4.3.0 end={now_utc_iso()}")
+        logging.info(f"[run] v4.4.0 end={now_utc_iso()}")
 
 if __name__ == "__main__":
     main()
