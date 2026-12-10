@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
   actions: read
 
 concurrency:
@@ -43,6 +43,20 @@ jobs:
           key: bot-state-${{ github.ref_name }}-${{ github.run_id }}
           restore-keys: |
             bot-state-${{ github.ref_name }}-
+
+      - name: Restore durable state (state-data branch, survives cache eviction)
+        run: |
+          set -euo pipefail
+          if git ls-remote --exit-code origin refs/heads/state-data >/dev/null 2>&1; then
+            git fetch --depth=1 origin state-data:refs/remotes/origin/state-data
+            if git checkout origin/state-data -- trading_signals_v4_2.db calibrated_params_v4_2.json 2>/dev/null; then
+              echo "durable state restored from state-data branch"
+            else
+              echo "state-data branch exists but has no state files"
+            fi
+          else
+            echo "state-data branch not present yet (first run)"
+          fi
 
       - name: Live signal evaluation (2nd daily slot — GitHub throttles cron to ~1 fire/day here)
         env:
@@ -123,3 +137,28 @@ jobs:
             trading_signals_v4_2.db
             calibrated_params_v4_2.json
           key: bot-state-${{ github.ref_name }}-${{ github.run_id }}
+
+      - name: Persist durable state (state-data branch)
+        continue-on-error: true
+        if: always()
+        run: |
+          set -euo pipefail
+          FILES="trading_signals_v4_2.db calibrated_params_v4_2.json"
+          FOUND=0
+          for f in $FILES; do [ -f "$f" ] && FOUND=1; done
+          if [ "$FOUND" = "0" ]; then echo "no state files to persist"; exit 0; fi
+          git config user.email "actions@users.noreply.github.com"
+          git config user.name "bot-state-sync"
+          if git ls-remote --exit-code origin refs/heads/state-data >/dev/null 2>&1; then
+            git fetch --depth=1 origin state-data:refs/remotes/origin/state-data
+            git checkout -B state-data origin/state-data
+          else
+            git checkout --orphan state-data
+            git rm -rf --cached . >/dev/null 2>&1 || true
+          fi
+          git add $FILES
+          if git diff --cached --quiet; then echo "state unchanged, skip commit"; exit 0; fi
+          git -c commit.gpgsign=false commit -m "state sync audit $(date -u +%FT%TZ)"
+          git pull --rebase origin state-data 2>/dev/null || true
+          git push origin state-data \
+            || { sleep 5; git fetch --depth=1 origin state-data:refs/remotes/origin/state-data || true; git rebase --onto origin/state-data 2>/dev/null || git pull --rebase origin state-data || true; git push origin state-data; }
