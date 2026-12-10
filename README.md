@@ -1,4 +1,4 @@
-# Bot Sinyal Trading v4.5.0 (XAUUSD, BTCUSD, ETHUSD, NAS100 — Mode Swing)
+# Bot Sinyal Trading v4.5.4 (XAUUSD, BTCUSD, ETHUSD, NAS100 — Mode Swing)
 
 Bot sinyal trading otomatis yang berjalan penuh di GitHub Actions (gratis, tanpa server).
 Bot menganalisis pasar hanya dari **bar yang sudah tertutup** (anti-lookahead, anti-repaint),
@@ -8,7 +8,7 @@ lalu mengirim sinyal lengkap ke **Telegram**: arah, Entry, SL, TP1–TP3, lot, d
 > adalah hasil pengukuran nyata, bukan janji. Bot dirancang untuk **memilih-milih** —
 > mayoritas waktu ia mengirim `NO_SIGNAL`, dan itu perilaku yang benar.
 
-## Status Mode (v4.5.0)
+## Status Mode (v4.5.4)
 
 | Instrumen | Swing (H1/H4) | Scalping (15m/1h) |
 |---|---|---|
@@ -54,16 +54,31 @@ lewati — bot juga otomatis membatalkan sinyal basi seperti itu.
 6. **Idempotensi**: satu bar = satu sinyal unik (`signal_id`), tidak akan dobel walau run ulang.
 7. **Sinyal basi dibuang**: umur sinyal melewati batas atau harga geser >30% jarak SL → tidak dikirim.
 
+## Rem Keselamatan Tambahan (v4.5.1–v4.5.4)
+
+8. **WASPADA otomatis**: 10 trade terakhir memburuk (winrate ≤30% atau rata-rata R ≤ −0,30) →
+   risiko per trade otomatis diturunkan 50% + peringatan Telegram; pulih sendiri saat performa membaik.
+9. **Laboratorium bayangan (shadow mode)**: varian strategi kandidat diuji diam-diam di data live
+   (tidak dikirim ke Telegram); baru naik ke produksi setelah ≥20 sinyal bayangan terbukti lebih baik.
+10. **Kontrak eksekusi di setiap sinyal**: "Eksekusi ≤15 mnt; skip jika harga geser >30% jarak SL;
+    tanpa SL = tidak trade."
+11. **State permanen**: database + parameter kalibrasi disimpan di branch `state-data` (tahan
+    terhadap pembersihan cache GitHub) — rem keselamatan tidak pernah kehilangan ingatan lagi.
+12. **Alarm bot diam**: produksi tidak jalan >6 jam → alarm Telegram (tidak lagi hanya saat run gagal).
+
 ## Yang Berjalan di GitHub (Anda Tidak Perlu Apa-Apa)
 
-- **Workflow produksi** (`signal_bot.yml`): cron tiap 15 menit, durasi < 60 detik, tanpa loop sleep.
-- **Workflow audit harian** (`bot_audit.yml`): tiap pagi 04:05 UTC — kalibrasi ulang walk-forward,
-  audit forensik (setiap sinyal di-replay vs harga nyata), deteksi *strategy decay* (label
-  **"PERLU KALIBRASI ULANG"** ke Telegram kalau performa live turun jauh di bawah baseline backtest),
-  laporan penolakan ("kenapa bot diam?"), laporan mingguan tiap Senin, dan **dead-man's switch**
-  (alarm kalau 3 run produksi gagal beruntun).
-- **State** (database SQLite + parameter kalibrasi) disimpan lewat GitHub Actions Cache —
-  tidak pernah di-commit ke `main`.
+- **Workflow produksi** (`signal_bot.yml`): cron per jam di menit :23 dan :53 (jadwal frekuensi
+  tinggi terbukti dibuang penjadwal GitHub), durasi < 60 detik, tanpa loop sleep.
+- **Workflow audit harian** (`bot_audit.yml`): tiap pagi 04:05 UTC — evaluasi sinyal live (slot
+  harian kedua), kalibrasi ulang walk-forward, audit forensik (setiap sinyal di-replay vs harga
+  nyata), deteksi *strategy decay* (label **"PERLU KALIBRASI ULANG"** ke Telegram kalau performa
+  live turun jauh di bawah baseline backtest), laporan penolakan ("kenapa bot diam?"), laporan
+  mingguan tiap Senin, dan **dead-man's switch** (alarm kalau bot diam >6 jam atau 3 run gagal
+  beruntun).
+- **State** (database SQLite + parameter kalibrasi) disimpan permanen di branch `state-data`
+  (dipulihkan otomatis tiap run; GitHub Actions Cache hanya cadangan) — tidak pernah di-commit
+  ke `main`.
 
 ## Cara Mengubah Risiko (satu tempat, tanpa sentuh kode)
 

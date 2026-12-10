@@ -143,6 +143,9 @@ jobs:
           FOUND=0
           for f in $FILES; do [ -f "$f" ] && FOUND=1; done
           if [ "$FOUND" = "0" ]; then echo "no state files to persist"; exit 0; fi
+          mkdir -p /tmp/durable-state
+          rm -f trading_signals_v4_2.db-wal trading_signals_v4_2.db-shm
+          for f in $FILES; do [ -f "$f" ] && { cp "$f" "/tmp/durable-state/$f"; rm -f "$f"; }; done
           git config user.email "actions@users.noreply.github.com"
           git config user.name "bot-state-sync"
           if git ls-remote --exit-code origin refs/heads/state-data >/dev/null 2>&1; then
@@ -152,9 +155,11 @@ jobs:
             git checkout --orphan state-data
             git rm -rf --cached . >/dev/null 2>&1 || true
           fi
+          for f in $FILES; do [ -f "/tmp/durable-state/$f" ] && cp "/tmp/durable-state/$f" "$f"; done
           git add $FILES
           if git diff --cached --quiet; then echo "state unchanged, skip commit"; exit 0; fi
           git -c commit.gpgsign=false commit -m "state sync run=${{ github.run_id }} $(date -u +%FT%TZ)"
-          git pull --rebase origin state-data 2>/dev/null || true
           git push origin state-data \
-            || { sleep 5; git fetch --depth=1 origin state-data:refs/remotes/origin/state-data || true; git rebase --onto origin/state-data 2>/dev/null || git pull --rebase origin state-data || true; git push origin state-data; }
+            || { sleep 5; git fetch --depth=1 origin state-data:refs/remotes/origin/state-data || true; \
+                 git rebase origin/state-data 2>/dev/null || true; \
+                 git push origin state-data || echo "state persist push failed (non-fatal)"; }
