@@ -98,5 +98,157 @@ class ForensicBotTests(unittest.TestCase):
             conn.close()
 
 
+class SafetyInvariantTests(unittest.TestCase):
+    def test_price_order_invariant_buy_and_sell(self):
+        buy = {"direction": "BUY", "entry": 100.0, "sl": 99.0, "tp1": 101.0, "tp2": 102.0, "tp3": 103.0}
+        sell = {"direction": "SELL", "entry": 100.0, "sl": 101.0, "tp1": 99.0, "tp2": 98.0, "tp3": 97.0}
+        self.assertTrue(bot.validate_price_order(buy))
+        self.assertTrue(bot.validate_price_order(sell))
+        bad_buy = dict(buy, tp2=100.5)
+        bad_sell = dict(sell, tp1=100.5)
+        self.assertFalse(bot.validate_price_order(bad_buy))
+        self.assertFalse(bot.validate_price_order(bad_sell))
+
+    def test_scalping_structurally_disabled_by_default(self):
+        self.assertFalse(bot.ENABLE_SCALPING)
+
+    def test_weekend_gap_blackout_monday_and_sunday(self):
+        sun_1900_ny = datetime(2026, 12, 13, 19, 0, tzinfo=bot.NY_TZ).astimezone(timezone.utc)
+        mon_0100_ny = datetime(2026, 12, 14, 1, 0, tzinfo=bot.NY_TZ).astimezone(timezone.utc)
+        tue_noon_ny = datetime(2026, 12, 15, 12, 0, tzinfo=bot.NY_TZ).astimezone(timezone.utc)
+        self.assertTrue(bot.weekend_gap_blackout("XAUUSD", sun_1900_ny))
+        self.assertTrue(bot.weekend_gap_blackout("XAUUSD", mon_0100_ny))
+        self.assertFalse(bot.weekend_gap_blackout("XAUUSD", tue_noon_ny))
+        self.assertFalse(bot.weekend_gap_blackout("BTCUSD", sun_1900_ny))
+
+    def test_news_blackout_blocks_within_window_only(self):
+        orig = bot.fetch_news_events
+        try:
+            bot.fetch_news_events = lambda: [("2026-12-14T15:30:00Z", "CPI")]
+            near = datetime(2026, 12, 14, 15, 45, tzinfo=timezone.utc)
+            far = datetime(2026, 12, 14, 20, 0, tzinfo=timezone.utc)
+            self.assertTrue(bot.news_blackout("XAUUSD", near))
+            self.assertFalse(bot.news_blackout("XAUUSD", far))
+            self.assertFalse(bot.news_blackout("BTCUSD", near))
+        finally:
+            bot.fetch_news_events = orig
+
+    def test_signal_id_deterministic_and_discriminating(self):
+        a1 = bot.make_signal_id("XAUUSD", "SWING", "2026-12-14T10:00:00Z", "BUY")
+        a2 = bot.make_signal_id("XAUUSD", "SWING", "2026-12-14T10:00:00Z", "BUY")
+        b = bot.make_signal_id("XAUUSD", "SWING", "2026-12-14T10:00:00Z", "SELL")
+        c = bot.make_signal_id("BTCUSD", "SWING", "2026-12-14T10:00:00Z", "BUY")
+        self.assertEqual(a1, a2)
+        self.assertNotEqual(a1, b)
+        self.assertNotEqual(a1, c)
+        self.assertEqual(len(a1), 16)
+
+    def test_weekly_drawdown_lock_engages_and_releases(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            conn = sqlite3.connect(os.path.join(tmp, "t.db"))
+            bot.db_init(conn)
+            now_iso = bot.now_utc_iso()
+            row = (now_iso, "XAUUSD", "SWING", "BUY", 2000.0, 1990.0, 1990.0, 2020.0, 2030.0, 2040.0, 0.01, 100.0, "CLOSED_SL", now_iso, -1.1)
+            for _ in range(3):
+                conn.execute(
+                    "INSERT INTO open_trades(opened_ts,instrument,mode,direction,entry,initial_sl,sl,tp1,tp2,tp3,lot,risk_usd,status,closed_ts,r_result) "
+                    "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", row,
+                )
+            conn.commit()
+            self.assertFalse(bot.weekly_drawdown_locked(conn))
+            self.assertTrue(bot.update_weekly_lock(conn))
+            self.assertTrue(bot.weekly_drawdown_locked(conn))
+            conn.close()
+
+        with tempfile.TemporaryDirectory() as tmp:
+            conn = sqlite3.connect(os.path.join(tmp, "t2.db"))
+            bot.db_init(conn)
+            now_iso = bot.now_utc_iso()
+            conn.execute(
+                "INSERT INTO open_trades(opened_ts,instrument,mode,direction,entry,initial_sl,sl,tp1,tp2,tp3,lot,risk_usd,status,closed_ts,r_result) "
+                "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                (now_iso, "XAUUSD", "SWING", "BUY", 2000.0, 1990.0, 1990.0, 2020.0, 2030.0, 2040.0, 0.01, 50.0, "CLOSED_SL", now_iso, -1.0),
+            )
+            conn.commit()
+            self.assertFalse(bot.update_weekly_lock(conn))
+            self.assertFalse(bot.weekly_drawdown_locked(conn))
+            conn.close()
+
+    def test_circuit_breaker_hibernates_on_loss_streak_only(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            conn = sqlite3.connect(os.path.join(tmp, "t.db"))
+            bot.db_init(conn)
+            now_iso = bot.now_utc_iso()
+            for rr in (-1.0, -1.0, -1.0):
+                conn.execute(
+                    "INSERT INTO open_trades(opened_ts,instrument,mode,direction,entry,initial_sl,sl,tp1,tp2,tp3,lot,risk_usd,status,closed_ts,r_result) "
+                    "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    (now_iso, "XAUUSD", "SWING", "BUY", 2000.0, 1990.0, 1990.0, 2020.0, 2030.0, 2040.0, 0.01, 50.0, "CLOSED_SL", now_iso, rr),
+                )
+            conn.commit()
+            self.assertFalse(bot.hibernation_active(conn))
+            bot.check_circuit_breaker(conn)
+            self.assertTrue(bot.hibernation_active(conn))
+            conn.close()
+
+        with tempfile.TemporaryDirectory() as tmp:
+            conn = sqlite3.connect(os.path.join(tmp, "t2.db"))
+            bot.db_init(conn)
+            now_iso = bot.now_utc_iso()
+            for rr in (1.5, -1.0, -1.0, -1.0):
+                conn.execute(
+                    "INSERT INTO open_trades(opened_ts,instrument,mode,direction,entry,initial_sl,sl,tp1,tp2,tp3,lot,risk_usd,status,closed_ts,r_result) "
+                    "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    (now_iso, "XAUUSD", "SWING", "BUY", 2000.0, 1990.0, 1990.0, 2020.0, 2030.0, 2040.0, 0.01, 50.0, "CLOSED_SL", now_iso, rr),
+                )
+            conn.commit()
+            bot.check_circuit_breaker(conn)
+            self.assertFalse(bot.hibernation_active(conn))
+            conn.close()
+
+    def test_signal_dedup_lookup_in_db(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            conn = sqlite3.connect(os.path.join(tmp, "t.db"))
+            bot.db_init(conn)
+            sid = bot.make_signal_id("XAUUSD", "SWING", "2026-12-14T10:00:00Z", "BUY")
+            conn.execute(
+                "INSERT INTO signals(ts,bar_ts,instrument,mode,direction,signal_id,notified) VALUES(?,?,?,?,?,?,1)",
+                ("2026-12-14T10:00:05Z", "2026-12-14T10:00:00Z", "XAUUSD", "SWING", "BUY", sid),
+            )
+            conn.commit()
+            self.assertIsNotNone(conn.execute("SELECT 1 FROM signals WHERE signal_id=? LIMIT 1", (sid,)).fetchone())
+            self.assertIsNone(conn.execute("SELECT 1 FROM signals WHERE signal_id=? LIMIT 1", (sid[:-1] + ('0' if sid[-1] != '0' else '1'),)).fetchone())
+            conn.close()
+
+    def test_manual_replay_sl_priority_on_ambiguous_bar(self):
+        try:
+            import pandas as pd
+        except ImportError:
+            self.skipTest("pandas unavailable")
+        idx = pd.to_datetime(["2026-12-14T10:00:00Z", "2026-12-14T11:00:00Z", "2026-12-14T12:00:00Z"])
+        df = pd.DataFrame(
+            {"Open": [100.0, 100.0, 100.0], "High": [101.0, 101.0, 103.0],
+             "Low": [99.0, 99.0, 100.5], "Close": [100.0, 100.0, 102.0]},
+            index=idx,
+        )
+        r_sl = bot._replay_signal_manual(df, "2026-12-14T10:00:00Z", "BUY", 100.0, 99.0, 102.0)
+        self.assertEqual(r_sl, -1.0)
+        r_tp = bot._replay_signal_manual(df, "2026-12-14T11:00:00Z", "BUY", 100.0, 99.0, 102.0)
+        self.assertAlmostEqual(r_tp, 2.0)
+        r_none = bot._replay_signal_manual(df, "2026-12-14T12:00:00Z", "BUY", 100.0, 99.0, 102.0)
+        self.assertIsNone(r_none)
+        r_sell = bot._replay_signal_manual(df, "2026-12-14T11:00:00Z", "SELL", 100.0, 101.0, 98.0)
+        self.assertEqual(r_sell, -1.0)
+
+    def test_reject_counters_accumulate(self):
+        bot._REJECTS.clear()
+        bot.note_reject("news")
+        bot.note_reject("news")
+        bot.note_reject("cooldown")
+        self.assertEqual(bot._REJECTS["news"], 2)
+        self.assertEqual(bot._REJECTS["cooldown"], 1)
+        bot._REJECTS.clear()
+
+
 if __name__ == "__main__":
     unittest.main()
