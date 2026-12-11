@@ -13,8 +13,10 @@ permissions:
   contents: write
   actions: read
 
+# Satu grup untuk LIVE+AUDIT: keduanya membaca/menulis state-data -> wajib mengantre,
+# tidak pernah paralel (akar bug non-fast-forward pada persist state).
 concurrency:
-  group: bot-audit-${{ github.ref }}
+  group: bot-pipeline-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
@@ -155,18 +157,23 @@ jobs:
           for f in $FILES; do [ -f "$f" ] && { cp "$f" "/tmp/durable-state/$f"; rm -f "$f"; }; done
           git config user.email "actions@users.noreply.github.com"
           git config user.name "bot-state-sync"
-          if git ls-remote --exit-code origin refs/heads/state-data >/dev/null 2>&1; then
-            git fetch --depth=1 origin state-data:refs/remotes/origin/state-data
-            git checkout -B state-data origin/state-data
-          else
-            git checkout --orphan state-data
-            git rm -rf --cached . >/dev/null 2>&1 || true
-          fi
-          for f in $FILES; do [ -f "/tmp/durable-state/$f" ] && cp "/tmp/durable-state/$f" "$f"; done
-          git add $FILES
-          if git diff --cached --quiet; then echo "state unchanged, skip commit"; exit 0; fi
-          git -c commit.gpgsign=false commit -m "state sync run=${{ github.run_id }} $(date -u +%FT%TZ)"
-          git push origin state-data \
-            || { sleep 5; git fetch --depth=1 origin state-data:refs/remotes/origin/state-data || true; \
-                 git rebase origin/state-data 2>/dev/null || true; \
-                 git push origin state-data || echo "state persist push failed (non-fatal)"; }
+          ok=""
+          for attempt in 1 2 3; do
+            if git ls-remote --exit-code origin refs/heads/state-data >/dev/null 2>&1; then
+              # +refspec: izinkan update non-fast-forward pada ref tracking (race antar workflow)
+              git fetch --depth=1 --force origin "+state-data:refs/remotes/origin/state-data" \
+                || git fetch --depth=1 origin state-data || true
+              git checkout -B state-data origin/state-data
+            else
+              git checkout --orphan state-data
+              git rm -rf --cached . >/dev/null 2>&1 || true
+            fi
+            for f in $FILES; do [ -f "/tmp/durable-state/$f" ] && cp "/tmp/durable-state/$f" "$f"; done
+            git add $FILES
+            if git diff --cached --quiet; then echo "state unchanged, skip commit"; ok=skip; break; fi
+            git -c commit.gpgsign=false commit -m "state sync run=${{ github.run_id }} $(date -u +%FT%TZ)" || true
+            if git push origin state-data; then ok=pushed; break; fi
+            echo "push attempt $attempt failed, retrying after re-fetch..."
+            sleep 15
+          done
+          if [ -z "$ok" ]; then echo "state persist failed after 3 attempts (non-fatal)"; fi
