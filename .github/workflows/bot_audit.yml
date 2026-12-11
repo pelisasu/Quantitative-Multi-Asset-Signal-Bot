@@ -4,6 +4,9 @@ on:
   schedule:
     # Once a day, well outside the production cron minutes.
     - cron: "5 4 * * *"
+  push:
+    branches:
+      - main
   workflow_dispatch:
 
 permissions:
