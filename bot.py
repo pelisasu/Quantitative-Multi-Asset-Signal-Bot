@@ -2430,6 +2430,72 @@ SHADOW_CANDIDATES = {
 }
 SHADOW_FORCE = {"XAUUSD:SWING"}
 
+def _shadow_eval_cache(conn: sqlite3.Connection, inst: str, mode: str, strat: str,
+                       sc: Optional[List[Optional[Tuple[str, float]]]], df_ent: Any,
+                       ent_a: Dict[str, Any], ent_dts: List[datetime], ent_open_ts: Any,
+                       sl_mult: float, tp_mult: float, since_ts: float, spr: float,
+                       slp: float, now_iso: str, base_pf: float) -> Optional[str]:
+    """Proses satu cache sinyal kandidat di lab bayangan: insert baris baru sejak
+    since_ts, re-resolve posisi OPEN, lalu kembalikan baris laporan (None jika kosong)."""
+    if sc is None:
+        return None
+    n = len(df_ent)
+    for i in range(80, n - 2):
+        if ent_open_ts[i] <= since_ts or sc[i] is None:
+            continue
+        bar_ts = ent_dts[i].strftime("%Y-%m-%dT%H:%M:%SZ")
+        dup = conn.execute(
+            "SELECT 1 FROM shadow_signals WHERE instrument=? AND mode=? AND strategy=? AND bar_ts=?",
+            (inst, mode, strat, bar_ts),
+        ).fetchone()
+        if dup:
+            continue
+        direction, atr = sc[i]
+        atr = float(atr)
+        sl_dist = sl_mult * atr
+        if direction == "BUY":
+            fill = float(ent_a["Open"][i + 1]) + spr / 2.0 + slp
+            sl_p, tp_p = fill - sl_dist, fill + tp_mult * atr
+        else:
+            fill = float(ent_a["Open"][i + 1]) - spr / 2.0 - slp
+            sl_p, tp_p = fill + sl_dist, fill - tp_mult * atr
+        r = _replay_signal_manual(df_ent, bar_ts, direction, fill, sl_p, tp_p)
+        outcome = "OPEN" if r is None else ("WIN" if r > 0 else "LOSS")
+        conn.execute(
+            "INSERT OR IGNORE INTO shadow_signals(ts,instrument,mode,strategy,direction,bar_ts,entry,sl,tp,outcome,r_result) "
+            "VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+            (now_iso, inst, mode, strat, direction, bar_ts, round(fill, 4), round(sl_p, 4), round(tp_p, 4), outcome, r),
+        )
+    open_rows = conn.execute(
+        "SELECT id, direction, bar_ts, entry, sl, tp FROM shadow_signals "
+        "WHERE instrument=? AND mode=? AND strategy=? AND outcome='OPEN'",
+        (inst, mode, strat),
+    ).fetchall()
+    for rid, d, bts, e, s, t in open_rows:
+        r = _replay_signal_manual(df_ent, bts, d, float(e), float(s), float(t))
+        if r is not None:
+            conn.execute("UPDATE shadow_signals SET outcome=?, r_result=? WHERE id=?", ("WIN" if r > 0 else "LOSS", r, rid))
+    conn.commit()
+    res = conn.execute(
+        "SELECT r_result FROM shadow_signals WHERE instrument=? AND mode=? AND strategy=? AND r_result IS NOT NULL",
+        (inst, mode, strat),
+    ).fetchall()
+    n_res = len(res)
+    if n_res == 0:
+        return None
+    rs_ = [float(x[0]) for x in res]
+    gw = sum(r for r in rs_ if r > 0)
+    gl = abs(sum(r for r in rs_ if r < 0))
+    pf = (gw / gl) if gl > 1e-9 else (999.0 if gw > 0 else 0.0)
+    verdict = ""
+    if n_res >= 20 and pf > 1.0 and (base_pf <= 0 or pf >= base_pf):
+        verdict = " \u2192 KANDIDAT PROMOSI"
+    elif n_res >= 20:
+        verdict = " \u2192 TIDAK DIPROMOSIKAN"
+    line = "\U0001f9ec " + f"{inst} {mode} shadow[{strat}]: n={n_res} PF={pf:.2f} (baseline {base_pf:.2f})" + verdict
+    logging.info(f"[shadow] {inst} {mode} {strat} n={n_res} pf={pf:.2f}")
+    return line
+
 def run_shadow_evaluation(conn: sqlite3.Connection) -> List[str]:
     logging.info("[shadow] evaluation start")
     cal = load_calibrated_params()
@@ -2465,63 +2531,20 @@ def run_shadow_evaluation(conn: sqlite3.Connection) -> List[str]:
                 tp_mult = float(cfg.get("tp_override", base_tp))
                 sl_mult = float(cfg.get("sl_override", base_sl))
                 sc = precompute_signals_for_threshold(htf_a, htf_sh, htf_sl, htf_close_ts, ent_a, ent_close_ts, ent_dts, inst, mode, th)
-                if sc is None:
-                    continue
-                n = len(df_ent)
-                for i in range(80, n - 2):
-                    if ent_open_ts[i] <= since_ts or sc[i] is None:
-                        continue
-                    bar_ts = ent_dts[i].strftime("%Y-%m-%dT%H:%M:%SZ")
-                    dup = conn.execute(
-                        "SELECT 1 FROM shadow_signals WHERE instrument=? AND mode=? AND strategy=? AND bar_ts=?",
-                        (inst, mode, strat, bar_ts),
-                    ).fetchone()
-                    if dup:
-                        continue
-                    direction, atr = sc[i]
-                    atr = float(atr)
-                    sl_dist = sl_mult * atr
-                    if direction == "BUY":
-                        fill = float(ent_a["Open"][i + 1]) + spr / 2.0 + slp
-                        sl_p, tp_p = fill - sl_dist, fill + tp_mult * atr
-                    else:
-                        fill = float(ent_a["Open"][i + 1]) - spr / 2.0 - slp
-                        sl_p, tp_p = fill + sl_dist, fill - tp_mult * atr
-                    r = _replay_signal_manual(df_ent, bar_ts, direction, fill, sl_p, tp_p)
-                    outcome = "OPEN" if r is None else ("WIN" if r > 0 else "LOSS")
-                    conn.execute(
-                        "INSERT OR IGNORE INTO shadow_signals(ts,instrument,mode,strategy,direction,bar_ts,entry,sl,tp,outcome,r_result) "
-                        "VALUES(?,?,?,?,?,?,?,?,?,?,?)",
-                        (now_iso, inst, mode, strat, direction, bar_ts, round(fill, 4), round(sl_p, 4), round(tp_p, 4), outcome, r),
-                    )
-                open_rows = conn.execute(
-                    "SELECT id, direction, bar_ts, entry, sl, tp FROM shadow_signals "
-                    "WHERE instrument=? AND mode=? AND strategy=? AND outcome='OPEN'",
-                    (inst, mode, strat),
-                ).fetchall()
-                for rid, d, bts, e, s, t in open_rows:
-                    r = _replay_signal_manual(df_ent, bts, d, float(e), float(s), float(t))
-                    if r is not None:
-                        conn.execute("UPDATE shadow_signals SET outcome=?, r_result=? WHERE id=?", ("WIN" if r > 0 else "LOSS", r, rid))
-                conn.commit()
-                res = conn.execute(
-                    "SELECT r_result FROM shadow_signals WHERE instrument=? AND mode=? AND strategy=? AND r_result IS NOT NULL",
-                    (inst, mode, strat),
-                ).fetchall()
-                n_res = len(res)
-                if n_res == 0:
-                    continue
-                rs_ = [float(x[0]) for x in res]
-                gw = sum(r for r in rs_ if r > 0)
-                gl = abs(sum(r for r in rs_ if r < 0))
-                pf = (gw / gl) if gl > 1e-9 else (999.0 if gw > 0 else 0.0)
-                verdict = ""
-                if n_res >= 20 and pf > 1.0 and (base_pf <= 0 or pf >= base_pf):
-                    verdict = " \u2192 KANDIDAT PROMOSI"
-                elif n_res >= 20:
-                    verdict = " \u2192 TIDAK DIPROMOSIKAN"
-                report.append("\U0001f9ec " + f"{inst} {mode} shadow[{strat}]: n={n_res} PF={pf:.2f} (baseline {base_pf:.2f})" + verdict)
-                logging.info(f"[shadow] {inst} {mode} {strat} n={n_res} pf={pf:.2f}")
+                line = _shadow_eval_cache(conn, inst, mode, strat, sc, df_ent, ent_a, ent_dts, ent_open_ts, sl_mult, tp_mult, since_ts, spr, slp, now_iso, base_pf)
+                if line:
+                    report.append(line)
+            if key in SHADOW_FORCE and not base.get("enabled", False):
+                # Komite di lab bayangan: mesin pantulan & level diuji diam-diam pada
+                # instrumen yang engine trennya nonaktif (jalur pulang XAU TANPA
+                # memaksa gerbang yang gagal).
+                for fam, variants in COMMITTEE_VARIANTS.items():
+                    for var in variants:
+                        strat = f"{fam}/{var['name']}"
+                        sc2 = _committee_sig_cache(fam, ent_a, ent_dts, inst, mode, var)
+                        line = _shadow_eval_cache(conn, inst, mode, strat, sc2, df_ent, ent_a, ent_dts, ent_open_ts, float(tf["sl_atr"]), float(tf["tp_atr"][1]), since_ts, spr, slp, now_iso, base_pf)
+                        if line:
+                            report.append(line)
         except Exception as e:
             logging.error(f"[shadow] {inst} {mode}: {e}")
     state_set(conn, "last_shadow_ts", now_utc_iso())
@@ -2650,7 +2673,7 @@ def main() -> None:
     parser.add_argument("--mode", choices=["live", "backtest", "both", "check", "audit", "committee"], default="live")
     args = parser.parse_args()
     setup_logging()
-    logging.info(f"[run] v4.6.0 mode={args.mode} start={now_utc_iso()}")
+    logging.info(f"[run] v4.6.1 mode={args.mode} start={now_utc_iso()}")
     conn = sqlite3.connect(DB_PATH, timeout=30.0)
     db_init(conn)
     _state_conn_ref["conn"] = conn
@@ -2692,7 +2715,7 @@ def main() -> None:
         except Exception:
             pass
         conn.close()
-        logging.info(f"[run] v4.6.0 end={now_utc_iso()}")
+        logging.info(f"[run] v4.6.1 end={now_utc_iso()}")
 
 if __name__ == "__main__":
     main()
