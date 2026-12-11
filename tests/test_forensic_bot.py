@@ -339,6 +339,27 @@ class V451FeatureTests(unittest.TestCase):
         self.assertIn("tidak trade", msg)
 
 
+class V465SchedulerMarginTests(unittest.TestCase):
+    """v4.6.5: margin umur sinyal SWING harus menutup lag penjadwal GitHub.
+    Bukti forensik: slot cron :53 pernah menyala 12:07 (lag 74 mnt).
+    Gap nominal 3 slot = 30 mnt; 30 + lag ~40 = 70 mnt. Batas 90 mnt
+    memberi margin; pelindung keras tetap gerbang drift >30% jarak SL."""
+
+    def test_swing_age_covers_scheduler_lag(self):
+        self.assertGreaterEqual(bot.MAX_SIGNAL_AGE_MIN["SWING"], 90.0)
+        self.assertLessEqual(bot.MAX_SIGNAL_AGE_MIN["SWING"], 120.0)  # tetap anti-basi
+
+    def test_three_hourly_cron_slots_off_round_minutes(self):
+        import io as _io
+        y = _io.open(".github/workflows/signal_bot.yml", encoding="utf-8").read()
+        crons = [ln.split('"')[1] for ln in y.splitlines() if ln.strip().startswith('- cron:')]
+        self.assertGreaterEqual(len(crons), 3)  # >=3 slot/jam
+        for c in crons:
+            m = int(c.split()[0])
+            self.assertNotIn(m % 5, (0,), f"menit bulat {m} rawan dibuang scheduler")
+        self.assertIn("workflow_run:", y)  # eval instan pasca-audit
+
+
 class V464SignalFormatTests(unittest.TestCase):
     """v4.6.4: pesan sinyal wajib menampilkan TP1/TP2/TP3 lengkap, urut benar,
     label jujur (yang dites = SL+TP2), dan sumber data."""

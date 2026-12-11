@@ -8,7 +8,26 @@ lalu mengirim sinyal lengkap ke **Telegram**: arah, Entry, SL, TP1–TP3, lot, d
 > adalah hasil pengukuran nyata, bukan janji. Bot dirancang untuk **memilih-milih** —
 > mayoritas waktu ia mengirim `NO_SIGNAL`, dan itu perilaku yang benar.
 
-## Status Mode (v4.6.4)
+## Status Mode (v4.6.5)
+
+## Kenapa Bot Aman dari Blokir GitHub & Tidak Kehilangan Sinyal (v4.6.5)
+
+- **Repo publik = menit Actions gratis tanpa batas** untuk runner standar.
+  Bot ini tidak akan menguras kuota apa pun.
+- **3 slot/jam pada menit tidak bulat (:08, :23, :53)** — makin banyak slot,
+  makin kecil celah sinyal terlewat; menit tidak bulat terbukti lebih patuh
+  di penjadwal GitHub (cron cepat */10-*/15 terbukti dibuang).
+- **Eval instan pasca-audit** (trigger `workflow_run`) — begitu audit harian
+  menyatakan sebuah instrumen LULUS kalibrasi, pengecekan sinyal langsung
+  jalan tanpa menunggu slot cron berikutnya. Ini trigger event resmi,
+  bukan sleep-loop, jadi tidak melanggar kebijakan GitHub.
+- **Umur sinyal SWING 90 menit** — menutup lag penjadwal yang teramati
+  (pernah 74 menit). Pelindung keras tetap: sinyal dibuang bila harga sudah
+  bergeser >30% jarak SL.
+- **Dead-man's switch dua lapis**: alarm Telegram bila run produksi diam
+  >6 jam ATAU 3 run gagal beruntun.
+- **Concurrency `cancel-in-progress: false`** — run tidak pernah saling bunuh,
+  tidak ada evaluasi yang hilang di tengah jalan.
 
 | Instrumen | Swing (H1/H4) | Scalping (15m/1h) |
 |---|---|---|
@@ -50,6 +69,8 @@ Lot: 0.03 ($30) | ADX 27 | RSI 56 | 10:00 UTC
 
 ### Riwayat versi terbaru
 
+- **v4.6.5** — 3 slot cron/jam + eval instan pasca-audit (workflow_run) + umur sinyal
+  SWING 90 mnt — paket anti-sinyal-terlewat tanpa melanggar kebijakan GitHub.
 - **v4.6.4** — sinyal Telegram kini menampilkan TP1/TP2/TP3 lengkap + label jujur mana yang
   dites, dan sumber data asal harga.
 - **v4.6.3** — rantai data emas 100% gratis tanpa API key (Swissquote spot, gold-api,

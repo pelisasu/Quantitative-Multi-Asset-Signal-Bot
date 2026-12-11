@@ -6,8 +6,16 @@ on:
     # scheduler under load (documented; this repo ran 99 workflows in one day).
     # Hourly crons at off-peak minutes are honored reliably. H1 swing strategy
     # only needs 1-2 checks/hour; signal age at :23 is 23 min (limit 75).
+    - cron: "8 * * * *"
     - cron: "23 * * * *"
     - cron: "53 * * * *"
+  # v4.6.5: begitu audit harian selesai (mis. instrumen baru dinyatakan LULUS
+  # kalibrasi), eval sinyal langsung jalan -- instrumen yang baru hidup tidak
+  # menunggu slot cron berikutnya. Ini trigger event resmi GitHub (bukan
+  # sleep-loop): jumlah run tetap terbatas (audit maks 2x/hari).
+  workflow_run:
+    workflows: ["Bot Daily Audit (Forensik & Dead-Man's Switch)"]
+    types: [completed]
   push:
     branches:
       - main
