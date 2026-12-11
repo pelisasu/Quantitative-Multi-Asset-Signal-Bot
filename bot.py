@@ -175,6 +175,7 @@ INSTRUMENTS: Dict[str, Dict[str, Any]] = {
     "XAUUSD": {
         "source_groups": [
             {"name": "twelvedata_xau", "type": "twelvedata", "symbol": "XAU/USD",  "multiplier": 1.0, "offset": 0.0},
+            {"name": "binance_paxg",   "type": "paxg",       "symbol": "PAXGUSDT", "multiplier": 1.0, "offset": 0.0},
             {"name": "yahoo_gcf",      "type": "yfinance",   "symbol": "GC=F",     "multiplier": 1.0, "offset": 0.0},
             {"name": "yahoo_xauusd",   "type": "yfinance",   "symbol": "XAUUSD=X", "multiplier": 1.0, "offset": 0.0},
         ],
@@ -527,6 +528,70 @@ def fetch_twelvedata(symbol: str, interval: str, outputsize: int, min_bars: int)
     except Exception:
         return None
 
+def _paxg_klines_to_df(rows: List[List[Any]]) -> Optional[Any]:
+    """Ubah payload Binance klines -> DataFrame OHLCV ber-index UTC (offline-testable)."""
+    if not rows:
+        return None
+    recs = []
+    for k in rows:
+        recs.append({
+            "ts": pd.Timestamp(int(k[0]), unit="ms", tz="UTC"),
+            "Open": float(k[1]), "High": float(k[2]), "Low": float(k[3]),
+            "Close": float(k[4]), "Volume": float(k[5]),
+        })
+    df = pd.DataFrame(recs).set_index("ts").sort_index()
+    df = df[~df.index.duplicated(keep="first")]
+    return df if len(df) else None
+
+def fetch_paxg(symbol: str, min_bars: int, max_batches: int = 6) -> Optional[Any]:
+    """Data emas proxy PAXG (1 token = 1 oz emas LBMA) dari Binance klines publik.
+    TANPA API key, TANPA pendaftaran. Paging mundur via endTime. Kembali None jika
+    kurang dari min_bars (failover ke sumber berikutnya)."""
+    if not HAS_DATA_LIBS:
+        return None
+    all_rows: List[List[Any]] = []
+    end_ms: Optional[int] = None
+    try:
+        for b in range(max_batches):
+            params: Dict[str, Any] = {"symbol": symbol, "interval": "1h", "limit": 1000}
+            if end_ms is not None:
+                params["endTime"] = end_ms
+            data = None
+            delay = 0.6
+            for _ in range(3):
+                try:
+                    r = requests.get(
+                        "https://api.binance.com/api/v3/klines", params=params, timeout=20,
+                        headers={"User-Agent": "signal-bot-v4.6/4.6.2"},
+                    )
+                    if r.status_code == 429:
+                        time.sleep(delay)
+                        delay = min(delay * 2, 5.0)
+                        continue
+                    r.raise_for_status()
+                    data = r.json()
+                    break
+                except Exception:
+                    time.sleep(delay)
+                    delay = min(delay * 2, 4.0)
+            if not isinstance(data, list) or not data:
+                break
+            all_rows = list(data) + all_rows
+            earliest_open = int(data[0][0])
+            if end_ms is not None and earliest_open >= end_ms:
+                break
+            end_ms = earliest_open - 1
+            if len(all_rows) >= min_bars:
+                break
+            time.sleep(0.15)
+        df = _paxg_klines_to_df(all_rows)
+        if df is None or len(df) < min_bars:
+            return None
+        return df
+    except Exception as e:
+        logging.warning(f"[paxg] fetch failed: {e}")
+        return None
+
 def fetch_coinbase(product: str, granularity: int, min_bars: int, max_batches: int = 2) -> Optional[Any]:
     if not HAS_DATA_LIBS:
         return None
@@ -626,6 +691,10 @@ def _fetch_from_src(src: Dict[str, Any], instrument: str, mode: str, history: bo
         elif src["type"] == "coinbase":
             b_ent = 20 if history else (1 if min_bars_override else 4)
             df_ent = fetch_coinbase(src["symbol"], 3600, min_ent, max_batches=b_ent)
+        elif src["type"] == "paxg":
+            # history: target dalam (5000 bar ~ 208 hari 24/7) agar XAU dapat walk-forward 4 fold
+            tgt = max(min_ent, 5000) if history else min_ent
+            df_ent = fetch_paxg(src["symbol"], tgt, max_batches=7 if history else 2)
         df_ent = sanitize_and_drop_unclosed(df_ent, tf["entry"], tf["entry_sec"], min_ent, instrument, check_stale)
         if df_ent is not None:
             df_htf = resample_ohlcv(df_ent, tf["htf_sec"])
@@ -672,7 +741,7 @@ def fetch_pair_locked(instrument: str, mode: str, history: bool = False,
             others = [g for g in groups if g["name"] != pref_name]
             groups = matched + (others if allow_fallback_if_locked_fails else [])
     elif history:
-        groups = sorted(groups, key=lambda g: 1 if g["type"] == "twelvedata" else 0)
+        groups = sorted(groups, key=lambda g: 0 if g["type"] in ("twelvedata", "paxg") else 1)
     for src in groups:
         df_htf, df_ent = _fetch_from_src(src, instrument, mode, history, min_bars_override=min_bars_override)
         if df_htf is not None and df_ent is not None:
@@ -2673,7 +2742,7 @@ def main() -> None:
     parser.add_argument("--mode", choices=["live", "backtest", "both", "check", "audit", "committee"], default="live")
     args = parser.parse_args()
     setup_logging()
-    logging.info(f"[run] v4.6.1 mode={args.mode} start={now_utc_iso()}")
+    logging.info(f"[run] v4.6.2 mode={args.mode} start={now_utc_iso()}")
     conn = sqlite3.connect(DB_PATH, timeout=30.0)
     db_init(conn)
     _state_conn_ref["conn"] = conn
@@ -2715,7 +2784,7 @@ def main() -> None:
         except Exception:
             pass
         conn.close()
-        logging.info(f"[run] v4.6.1 end={now_utc_iso()}")
+        logging.info(f"[run] v4.6.2 end={now_utc_iso()}")
 
 if __name__ == "__main__":
     main()
