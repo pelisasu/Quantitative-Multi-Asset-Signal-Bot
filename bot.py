@@ -2037,8 +2037,9 @@ def run_committee_calibration(mode: str = "SWING") -> None:
                 f"trades={full_r['trades']} PF={full_r['profit_factor']:.2f} WR={full_r['winrate']:.1%} "
                 f"SQN={full_r['sqn']:.2f} MDD={full_r['max_dd']:.1%} OOS_MC={mc_prob:.0%} STRESS2X_PF={stress_pf:.2f}"
             )
+            mark = "\u2705 lulus" if enabled else "\u26d4 gagal"
             lines.append(
-                f"\u2022 <b>{inst}</b> {fam}: {'\u2705 lulus' if enabled else '\u26d4 gagal'} | champion <code>{vname}</code> | "
+                f"\u2022 <b>{inst}</b> {fam}: {mark} | champion <code>{vname}</code> | "
                 f"OOS PF <code>{stitched_oos_pf:.2f}</code> (n={len(stitched_oos_r)}) | Full PF <code>{full_r['profit_factor']:.2f}</code> | "
                 f"WR <code>{full_r['winrate']:.0%}</code> | MDD <code>{full_r['max_dd']:.0%}</code> | MC <code>{mc_prob:.0%}</code> | stress2x <code>{stress_pf:.2f}</code> | {n_lab}"
             )
