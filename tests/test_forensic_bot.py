@@ -338,5 +338,87 @@ class V451FeatureTests(unittest.TestCase):
         self.assertIn("tidak trade", msg)
 
 
+class CommitteeEngineTests(unittest.TestCase):
+    """v4.6.0: engine pantulan (mean-reversion) & level (Donchian bounce).
+    Kontrak: format sig_cache identik dengan engine tren, anti-lookahead
+    (tidak ada sinyal pada i >= n-2), gate pasar dihormati."""
+
+    def _synth_arrays(self, n=140):
+        import numpy as np
+        rng = np.random.default_rng(7)
+        close = 2000.0 + np.cumsum(rng.normal(0, 1.0, n))
+        open_ = close + rng.normal(0, 0.3, n)
+        high = np.maximum(open_, close) + np.abs(rng.normal(0, 0.5, n))
+        low = np.minimum(open_, close) - np.abs(rng.normal(0, 0.5, n))
+        a = {
+            "Open": open_, "High": high, "Low": low, "Close": close,
+            "Volume": np.ones(n),
+            "rsi14": np.full(n, 50.0),
+            "mad_zscore20": np.zeros(n),
+            "atr14": np.full(n, 5.0),
+        }
+        return a
+
+    def test_reversion_generator_buy_at_extreme_and_no_lookahead(self):
+        import numpy as np
+        a = self._synth_arrays()
+        n = len(a["Close"])
+        # Bar i=90: ekstrem bearish (RSI 25, z -2.5) + candle konfirmasi bullish
+        a["rsi14"][90] = 25.0
+        a["mad_zscore20"][90] = -2.5
+        a["Open"][90], a["Close"][90] = 1990.0, 1995.0
+        a["High"][90] = 1996.0
+        a["Low"][90] = 1989.0
+        dts = [datetime(2026, 12, 1, tzinfo=timezone.utc)] * n
+        cache = bot.precompute_signals_reversion(
+            a, dts, "BTCUSD", "SWING", rsi_hi=68.0, rsi_lo=32.0, z_min=2.2
+        )
+        self.assertEqual(cache[90], ("BUY", 5.0))
+        # Anti-lookahead: tidak boleh ada sinyal di dua bar terakhir
+        for i in range(n - 2, n):
+            self.assertIsNone(cache[i])
+        # Kebalikan: ekstrem bullish + candle bearish = SELL
+        a2 = self._synth_arrays()
+        a2["rsi14"][90] = 72.0
+        a2["mad_zscore20"][90] = 2.4
+        a2["Open"][90], a2["Close"][90] = 2000.0, 1994.0
+        a2["High"][90] = 2001.0
+        a2["Low"][90] = 1993.0
+        cache2 = bot.precompute_signals_reversion(
+            a2, dts, "BTCUSD", "SWING", rsi_hi=68.0, rsi_lo=32.0, z_min=2.2
+        )
+        self.assertEqual(cache2[90], ("SELL", 5.0))
+
+    def test_level_generator_buys_donchian_low_bounce(self):
+        import numpy as np
+        a = self._synth_arrays(n=140)
+        n = len(a["Close"])
+        # Bangun kanal flat lalu bar i=105 menyentuh batas bawah dan balik (body>0)
+        # (loop generator mulai di donchian+80 = 100, jadi sinyal harus >= 100)
+        base = 2000.0
+        a["Open"][:] = base
+        a["Close"][:] = base
+        a["High"][:] = base + 1.0
+        a["Low"][:] = base - 1.0
+        a["Open"][105], a["Close"][105] = base - 4.5, base - 1.5
+        a["Low"][105] = base - 5.0   # di bawah min(Low) jendela = base-1.0
+        a["High"][105] = base - 1.0
+        dts = [datetime(2026, 12, 1, tzinfo=timezone.utc)] * n
+        cache = bot.precompute_signals_level(a, dts, "BTCUSD", "SWING", donchian=20)
+        self.assertEqual(cache[105], ("BUY", 5.0))
+        for i in range(n - 2, n):
+            self.assertIsNone(cache[i])
+        # Sebelum batas awal loop (donchian+80) wajib kosong
+        self.assertIsNone(cache[85])
+
+    def test_committee_variants_registry_shape(self):
+        self.assertEqual(set(bot.COMMITTEE_VARIANTS.keys()), {"pantulan", "level"})
+        for fam, vars_ in bot.COMMITTEE_VARIANTS.items():
+            self.assertEqual(len(vars_), 2)
+            for v in vars_:
+                self.assertIn("name", v)
+        self.assertTrue(hasattr(bot, "run_committee_calibration"))
+
+
 if __name__ == "__main__":
     unittest.main()

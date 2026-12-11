@@ -1,4 +1,4 @@
-# Bot Sinyal Trading v4.5.4 (XAUUSD, BTCUSD, ETHUSD, NAS100 — Mode Swing)
+# Bot Sinyal Trading v4.6.0 (XAUUSD, BTCUSD, ETHUSD, NAS100 — Mode Swing)
 
 Bot sinyal trading otomatis yang berjalan penuh di GitHub Actions (gratis, tanpa server).
 Bot menganalisis pasar hanya dari **bar yang sudah tertutup** (anti-lookahead, anti-repaint),
@@ -69,16 +69,36 @@ lewati — bot juga otomatis membatalkan sinyal basi seperti itu.
 ## Yang Berjalan di GitHub (Anda Tidak Perlu Apa-Apa)
 
 - **Workflow produksi** (`signal_bot.yml`): cron per jam di menit :23 dan :53 (jadwal frekuensi
-  tinggi terbukti dibuang penjadwal GitHub), durasi < 60 detik, tanpa loop sleep.
+  tinggi terbukti dibuang penjadwal GitHub), durasi < 60 detik, tanpa loop sleep. **Tambahan
+  v4.5.5/v4.5.7**: workflow juga jalan otomatis tiap kali kode di-push ke `main` — ini jadi
+  pemicu andal saat penjadwal GitHub mogok (terbukti beberapa slot cron dibuang tanpa jejak).
 - **Workflow audit harian** (`bot_audit.yml`): tiap pagi 04:05 UTC — evaluasi sinyal live (slot
   harian kedua), kalibrasi ulang walk-forward, audit forensik (setiap sinyal di-replay vs harga
   nyata), deteksi *strategy decay* (label **"PERLU KALIBRASI ULANG"** ke Telegram kalau performa
   live turun jauh di bawah baseline backtest), laporan penolakan ("kenapa bot diam?"), laporan
   mingguan tiap Senin, dan **dead-man's switch** (alarm kalau bot diam >6 jam atau 3 run gagal
-  beruntun).
+  beruntun). Sejak v4.5.7 audit juga jalan otomatis tiap push ke `main`.
 - **State** (database SQLite + parameter kalibrasi) disimpan permanen di branch `state-data`
   (dipulihkan otomatis tiap run; GitHub Actions Cache hanya cadangan) — tidak pernah di-commit
   ke `main`.
+
+## Komite Keluarga Strategi (v4.6.0 — baru)
+
+Strategi kini dikelompokkan jadi 3 keluarga: **tren** (engine utama, sudah live), **pantulan**
+(fade kondisi ekstrem RSI + z-score), dan **level** (tarik-balik di batas kanal Donchian).
+
+- **Lapis 1 (sudah jalan)**: setiap keluarga ikut lomba yang SAMA dan KETAT dengan engine tren —
+  walk-forward 4 fold, out-of-sample terpisah, uji biaya 2×, Monte Carlo 500. Hanya juara yang
+  lulus SEMUA gerbang yang boleh lanjut. Hasil perdana (jujur):
+  - ETHUSD **level** (lvl20): LULUS — OOS PF 1.34 (n=39, PRELIMINER), Full PF 1.30, WR 39%,
+    MDD 6.9%, MC 79%, stress 2× 1.01.
+  - BTCUSD pantulan & level, ETHUSD pantulan: GAGAL gerbang (OOS PF 0.60–0.85) → dimatikan,
+    tidak dipaksakan.
+- **Lapis 2 (voting lintas keluarga)**: baru dibangun setelah ≥2 keluarga punya juara yang lulus
+  untuk instrumen yang sama. Sinyal masuk Telegram hanya kalau ≥2 dari 3 keluarga sepakat —
+  jumlah sinyal jadi LEBIH SEDIKIT, bukan lebih banyak.
+- Diuji via `python bot.py --mode committee` (tidak menyentuh jalur produksi live/audit).
+  Hasil juara tersimpan di `committee_params_v1.json`.
 
 ## Cara Mengubah Risiko (satu tempat, tanpa sentuh kode)
 

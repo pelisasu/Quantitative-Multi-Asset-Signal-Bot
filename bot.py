@@ -1234,6 +1234,72 @@ def precompute_signals_for_threshold(
             sig_cache[i] = (res[0], float(res[4]["atr"]))
     return sig_cache
 
+def precompute_signals_reversion(
+    ent_a: Dict[str, Any], ent_dts: List[datetime], instrument: str, mode: str,
+    rsi_hi: float, rsi_lo: float, z_min: float,
+) -> List[Optional[Tuple[str, float]]]:
+    """Pantulan engine (mean-reversion): fade ekstrem RSI + z-score, hanya SETELAH
+    bar konfirmasi tertutup (anti-lookahead). Format cache identik dengan engine tren."""
+    n = len(ent_dts)
+    op, cl = ent_a["Open"], ent_a["Close"]
+    rsi, z, atr = ent_a["rsi14"], ent_a["mad_zscore20"], ent_a["atr14"]
+    sig_cache: List[Optional[Tuple[str, float]]] = [None] * n
+    for i in range(80, n - 2):
+        bar_dt = ent_dts[i + 1]
+        if not market_open(instrument, bar_dt, for_monitoring=False, mode=mode):
+            continue
+        if rollover_blackout(instrument, bar_dt):
+            continue
+        if mode == "SCALPING" and not scalping_session_ok(instrument, bar_dt):
+            continue
+        a = float(atr[i])
+        if not (math.isfinite(a) and a > 0):
+            continue
+        body = float(cl[i] - op[i])
+        r, zz = float(rsi[i]), float(z[i])
+        if not (math.isfinite(r) and math.isfinite(zz)):
+            continue
+        if r >= rsi_hi and zz >= z_min and body < 0:
+            sig_cache[i] = ("SELL", a)
+        elif r <= rsi_lo and zz <= -z_min and body > 0:
+            sig_cache[i] = ("BUY", a)
+    return sig_cache
+
+def precompute_signals_level(
+    ent_a: Dict[str, Any], ent_dts: List[datetime], instrument: str, mode: str,
+    donchian: int,
+) -> List[Optional[Tuple[str, float]]]:
+    """Level engine (Donchian bounce): tarik-balik di batas kanal +-toleransi,
+    wajib konfirmasi candle balik (body melawan batas). Anti-lookahead: kanal dari
+    bar<=i saja, eksekusi bar i+1."""
+    n = len(ent_dts)
+    hi, lo = ent_a["High"], ent_a["Low"]
+    op, cl = ent_a["Open"], ent_a["Close"]
+    atr = ent_a["atr14"]
+    sig_cache: List[Optional[Tuple[str, float]]] = [None] * n
+    for i in range(donchian + 80, n - 2):
+        bar_dt = ent_dts[i + 1]
+        if not market_open(instrument, bar_dt, for_monitoring=False, mode=mode):
+            continue
+        if rollover_blackout(instrument, bar_dt):
+            continue
+        if mode == "SCALPING" and not scalping_session_ok(instrument, bar_dt):
+            continue
+        a = float(atr[i])
+        if not (math.isfinite(a) and a > 0):
+            continue
+        w0 = i - donchian + 1
+        d_hi = float(np.max(hi[w0 : i + 1]))
+        d_lo = float(np.min(lo[w0 : i + 1]))
+        body = float(cl[i] - op[i])
+        if not (math.isfinite(d_hi) and math.isfinite(d_lo)):
+            continue
+        if lo[i] <= d_lo * 1.0002 and body > 0 and cl[i] > d_lo * 0.999:
+            sig_cache[i] = ("BUY", a)
+        elif hi[i] >= d_hi * 0.9998 and body < 0 and cl[i] < d_hi * 1.001:
+            sig_cache[i] = ("SELL", a)
+    return sig_cache
+
 def backtest_mtf_fast(
     ent_a: Dict[str, Any], ent_open_ts: Any, sig_cache: List[Optional[Tuple[str, float]]],
     instrument: str, mode: str, sl_mult: float, tp_target_mult: float,
@@ -1837,6 +1903,151 @@ def run_live(conn: sqlite3.Connection) -> None:
 # ==============================================================================
 # ANCHORED WALK-FORWARD + PURE OOS MONTE CARLO CALIBRATION
 # ==============================================================================
+COMMITTEE_VARIANTS = {
+    "pantulan": [
+        {"name": "rev1", "rsi_hi": 68.0, "rsi_lo": 32.0, "z_min": 2.2},
+        {"name": "rev2", "rsi_hi": 65.0, "rsi_lo": 35.0, "z_min": 2.0},
+    ],
+    "level": [
+        {"name": "lvl20", "donchian": 20},
+        {"name": "lvl34", "donchian": 34},
+    ],
+}
+COMMITTEE_PARAMS_PATH = "committee_params_v1.json"
+
+def _committee_sig_cache(family: str, ent_a: Dict[str, Any], ent_dts: List[datetime],
+                         inst: str, mode: str, var: Dict[str, Any]) -> List[Optional[Tuple[str, float]]]:
+    if family == "pantulan":
+        return precompute_signals_reversion(ent_a, ent_dts, inst, mode, var["rsi_hi"], var["rsi_lo"], var["z_min"])
+    return precompute_signals_level(ent_a, ent_dts, inst, mode, int(var["donchian"]))
+
+def run_committee_calibration(mode: str = "SWING") -> None:
+    """Komite 2 lapis, lapis 1: juara per keluarga per instrumen, dipilih dengan
+    mesin kalibrasi yang SAMA dengan engine tren (walk-forward folds + stitched OOS
+    + full backtest + stress biaya 2x + Monte Carlo). TANPA grid-mining: hanya
+    2 varian terkontrol per keluarga. Lapis 2 (voting lintas keluarga) menyusul
+    HANYA jika ada juara yang lulus gerbang."""
+    tf = TIMEFRAMES[mode]
+    sl_grid = (1.7, 2.0) if mode == "SCALPING" else (2.0, 2.3)
+    tp_grid = (3.0, 3.8) if mode == "SCALPING" else (3.8, 4.8)
+    if str(EXIT_STYLE) == "manual":
+        tp_grid = (2.0, 3.0, 3.8, 4.8, 6.0) if mode == "SWING" else (2.0, 3.0, 3.8, 4.8)
+    out: Dict[str, Any] = {}
+    lines: List[str] = []
+    for inst in INSTRUMENTS:
+        df_htf, df_ent, src = fetch_pair_locked(inst, mode, history=True)
+        if df_ent is None or len(df_ent) < 400:
+            logging.info(f"[committee-skip] {inst} insufficient history")
+            continue
+        logging.info(f"[committee-scan] {inst} {mode} src={src} ent={len(df_ent)}")
+        df_ent = compute_indicators(df_ent)
+        ent_a = extract_arrays(df_ent)
+        ent_open_ts = _to_epoch_sec(df_ent.index)
+        ent_dts = [ts.to_pydatetime() for ts in df_ent.index]
+        n_ent = len(df_ent)
+        usable = n_ent - 80
+        if n_ent >= 5500:
+            folds = [
+                (80 + int(usable * 0.500), 80 + int(usable * 0.625)),
+                (80 + int(usable * 0.625), 80 + int(usable * 0.750)),
+                (80 + int(usable * 0.750), 80 + int(usable * 0.875)),
+                (80 + int(usable * 0.875), n_ent),
+            ]
+            min_passes_req = 2
+        else:
+            folds = [
+                (80 + int(usable * 0.500), 80 + int(usable * 0.750)),
+                (80 + int(usable * 0.750), n_ent),
+            ]
+            min_passes_req = 1
+        caches = {
+            fam: {var["name"]: _committee_sig_cache(fam, ent_a, ent_dts, inst, mode, var) for var in vars_}
+            for fam, vars_ in COMMITTEE_VARIANTS.items()
+        }
+        for fam, fam_caches in caches.items():
+            oos_passes = 0
+            stitched_oos_r: List[float] = []
+            latest_pick: Optional[Tuple[str, float, float]] = None
+            for is_end, oos_end in folds:
+                best_is = None
+                for vname, sc in fam_caches.items():
+                    for slm in sl_grid:
+                        for tpm in tp_grid:
+                            if tpm <= slm * 1.35:
+                                continue
+                            is_r = backtest_mtf_fast(ent_a, ent_open_ts, sc, inst, mode, slm, tpm, min_trades=5, start_idx=80, end_idx=is_end)
+                            if best_is is None or is_r["score"] > best_is[0]:
+                                best_is = (is_r["score"], vname, slm, tpm)
+                if best_is is None:
+                    continue
+                _, vname, slm, tpm = best_is
+                latest_pick = (vname, slm, tpm)
+                oos_r = backtest_mtf_fast(ent_a, ent_open_ts, fam_caches[vname], inst, mode, slm, tpm, min_trades=1, start_idx=is_end, end_idx=oos_end)
+                stitched_oos_r.extend(oos_r["trades_r"])
+                if oos_r["trades"] >= 2 and oos_r["profit_factor"] >= 0.98 and oos_r["max_dd"] <= 0.25:
+                    oos_passes += 1
+            if latest_pick is None:
+                out[f"{inst}:{mode}:{fam}"] = {"champion": None, "enabled": False,
+                    "reason": "no_signals_generated", "updated_at": now_utc_iso()}
+                logging.info(f"[committee] {inst} {fam} TIDAK LAYAK: tidak menghasilkan sinyal apa pun")
+                continue
+            vname, slm, tpm = latest_pick
+            oos_gw = sum(r for r in stitched_oos_r if r > 0)
+            oos_gl = abs(sum(r for r in stitched_oos_r if r < 0))
+            stitched_oos_pf = (oos_gw / (oos_gl + 1e-8)) if stitched_oos_r else 0.0
+            full_r = backtest_mtf_fast(ent_a, ent_open_ts, fam_caches[vname], inst, mode, slm, tpm, min_trades=8, start_idx=80, end_idx=n_ent)
+            base_spread_cal = float(GLOBAL["spread_pts"].get(inst, 1.0))
+            base_slip_cal = float(GLOBAL["slippage_pts"].get(inst, 0.1))
+            try:
+                GLOBAL["spread_pts"][inst] = base_spread_cal * 2.0
+                GLOBAL["slippage_pts"][inst] = base_slip_cal * 2.0
+                stress_r = backtest_mtf_fast(ent_a, ent_open_ts, fam_caches[vname], inst, mode, slm, tpm, min_trades=1, start_idx=80, end_idx=n_ent)
+            finally:
+                GLOBAL["spread_pts"][inst] = base_spread_cal
+                GLOBAL["slippage_pts"][inst] = base_slip_cal
+            stress_pf = float(stress_r["profit_factor"])
+            mc_input = stitched_oos_r if len(stitched_oos_r) >= 5 else full_r["trades_r"]
+            mc_prob = monte_carlo_prob_profit(mc_input, runs=int(GLOBAL["mc_runs"]), risk_frac=float(GLOBAL["bt_risk_pct"]))
+            n_folds = len(folds)
+            enabled = (
+                (oos_passes >= min_passes_req)
+                and (len(stitched_oos_r) >= 4)
+                and (stitched_oos_pf >= 1.02)
+                and (full_r["trades"] >= 8)
+                and (full_r["profit_factor"] >= float(GLOBAL["bt_min_profit_factor"]))
+                and (mc_prob >= float(GLOBAL["mc_min_prob_profit"]))
+                and (stress_pf >= 1.0)
+            )
+            n_lab = "PRELIMINER" if len(stitched_oos_r) < 40 else "TERKONFIRMASI(n>=40)"
+            out[f"{inst}:{mode}:{fam}"] = {
+                "champion": vname, "enabled": enabled, "label": n_lab,
+                "reason": f"passed_wf(folds={oos_passes}/{n_folds})" if enabled else
+                    f"failed_wf(folds={oos_passes}/{n_folds},oos_pf={stitched_oos_pf:.2f},pf={full_r['profit_factor']:.2f},mc={mc_prob:.0%},stress2x={stress_pf:.2f})",
+                "variant": vname, "sl_mult": slm, "tp_mult": tpm,
+                "oos_trades": len(stitched_oos_r), "oos_pf": round(stitched_oos_pf, 2),
+                "full_pf": round(full_r["profit_factor"], 2), "sqn": round(full_r["sqn"], 2),
+                "winrate": round(full_r["winrate"], 3), "max_dd": round(full_r["max_dd"], 3),
+                "stress_pf_2x": round(stress_pf, 2), "mc_prob": round(mc_prob, 3),
+                "folds_passed": oos_passes, "updated_at": now_utc_iso(),
+            }
+            verdict = "JUARA LULUS" if enabled else "TIDAK LAYAK"
+            logging.info(
+                f"[committee] {inst} {fam} -> {verdict} ({n_lab}) champion={vname} sl={slm} tp={tpm} "
+                f"folds={oos_passes}/{n_folds} oos_tr={len(stitched_oos_r)} oos_PF={stitched_oos_pf:.2f} "
+                f"trades={full_r['trades']} PF={full_r['profit_factor']:.2f} WR={full_r['winrate']:.1%} "
+                f"SQN={full_r['sqn']:.2f} MDD={full_r['max_dd']:.1%} OOS_MC={mc_prob:.0%} STRESS2X_PF={stress_pf:.2f}"
+            )
+            lines.append(
+                f"\u2022 <b>{inst}</b> {fam}: {'\u2705 lulus' if enabled else '\u26d4 gagal'} | champion <code>{vname}</code> | "
+                f"OOS PF <code>{stitched_oos_pf:.2f}</code> (n={len(stitched_oos_r)}) | Full PF <code>{full_r['profit_factor']:.2f}</code> | "
+                f"WR <code>{full_r['winrate']:.0%}</code> | MDD <code>{full_r['max_dd']:.0%}</code> | MC <code>{mc_prob:.0%}</code> | stress2x <code>{stress_pf:.2f}</code> | {n_lab}"
+            )
+    with open(COMMITTEE_PARAMS_PATH, "w", encoding="utf-8") as f:
+        json.dump(out, f, indent=2)
+    logging.info(f"[committee] champions written -> {COMMITTEE_PARAMS_PATH}")
+    if lines:
+        send_telegram(f"\U0001f3db <b>Komite Keluarga v4.6 ({mode})</b> \u2014 juara per keluarga (lapis 1)\n" + "\n".join(lines))
+
 def run_calibration(mode: str = "SWING", plot_chart: bool = True) -> None:
     calibrated = load_calibrated_params()
     curves: Dict[str, List[float]] = {}
@@ -2435,10 +2646,10 @@ def run_check(conn: sqlite3.Connection) -> None:
 
 def main() -> None:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--mode", choices=["live", "backtest", "both", "check", "audit"], default="live")
+    parser.add_argument("--mode", choices=["live", "backtest", "both", "check", "audit", "committee"], default="live")
     args = parser.parse_args()
     setup_logging()
-    logging.info(f"[run] v4.5.6 mode={args.mode} start={now_utc_iso()}")
+    logging.info(f"[run] v4.6.0 mode={args.mode} start={now_utc_iso()}")
     conn = sqlite3.connect(DB_PATH, timeout=30.0)
     db_init(conn)
     _state_conn_ref["conn"] = conn
@@ -2453,6 +2664,10 @@ def main() -> None:
             if not HAS_DATA_LIBS:
                 raise RuntimeError("Missing numpy/pandas dependencies")
             run_audit(conn)
+        if args.mode == "committee":
+            if not HAS_DATA_LIBS:
+                raise RuntimeError("Missing numpy/pandas dependencies")
+            run_committee_calibration("SWING")
         if args.mode in ("backtest", "both"):
             if not HAS_DATA_LIBS:
                 raise RuntimeError("Missing numpy/pandas dependencies")
@@ -2460,7 +2675,7 @@ def main() -> None:
             run_calibration("SCALPING", plot_chart=False)
     except Exception as e:
         logging.error(f"[fatal] {e}\n{traceback.format_exc()}")
-        send_telegram(f"⚠️ <b>Bot v4.3 Error</b>\n<code>{_esc(str(e)[:300])}</code>")
+        send_telegram(f"⚠️ <b>Bot v4.6.0 Error</b>\n<code>{_esc(str(e)[:300])}</code>")
         sys.exit(1)
     finally:
         try:
@@ -2476,7 +2691,7 @@ def main() -> None:
         except Exception:
             pass
         conn.close()
-        logging.info(f"[run] v4.5.6 end={now_utc_iso()}")
+        logging.info(f"[run] v4.6.0 end={now_utc_iso()}")
 
 if __name__ == "__main__":
     main()
