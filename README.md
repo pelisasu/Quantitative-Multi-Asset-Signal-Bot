@@ -8,7 +8,7 @@ lalu mengirim sinyal lengkap ke **Telegram**: arah, Entry, SL, TP1–TP3, lot, d
 > adalah hasil pengukuran nyata, bukan janji. Bot dirancang untuk **memilih-milih** —
 > mayoritas waktu ia mengirim `NO_SIGNAL`, dan itu perilaku yang benar.
 
-## Status Mode (v4.5.4)
+## Status Mode (v4.6.4)
 
 | Instrumen | Swing (H1/H4) | Scalping (15m/1h) |
 |---|---|---|
@@ -25,21 +25,39 @@ Swing (bar 1 jam / 4 jam) tidak kehilangan apa-apa dengan jeda 15 menit.
 ## Cara Membaca Sinyal di Telegram
 
 ```
-🟢 BUY XAUUSD SWING
-Entry (market): 2650.00
-SL: 2638.00 | TP: 2692.00
-Lot: 0.03 | Risiko: $30
-Bar close: 2026-12-14 10:00 UTC
-Skor 78 | ADX 27 | regime: trend | PF(OOS) 1.56
+🟢 XAUUSD | SWING | BUY
+Bar close: 2026-12-14 10:00 (UTC) | Skor: 78/100
+Setup: trend_break (TREND)
+Entry (market): 2650.00 | Sumber data: binance_paxg
+SL: 2638.00
+🎯 TP1: 2662.00 | TP2: 2692.00 (target utama) | TP3: 2710.00
+Lot: 0.03 ($30) | ADX 27 | RSI 56 | 10:00 UTC
+🧪 TP1/TP3 = info manajemen posisi; yang dites & dikalibrasi = SL + TP2 (gaya manual).
+⚡ Eksekusi ≤15 mnt; skip jika harga geser >30% jarak SL; tanpa SL = tidak trade.
 ```
 
 - **BUY/SELL** — arah posisi.
 - **Entry (market)** — eksekusi di harga pasar saat Anda baca (boleh beda tipis dari angka).
+- **Sumber data** — asal harga (rantai sumber gratis tanpa API key: PAXG Binance/Kraken/Coinbase,
+  spot Swissquote; kalibrasi spot otomatis agar mendekati harga broker Anda).
 - **SL** — stop loss. **Wajib dipasang. Tidak ada SL = tidak trade.**
-- **TP** — target satu posisi penuh (hasil kalibrasi gaya eksekusi manual: 1 posisi,
-  1 SL, 1 TP, tanpa trailing — supaya yang dites backtest sama dengan yang bisa Anda jalankan).
+- **TP2 (target utama)** — yang dites backtest & dikalibrasi (gaya eksekusi manual:
+  1 posisi, 1 SL, 1 TP, tanpa trailing).
+- **TP1/TP3** — level **informasi** untuk manajemen posisi (mis. tutup sebagian di TP1);
+  bukan bagian hasil backtest, jadi jangan jadikan patokan harapan profit.
 - **Lot** — dihitung dari saldo × risiko per trade ÷ jarak SL, dibulatkan ke kelipatan 0.01.
-- Baris terakhir = metrik kualitas (skor konfluensi, kekuatan tren ADX, rezim, PF out-of-sample).
+- Baris terakhir = metrik kualitas (skor konfluensi, ADX, RSI) + kontrak eksekusi.
+
+### Riwayat versi terbaru
+
+- **v4.6.4** — sinyal Telegram kini menampilkan TP1/TP2/TP3 lengkap + label jujur mana yang
+  dites, dan sumber data asal harga.
+- **v4.6.3** — rantai data emas 100% gratis tanpa API key (Swissquote spot, gold-api,
+  PAXG Binance/Kraken/Coinbase) + kalibrasi harga spot ke candle PAXG.
+- **v4.6.1** — mesin komite (pantulan & level) masuk laboratorium bayangan untuk instrumen
+  yang sedang dicekal (jalan pulang XAU berbasis bukti).
+- **v4.6.0** — komite keluarga strategi: champion tiap keluarga (tren/pantulan/level)
+  via walk-forward; suara lintas keluarga aktif saat ≥2 keluarga lolos.
 
 **Aturan main Anda:** eksekusi tidak wajib. Kalau harga sudah lari jauh (>30% jarak SL),
 lewati — bot juga otomatis membatalkan sinyal basi seperti itu.
@@ -82,7 +100,7 @@ lewati — bot juga otomatis membatalkan sinyal basi seperti itu.
   (dipulihkan otomatis tiap run; GitHub Actions Cache hanya cadangan) — tidak pernah di-commit
   ke `main`.
 
-## Komite Keluarga Strategi (v4.6.0 — baru)
+## Komite Keluarga Strategi (v4.6.0+)
 
 Strategi kini dikelompokkan jadi 3 keluarga: **tren** (engine utama, sudah live), **pantulan**
 (fade kondisi ekstrem RSI + z-score), dan **level** (tarik-balik di batas kanal Donchian).

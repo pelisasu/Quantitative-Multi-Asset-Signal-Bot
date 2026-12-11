@@ -1784,14 +1784,18 @@ def retry_pending_notifications(conn: sqlite3.Connection) -> None:
 def format_signal_message(sig: Dict[str, Any]) -> str:
     badge = "🟢" if sig["direction"] == "BUY" else "🔴"
     warn_txt = " ⚠️" if sig["risk_warn"] else ""
+    _t = sorted([float(sig["tp1"]), float(sig["tp2"]), float(sig["tp3"])],
+                reverse=(sig["direction"] == "SELL"))
     return (
         f"{badge} <b>{_esc(sig['instrument'])} | {_esc(sig['mode'])} | {_esc(sig['direction'])}</b>\n"
         f"Bar close: <code>{_esc(sig['bar_ts'])}</code> (UTC) | Skor: <code>{sig['score']}/100</code>\n"
         f"Setup: <code>{_esc(sig['setup'])}</code> ({_esc(sig['regime'])})\n"
-        f"Entry (market): <code>{sig['entry']:.2f}</code>\n"
-        f"SL: <code>{sig['sl']:.2f}</code> | TP: <code>{sig['tp2']:.2f}</code>\n"
+        f"Entry (market): <code>{sig['entry']:.2f}</code> | Sumber data: <code>{_esc(sig['source'])}</code>\n"
+        f"SL: <code>{sig['sl']:.2f}</code>\n"
+        f"\U0001F3AF TP1: <code>{_t[0]:.2f}</code> | TP2: <code>{_t[1]:.2f}</code> (target utama) | TP3: <code>{_t[2]:.2f}</code>\n"
         f"Lot: <code>{sig['lot']:.2f}</code>{warn_txt} (${sig['risk_usd']:.0f}) | "
         f"ADX {sig['adx']:.1f} | RSI {sig['rsi']:.0f} | <code>{_esc(sig['bar_ts'][11:16])} UTC</code>\n"
+        f"\U0001F9EA TP1/TP3 = info manajemen posisi; yang dites &amp; dikalibrasi = SL + TP2 (gaya manual).\n"
         f"\u26a1 Eksekusi \u226415 mnt; skip jika harga geser >30% jarak SL; tanpa SL = tidak trade."
     )
 
@@ -2875,7 +2879,7 @@ def main() -> None:
     parser.add_argument("--mode", choices=["live", "backtest", "both", "check", "audit", "committee"], default="live")
     args = parser.parse_args()
     setup_logging()
-    logging.info(f"[run] v4.6.3 mode={args.mode} start={now_utc_iso()}")
+    logging.info(f"[run] v4.6.4 mode={args.mode} start={now_utc_iso()}")
     conn = sqlite3.connect(DB_PATH, timeout=30.0)
     db_init(conn)
     _state_conn_ref["conn"] = conn
@@ -2917,7 +2921,7 @@ def main() -> None:
         except Exception:
             pass
         conn.close()
-        logging.info(f"[run] v4.6.3 end={now_utc_iso()}")
+        logging.info(f"[run] v4.6.4 end={now_utc_iso()}")
 
 if __name__ == "__main__":
     main()

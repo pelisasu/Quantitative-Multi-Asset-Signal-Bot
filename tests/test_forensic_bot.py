@@ -329,13 +329,55 @@ class V451FeatureTests(unittest.TestCase):
         sig = {
             "instrument": "BTCUSD", "mode": "SWING", "direction": "BUY",
             "bar_ts": "2026-12-10T09:00:00Z", "score": 80, "setup": "trend",
-            "regime": "TREND", "entry": 48000.0, "sl": 47400.0, "tp2": 49200.0,
-            "lot": 0.02, "risk_warn": False, "risk_usd": 50.0, "adx": 27.0, "rsi": 55.0,
+            "regime": "TREND", "entry": 48000.0, "sl": 47400.0,
+            "tp1": 48600.0, "tp2": 49200.0, "tp3": 49800.0,
+            "lot": 0.02, "risk_warn": False, "risk_usd": 50.0, "adx": 27.0, "rsi": 55.0, "source": "yahoo",
         }
         msg = bot.format_signal_message(sig)
         self.assertIn("15 mnt", msg)
         self.assertIn("30%", msg)
         self.assertIn("tidak trade", msg)
+
+
+class V464SignalFormatTests(unittest.TestCase):
+    """v4.6.4: pesan sinyal wajib menampilkan TP1/TP2/TP3 lengkap, urut benar,
+    label jujur (yang dites = SL+TP2), dan sumber data."""
+
+    def _sig(self, direction="BUY"):
+        return {
+            "instrument": "XAUUSD", "mode": "SWING", "direction": direction,
+            "bar_ts": "2026-12-11T09:00:00Z", "score": 72, "setup": "trend",
+            "regime": "TREND", "entry": 3700.0, "sl": 3690.0,
+            "tp1": 3710.0, "tp2": 3720.0, "tp3": 3730.0,
+            "lot": 0.03, "risk_warn": False, "risk_usd": 30.0,
+            "adx": 25.0, "rsi": 56.0, "source": "binance_paxg",
+        }
+
+    def test_full_tp_levels_present_and_ordered(self):
+        msg = bot.format_signal_message(self._sig("BUY"))
+        self.assertIn("TP1:", msg)
+        self.assertIn("TP2:", msg)
+        self.assertIn("TP3:", msg)
+        self.assertIn("target utama", msg)
+        # BUY: SL < Entry < TP1 < TP2 < TP3 tampil urut dalam pesan
+        self.assertLess(msg.index("3690.00"), msg.index("3710.00"))
+        self.assertLess(msg.index("3710.00"), msg.index("3720.00"))
+        self.assertLess(msg.index("3720.00"), msg.index("3730.00"))
+
+    def test_sell_levels_reversed(self):
+        sig = self._sig("SELL")
+        sig.update({"sl": 3710.0, "tp1": 3690.0, "tp2": 3680.0, "tp3": 3670.0})
+        msg = bot.format_signal_message(sig)
+        # SELL: tampil TP1 (tertinggi) dulu, lalu TP2, lalu TP3
+        self.assertLess(msg.index("3690.00"), msg.index("3680.00"))
+        self.assertLess(msg.index("3680.00"), msg.index("3670.00"))
+
+    def test_honest_label_and_source(self):
+        msg = bot.format_signal_message(self._sig())
+        self.assertIn("info manajemen posisi", msg)
+        self.assertIn("SL + TP2", msg)
+        self.assertIn("binance_paxg", msg)
+        self.assertIn("Sumber data", msg)
 
 
 class CommitteeEngineTests(unittest.TestCase):
