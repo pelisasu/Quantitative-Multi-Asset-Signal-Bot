@@ -152,7 +152,7 @@ jobs:
         if: always() && github.event_name != 'pull_request'
         run: |
           set -euo pipefail
-          FILES="trading_signals_v4_2.db calibrated_params_v4_2.json"
+          FILES="trading_signals_v4_2.db calibrated_params_v4_2.json" latest_signals.json
           FOUND=0
           for f in $FILES; do [ -f "$f" ] && FOUND=1; done
           if [ "$FOUND" = "0" ]; then echo "no state files to persist"; exit 0; fi

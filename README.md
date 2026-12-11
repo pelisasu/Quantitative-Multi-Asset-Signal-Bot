@@ -8,7 +8,7 @@ lalu mengirim sinyal lengkap ke **Telegram**: arah, Entry, SL, TP1–TP3, lot, d
 > adalah hasil pengukuran nyata, bukan janji. Bot dirancang untuk **memilih-milih** —
 > mayoritas waktu ia mengirim `NO_SIGNAL`, dan itu perilaku yang benar.
 
-## Status Mode (v4.6.5)
+## Status Mode (v4.6.6)
 
 ## Kenapa Bot Aman dari Blokir GitHub & Tidak Kehilangan Sinyal (v4.6.5)
 
@@ -69,6 +69,8 @@ Lot: 0.03 ($30) | ADX 27 | RSI 56 | 10:00 UTC
 
 ### Riwayat versi terbaru
 
+- **v4.6.6** — umpan sinyal mesin-terbaca `latest_signals.json` di branch `state-data`
+  (bekal executor MT5 otomatis, mis. EA di VPS gratis Headway). Otak tetap 100% di GitHub.
 - **v4.6.5** — 3 slot cron/jam + eval instan pasca-audit (workflow_run) + umur sinyal
   SWING 90 mnt — paket anti-sinyal-terlewat tanpa melanggar kebijakan GitHub.
 - **v4.6.4** — sinyal Telegram kini menampilkan TP1/TP2/TP3 lengkap + label jujur mana yang
@@ -120,6 +122,19 @@ lewati — bot juga otomatis membatalkan sinyal basi seperti itu.
 - **State** (database SQLite + parameter kalibrasi) disimpan permanen di branch `state-data`
   (dipulihkan otomatis tiap run; GitHub Actions Cache hanya cadangan) — tidak pernah di-commit
   ke `main`.
+
+## Jalan Menuju Eksekusi Otomatis (v4.6.6+)
+
+Eksekusi otomatis **tidak mungkin 100% di GitHub** (MT5 butuh terminal Windows hidup;
+GitHub = Linux sementara; Headway tidak punya API publik). Solusinya dua lapis:
+
+1. **Otak tetap di GitHub (gratis, sudah jalan)** — setiap sinyal kini diekspor ke
+   `latest_signals.json` di branch `state-data`, bisa dibaca mesin lewat URL publik:
+   `https://raw.githubusercontent.com/pelisasu/Quantitative-Multi-Asset-Signal-Bot/state-data/latest_signals.json`
+2. **Tangan di terminal MT5** — sebuah EA kecil membaca URL itu tiap menit dan mengeksekusi
+   dengan SL/TP menempel sejak awal. Rumahnya: **VPS gratis Headway** (untuk klien yang
+   memenuhi syarat volume/saldo — tanyakan ke support Headway) atau PC Windows sendiri.
+   Aturan tetap: **DEMO dulu 2-4 minggu**, risiko ≤0.5%, batas rugi harian −3%.
 
 ## Komite Keluarga Strategi (v4.6.0+)
 

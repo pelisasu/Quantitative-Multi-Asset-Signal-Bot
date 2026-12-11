@@ -339,6 +339,65 @@ class V451FeatureTests(unittest.TestCase):
         self.assertIn("tidak trade", msg)
 
 
+class V466MachineFeedTests(unittest.TestCase):
+    """v4.6.6: latest_signals.json = umpan mesin-terbaca dari DB.
+    Kontrak: hanya sinyal <24 jam, field lengkap, sinyal terbaru duluan."""
+
+    def _insert(self, conn, ts, inst="XAUUSD", direction="BUY"):
+        conn.execute(
+            "INSERT INTO signals(ts,bar_ts,instrument,mode,direction,entry,sl,tp1,tp2,tp3,"
+            "lot,risk_usd,score,setup,regime,source,message,notified,signal_id) "
+            "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,1,?)",
+            (ts, ts, inst, "SWING", direction, 3700.0, 3690.0, 3710.0, 3720.0, 3730.0,
+             0.03, 30.0, 72, "trend", "TREND", "binance_paxg", "m",
+             f"sid-{inst}-{direction}-{ts}"),
+        )
+
+    def test_export_contents_and_order(self):
+        import json as _json
+        import os as _os
+        import tempfile as _tempfile
+        import io as _io
+        with _tempfile.TemporaryDirectory() as tmp:
+            cwd = _os.getcwd()
+            _os.chdir(tmp)
+            try:
+                conn = sqlite3.connect(_os.path.join(tmp, "t.db"))
+                bot.db_init(conn)
+                self._insert(conn, "2026-12-11T09:00:00Z", inst="BTCUSD")
+                self._insert(conn, "2026-12-11T11:00:00Z", inst="XAUUSD")
+                bot.export_machine_signals(conn)
+                data = _json.load(_io.open("latest_signals.json", encoding="utf-8"))
+                self.assertEqual(data["schema"], "bot-signals-v1")
+                self.assertEqual(len(data["signals"]), 2)
+                self.assertEqual(data["signals"][0]["instrument"], "XAUUSD")  # terbaru dulu
+                sig = data["signals"][0]
+                for k in ("signal_id", "entry", "sl", "tp2", "lot", "bar_ts", "direction"):
+                    self.assertIn(k, sig)
+                conn.close()
+            finally:
+                _os.chdir(cwd)
+
+    def test_old_signals_excluded(self):
+        import json as _json
+        import os as _os
+        import tempfile as _tempfile
+        import io as _io
+        with _tempfile.TemporaryDirectory() as tmp:
+            cwd = _os.getcwd()
+            _os.chdir(tmp)
+            try:
+                conn = sqlite3.connect(_os.path.join(tmp, "t.db"))
+                bot.db_init(conn)
+                self._insert(conn, "2026-11-01T09:00:00Z")  # >24 jam
+                bot.export_machine_signals(conn)
+                data = _json.load(_io.open("latest_signals.json", encoding="utf-8"))
+                self.assertEqual(data["signals"], [])
+                conn.close()
+            finally:
+                _os.chdir(cwd)
+
+
 class V465SchedulerMarginTests(unittest.TestCase):
     """v4.6.5: margin umur sinyal SWING harus menutup lag penjadwal GitHub.
     Bukti forensik: slot cron :53 pernah menyala 12:07 (lag 74 mnt).

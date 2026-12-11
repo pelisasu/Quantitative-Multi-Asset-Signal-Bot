@@ -1799,6 +1799,39 @@ def format_signal_message(sig: Dict[str, Any]) -> str:
         f"\u26a1 Eksekusi \u226415 mnt; skip jika harga geser >30% jarak SL; tanpa SL = tidak trade."
     )
 
+def export_machine_signals(conn: sqlite3.Connection) -> None:
+    """v4.6.6: umpan sinyal mesin-terbaca (latest_signals.json) untuk executor
+    MT5 eksternal (mis. EA di VPS Headway). Sumber = DB (bukan memori), hanya
+    sinyal terkirim 24 jam terakhir. Executor WAJIB cek ulang umur & drift -
+    file ini bukan perintah trade, tapi daftar sinyal yang sah."""
+    try:
+        cutoff = (now_utc() - timedelta(hours=24)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        rows = conn.execute(
+            "SELECT signal_id, ts, bar_ts, instrument, mode, direction, entry, sl, "
+            "tp1, tp2, tp3, lot, risk_usd, score, setup, regime, source FROM signals "
+            "WHERE ts >= ? AND entry IS NOT NULL AND sl IS NOT NULL AND tp2 IS NOT NULL "
+            "ORDER BY id DESC LIMIT 50",
+            (cutoff,),
+        ).fetchall()
+        payload = {
+            "schema": "bot-signals-v1",
+            "generated_at": now_utc_iso(),
+            "max_age_min": MAX_SIGNAL_AGE_MIN,
+            "signals": [
+                {"signal_id": r[0], "ts": r[1], "bar_ts": r[2], "instrument": r[3],
+                 "mode": r[4], "direction": r[5], "entry": r[6], "sl": r[7],
+                 "tp1": r[8], "tp2": r[9], "tp3": r[10], "lot": r[11],
+                 "risk_usd": r[12], "score": r[13], "setup": r[14], "regime": r[15],
+                 "source": r[16]}
+                for r in rows
+            ],
+        }
+        with open("latest_signals.json", "w", encoding="utf-8") as f:
+            json.dump(payload, f, ensure_ascii=False, indent=1)
+        logging.info(f"[export] latest_signals.json: {len(rows)} sinyal (<24 jam)")
+    except Exception as exc:
+        logging.warning(f"[export] gagal tulis latest_signals.json: {exc}")
+
 def monitor_open_trades(conn: sqlite3.Connection) -> None:
     rows = conn.execute(
         "SELECT id, opened_ts, instrument, mode, direction, entry, initial_sl, sl, tp1, tp2, tp3, "
@@ -2879,7 +2912,7 @@ def main() -> None:
     parser.add_argument("--mode", choices=["live", "backtest", "both", "check", "audit", "committee"], default="live")
     args = parser.parse_args()
     setup_logging()
-    logging.info(f"[run] v4.6.5 mode={args.mode} start={now_utc_iso()}")
+    logging.info(f"[run] v4.6.6 mode={args.mode} start={now_utc_iso()}")
     conn = sqlite3.connect(DB_PATH, timeout=30.0)
     db_init(conn)
     _state_conn_ref["conn"] = conn
@@ -2890,6 +2923,7 @@ def main() -> None:
             if not HAS_DATA_LIBS:
                 raise RuntimeError("Missing numpy/pandas dependencies")
             run_live(conn)
+            export_machine_signals(conn)
         if args.mode == "audit":
             if not HAS_DATA_LIBS:
                 raise RuntimeError("Missing numpy/pandas dependencies")
@@ -2921,7 +2955,7 @@ def main() -> None:
         except Exception:
             pass
         conn.close()
-        logging.info(f"[run] v4.6.5 end={now_utc_iso()}")
+        logging.info(f"[run] v4.6.6 end={now_utc_iso()}")
 
 if __name__ == "__main__":
     main()
