@@ -175,7 +175,9 @@ INSTRUMENTS: Dict[str, Dict[str, Any]] = {
     "XAUUSD": {
         "source_groups": [
             {"name": "twelvedata_xau", "type": "twelvedata", "symbol": "XAU/USD",  "multiplier": 1.0, "offset": 0.0},
-            {"name": "binance_paxg",   "type": "paxg",       "symbol": "PAXGUSDT", "multiplier": 1.0, "offset": 0.0},
+            {"name": "binance_paxg",   "type": "paxg",       "symbol": "PAXGUSDT", "multiplier": 1.0, "offset": 0.0, "spot_calibrate": True},
+            {"name": "kraken_paxg",    "type": "kraken",     "symbol": "PAXGUSD",  "multiplier": 1.0, "offset": 0.0, "spot_calibrate": True},
+            {"name": "coinbase_paxg",  "type": "coinbase",   "symbol": "PAXG-USD", "multiplier": 1.0, "offset": 0.0, "spot_calibrate": True},
             {"name": "yahoo_gcf",      "type": "yfinance",   "symbol": "GC=F",     "multiplier": 1.0, "offset": 0.0},
             {"name": "yahoo_xauusd",   "type": "yfinance",   "symbol": "XAUUSD=X", "multiplier": 1.0, "offset": 0.0},
         ],
@@ -377,6 +379,55 @@ def _fetch_binance_quote(symbol: str) -> Optional[Tuple[float, float, float]]:
     except Exception:
         return None
 
+def _swissquote_parse(payload: Any) -> Optional[Dict[str, float]]:
+    """Parser feed BBO Swissquote (spot XAU/USD, tanpa API key). Offline-testable."""
+    try:
+        if isinstance(payload, list) and payload:
+            p = payload[0].get("spreadProfilePrices", [])
+            if p:
+                bid, ask = float(p[0]["bid"]), float(p[0]["ask"])
+                if 0 < bid <= ask:
+                    return {"bid": bid, "ask": ask, "mid": round((bid + ask) / 2.0, 2),
+                            "spread": round(ask - bid, 3), "source": "swissquote_bbo"}
+    except Exception:
+        pass
+    return None
+
+def _goldapi_parse(data: Any) -> Optional[Dict[str, float]]:
+    """Parser gold-api.com (spot XAU mid, tanpa API key). Offline-testable."""
+    try:
+        px = float((data or {}).get("price", 0) or 0)
+        if px > 0:
+            return {"bid": px, "ask": px, "mid": round(px, 2), "spread": 0.0, "source": "gold_api"}
+    except Exception:
+        pass
+    return None
+
+def _fetch_spot_xau(timeout: int = 8) -> Optional[Dict[str, float]]:
+    """Spot XAU/USD tanpa API key: Swissquote BBO (bid/ask + spread terukur),
+    fallback gold-api. None jika keduanya gagal."""
+    try:
+        r = requests.get(
+            "https://forex-data-feed.swissquote.com/public-quotes/bboquotes/instrument/XAU/USD",
+            timeout=timeout, headers={"User-Agent": "signal-bot-v4.6/4.6.3"},
+        )
+        if r.ok:
+            q = _swissquote_parse(r.json())
+            if q:
+                return q
+    except Exception:
+        pass
+    try:
+        r = requests.get("https://api.gold-api.com/price/XAU", timeout=timeout,
+                         headers={"User-Agent": "signal-bot-v4.6/4.6.3"})
+        if r.ok:
+            q = _goldapi_parse(r.json())
+            if q:
+                return q
+    except Exception:
+        pass
+    return None
+
 def fetch_live_microstructure(inst: str) -> Dict[str, Any]:
     """Fetch real-time bid/ask spread and multi-exchange cross-reference price."""
     default_sp = float(GLOBAL["spread_pts"].get(inst, 1.0))
@@ -432,8 +483,52 @@ def fetch_live_microstructure(inst: str) -> Dict[str, Any]:
                 out["div_bps"] = round(worst_div, 2)
                 out["cross_venue"] = ",".join(v for v, _, _, _ in refs)
                 out["cross_ok"] = len(refs) >= 1
+        elif inst == "XAUUSD":
+            # Spot tanpa API key: Swissquote BBO (bid/ask + spread terukur) / gold-api
+            spot = _fetch_spot_xau()
+            if spot:
+                out["price"], out["bid"], out["ask"] = spot["mid"], spot["bid"], spot["ask"]
+                out["spread_pts"] = max(spot["spread"], 0.05)
+                out["source"] = spot["source"]
+                try:
+                    if spot["source"] == "swissquote_bbo":
+                        rr = requests.get("https://api.gold-api.com/price/XAU", timeout=6,
+                                          headers={"User-Agent": "signal-bot-v4.6/4.6.3"})
+                        other = _goldapi_parse(rr.json()) if rr.ok else None
+                    else:
+                        rr = requests.get(
+                            "https://forex-data-feed.swissquote.com/public-quotes/bboquotes/instrument/XAU/USD",
+                            timeout=6, headers={"User-Agent": "signal-bot-v4.6/4.6.3"})
+                        other = _swissquote_parse(rr.json()) if rr.ok else None
+                    if other:
+                        out["cross_venue"] = other["source"]
+                        out["div_bps"] = round(abs(spot["mid"] - other["mid"]) / other["mid"] * 10000.0, 2)
+                        out["cross_ok"] = True
+                except Exception:
+                    pass
+            else:
+                if HAS_YF:
+                    try:
+                        fi = yf.Ticker("GC=F").fast_info
+                        px = float(getattr(fi, "last_price", 0) or 0)
+                        if px > 0:
+                            out["price"] = px
+                            out["source"] = "yfinance:GC=F"
+                    except Exception:
+                        pass
+                if out["price"] is None:
+                    r = requests.get(
+                        "https://query1.finance.yahoo.com/v8/finance/chart/GC=F?range=1d&interval=1m",
+                        timeout=6, headers={"User-Agent": "Mozilla/5.0"},
+                    )
+                    if r.ok:
+                        meta = (r.json().get("chart", {}).get("result") or [{}])[0].get("meta", {})
+                        px = float(meta.get("regularMarketPrice", 0) or 0)
+                        if px > 0:
+                            out["price"] = px
+                            out["source"] = "yahoo:GC=F"
         else:
-            yf_sym = "GC=F" if inst == "XAUUSD" else "NQ=F"
+            yf_sym = "NQ=F"
             if HAS_YF:
                 try:
                     fi = yf.Ticker(yf_sym).fast_info
@@ -592,6 +687,29 @@ def fetch_paxg(symbol: str, min_bars: int, max_batches: int = 6) -> Optional[Any
         logging.warning(f"[paxg] fetch failed: {e}")
         return None
 
+def fetch_kraken_paxg(min_bars: int, interval_min: int = 60) -> Optional[Any]:
+    """OHLC PAXG/USD dari Kraken publik (tanpa API key, maks ~720 candle)."""
+    if not HAS_DATA_LIBS:
+        return None
+    try:
+        r = requests.get("https://api.kraken.com/0/public/OHLC",
+                         params={"pair": "PAXGUSD", "interval": interval_min}, timeout=20,
+                         headers={"User-Agent": "signal-bot-v4.6/4.6.3"})
+        res = (r.json() or {}).get("result", {})
+        key = next((k for k in res if k != "last"), None)
+        rows = res.get(key) if key else None
+        if not rows:
+            return None
+        recs = [{"ts": pd.Timestamp(int(x[0]), unit="s", tz="UTC"),
+                 "Open": float(x[1]), "High": float(x[2]), "Low": float(x[3]),
+                 "Close": float(x[4]), "Volume": float(x[6])} for x in rows]
+        df = pd.DataFrame(recs).set_index("ts").sort_index()
+        df = df[~df.index.duplicated(keep="first")]
+        return df if len(df) >= min_bars else None
+    except Exception as e:
+        logging.warning(f"[kraken-paxg] fetch failed: {e}")
+        return None
+
 def fetch_coinbase(product: str, granularity: int, min_bars: int, max_batches: int = 2) -> Optional[Any]:
     if not HAS_DATA_LIBS:
         return None
@@ -695,7 +813,22 @@ def _fetch_from_src(src: Dict[str, Any], instrument: str, mode: str, history: bo
             # history: target dalam (5000 bar ~ 208 hari 24/7) agar XAU dapat walk-forward 4 fold
             tgt = max(min_ent, 5000) if history else min_ent
             df_ent = fetch_paxg(src["symbol"], tgt, max_batches=7 if history else 2)
+        elif src["type"] == "kraken":
+            df_ent = fetch_kraken_paxg(min_ent, interval_min=int(tf["entry_sec"] // 60))
         df_ent = sanitize_and_drop_unclosed(df_ent, tf["entry"], tf["entry_sec"], min_ent, instrument, check_stale)
+        if df_ent is not None and src.get("spot_calibrate") and instrument == "XAUUSD":
+            # PAXG = emas token 1:1; geser seluruh OHLC agar bar terakhir = spot nyata
+            # (basis venue vs spot bergerak). Tolak offset > ±5.0 (feed tidak wajar).
+            spot = _fetch_spot_xau()
+            if spot and spot.get("mid"):
+                off = round(float(spot["mid"]) - float(df_ent["Close"].iloc[-1]), 2)
+                cap = 0.005 * float(spot["mid"])  # batas kewajaran 0.5% dari spot
+                if off != 0.0 and abs(off) <= cap:
+                    for _c in ("Open", "High", "Low", "Close"):
+                        df_ent[_c] = (df_ent[_c] + off).round(2)
+                    logging.info(f"[spot-cal] {instrument} {src['name']} offset={off:+.2f} (src={spot['source']})")
+                elif abs(off) > cap:
+                    logging.warning(f"[spot-cal] {instrument} {src['name']} offset {off:+.2f} melebihi batas ±{cap:.2f} -> kalibrasi ditolak")
         if df_ent is not None:
             df_htf = resample_ohlcv(df_ent, tf["htf_sec"])
             df_htf = sanitize_and_drop_unclosed(df_htf, tf["htf"], tf["htf_sec"], min_htf, instrument, check_stale)
@@ -741,7 +874,7 @@ def fetch_pair_locked(instrument: str, mode: str, history: bool = False,
             others = [g for g in groups if g["name"] != pref_name]
             groups = matched + (others if allow_fallback_if_locked_fails else [])
     elif history:
-        groups = sorted(groups, key=lambda g: 0 if g["type"] in ("twelvedata", "paxg") else 1)
+        groups = sorted(groups, key=lambda g: 0 if g["type"] in ("twelvedata", "paxg", "kraken", "coinbase") else 1)
     for src in groups:
         df_htf, df_ent = _fetch_from_src(src, instrument, mode, history, min_bars_override=min_bars_override)
         if df_htf is not None and df_ent is not None:
@@ -2742,7 +2875,7 @@ def main() -> None:
     parser.add_argument("--mode", choices=["live", "backtest", "both", "check", "audit", "committee"], default="live")
     args = parser.parse_args()
     setup_logging()
-    logging.info(f"[run] v4.6.2 mode={args.mode} start={now_utc_iso()}")
+    logging.info(f"[run] v4.6.3 mode={args.mode} start={now_utc_iso()}")
     conn = sqlite3.connect(DB_PATH, timeout=30.0)
     db_init(conn)
     _state_conn_ref["conn"] = conn
@@ -2784,7 +2917,7 @@ def main() -> None:
         except Exception:
             pass
         conn.close()
-        logging.info(f"[run] v4.6.2 end={now_utc_iso()}")
+        logging.info(f"[run] v4.6.3 end={now_utc_iso()}")
 
 if __name__ == "__main__":
     main()

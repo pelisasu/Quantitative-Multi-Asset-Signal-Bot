@@ -420,5 +420,37 @@ class CommitteeEngineTests(unittest.TestCase):
         self.assertTrue(hasattr(bot, "run_committee_calibration"))
 
 
+class KeylessSourceTests(unittest.TestCase):
+    """v4.6.3: sumber spot XAU tanpa API key (Swissquote BBO / gold-api) + parser."""
+
+    def test_swissquote_parse_valid_and_garbage(self):
+        good = [{"spreadProfilePrices": [{"bid": 3728.641, "ask": 3729.299}]}]
+        q = bot._swissquote_parse(good)
+        self.assertIsNotNone(q)
+        self.assertEqual(q["source"], "swissquote_bbo")
+        self.assertEqual(q["mid"], 3728.97)
+        self.assertGreaterEqual(q["ask"], q["bid"])
+        # payload kotor tidak boleh melempar exception / hasil invalid
+        self.assertIsNone(bot._swissquote_parse(None))
+        self.assertIsNone(bot._swissquote_parse([]))
+        self.assertIsNone(bot._swissquote_parse([{"spreadProfilePrices": [{"bid": 0, "ask": -1}]}]))
+
+    def test_goldapi_parse_valid_and_garbage(self):
+        q = bot._goldapi_parse({"price": 3727.969971})
+        self.assertIsNotNone(q)
+        self.assertEqual(q["mid"], 3727.97)
+        self.assertIsNone(bot._goldapi_parse({"price": None}))
+        self.assertIsNone(bot._goldapi_parse({}))
+        self.assertIsNone(bot._goldapi_parse(None))
+
+    def test_xauusd_source_chain_has_keyless_ohlc(self):
+        types = [g["type"] for g in bot.INSTRUMENTS["XAUUSD"]["source_groups"]]
+        self.assertIn("paxg", types)
+        self.assertIn("kraken", types)
+        self.assertIn("coinbase", types)
+        calibrated = [g["name"] for g in bot.INSTRUMENTS["XAUUSD"]["source_groups"] if g.get("spot_calibrate")]
+        self.assertTrue(set(calibrated) >= {"binance_paxg", "kraken_paxg", "coinbase_paxg"})
+
+
 if __name__ == "__main__":
     unittest.main()
