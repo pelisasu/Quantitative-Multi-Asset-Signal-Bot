@@ -296,6 +296,35 @@ class V451FeatureTests(unittest.TestCase):
             self.assertEqual(conn.execute("SELECT COUNT(*) FROM shadow_signals").fetchone()[0], 1)
             conn.close()
 
+    def test_shadow_force_includes_disabled_xau_only(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            conn = sqlite3.connect(os.path.join(tmp, "t.db"))
+            bot.db_init(conn)
+            cal = {
+                "XAUUSD:SWING": {"enabled": False, "threshold": 66, "sl_mult": 2.0, "tp_mult": 4.8, "oos_pf": 1.07},
+                "NAS100:SWING": {"enabled": False, "threshold": 66, "sl_mult": 2.0, "tp_mult": 3.0, "oos_pf": 0.65},
+            }
+            requested = []
+            orig_fetch = bot.fetch_pair_locked
+            orig_load = bot.load_calibrated_params
+
+            def fake_fetch(inst, mode, **kw):
+                requested.append(f"{inst}:{mode}")
+                return None, None, "stub"
+
+            bot.load_calibrated_params = lambda: cal
+            bot.fetch_pair_locked = fake_fetch
+            try:
+                bot.run_shadow_evaluation(conn)
+            finally:
+                bot.fetch_pair_locked = orig_fetch
+                bot.load_calibrated_params = orig_load
+            self.assertIn("XAUUSD:SWING", requested)
+            self.assertNotIn("NAS100:SWING", requested)
+            self.assertIn("sl26", bot.SHADOW_CANDIDATES)
+            self.assertEqual(bot.SHADOW_CANDIDATES["sl26"]["sl_override"], 2.6)
+            conn.close()
+
     def test_signal_message_contains_execution_contract(self):
         sig = {
             "instrument": "BTCUSD", "mode": "SWING", "direction": "BUY",

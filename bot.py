@@ -2214,7 +2214,9 @@ def _replay_signal_manual(df_ent: Any, bar_ts: str, direction: str,
 SHADOW_CANDIDATES = {
     "th70": {"threshold_delta": 4},
     "tp60": {"tp_override": 6.0},
+    "sl26": {"sl_override": 2.6},
 }
+SHADOW_FORCE = {"XAUUSD:SWING"}
 
 def run_shadow_evaluation(conn: sqlite3.Connection) -> List[str]:
     logging.info("[shadow] evaluation start")
@@ -2225,7 +2227,7 @@ def run_shadow_evaluation(conn: sqlite3.Connection) -> List[str]:
     report: List[str] = []
     now_iso = now_utc_iso()
     for key, base in sorted(cal.items()):
-        if not isinstance(base, dict) or not base.get("enabled", False):
+        if not isinstance(base, dict) or (not base.get("enabled", False) and key not in SHADOW_FORCE):
             continue
         inst, mode = key.split(":", 1)
         try:
@@ -2249,6 +2251,7 @@ def run_shadow_evaluation(conn: sqlite3.Connection) -> List[str]:
             for strat, cfg in SHADOW_CANDIDATES.items():
                 th = base_th + int(cfg.get("threshold_delta", 0))
                 tp_mult = float(cfg.get("tp_override", base_tp))
+                sl_mult = float(cfg.get("sl_override", base_sl))
                 sc = precompute_signals_for_threshold(htf_a, htf_sh, htf_sl, htf_close_ts, ent_a, ent_close_ts, ent_dts, inst, mode, th)
                 if sc is None:
                     continue
@@ -2265,7 +2268,7 @@ def run_shadow_evaluation(conn: sqlite3.Connection) -> List[str]:
                         continue
                     direction, atr = sc[i]
                     atr = float(atr)
-                    sl_dist = base_sl * atr
+                    sl_dist = sl_mult * atr
                     if direction == "BUY":
                         fill = float(ent_a["Open"][i + 1]) + spr / 2.0 + slp
                         sl_p, tp_p = fill - sl_dist, fill + tp_mult * atr
@@ -2435,7 +2438,7 @@ def main() -> None:
     parser.add_argument("--mode", choices=["live", "backtest", "both", "check", "audit"], default="live")
     args = parser.parse_args()
     setup_logging()
-    logging.info(f"[run] v4.5.4 mode={args.mode} start={now_utc_iso()}")
+    logging.info(f"[run] v4.5.6 mode={args.mode} start={now_utc_iso()}")
     conn = sqlite3.connect(DB_PATH, timeout=30.0)
     db_init(conn)
     _state_conn_ref["conn"] = conn
@@ -2473,7 +2476,7 @@ def main() -> None:
         except Exception:
             pass
         conn.close()
-        logging.info(f"[run] v4.5.4 end={now_utc_iso()}")
+        logging.info(f"[run] v4.5.6 end={now_utc_iso()}")
 
 if __name__ == "__main__":
     main()
