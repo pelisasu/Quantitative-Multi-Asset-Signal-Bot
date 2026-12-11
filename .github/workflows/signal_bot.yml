@@ -8,6 +8,9 @@ on:
     # only needs 1-2 checks/hour; signal age at :23 is 23 min (limit 75).
     - cron: "23 * * * *"
     - cron: "53 * * * *"
+  push:
+    branches:
+      - main
   workflow_dispatch:
     inputs:
       mode:
