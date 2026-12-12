@@ -1,6 +1,7 @@
 """
 ==============================================================================
-AUTO TRADING SIGNAL BOT v4.5.0 — FORENSIC-HARDENED QUANTITATIVE ENGINE
+AUTO TRADING SIGNAL BOT — FORENSIC-HARDENED QUANTITATIVE ENGINE
+(versi berjalan selalu = konstanta BOT_VERSION di bagian CENTRAL CONFIG)
 Instruments : XAUUSD, NAS100, BTCUSD, ETHUSD
 Modes       : SCALPING (1h HTF / 15m Entry), SWING (4h HTF / 1h Entry)
 CLI         : --mode live | --mode backtest | --mode both | --mode check
@@ -103,9 +104,39 @@ except Exception:
     HAS_MPL = False
     plt = None  # type: ignore
 
+
+def _missing_core_modules() -> List[str]:
+    """v4.8.5 (audit ARC-04): daftar dependensi INTI yang hilang.
+
+    numpy/pandas wajib ada (fail-fast saat startup); matplotlib opsional
+    (hanya grafik) dan yfinance opsional (satu sumber dalam rantai failover).
+    Fungsi dipisah agar dapat diuji unit."""
+    missing: List[str] = []
+    for _name in ("numpy", "pandas"):
+        try:
+            __import__(_name)
+        except Exception:
+            missing.append(_name)
+    return missing
+
+
+def require_core_dependencies() -> None:
+    """v4.8.5 (audit ARC-04): gagal cepat saat startup — jika numpy/pandas
+    hilang, berhenti SEKARANG dengan pesan diagnostik jelas, bukan gagal
+    tersembunyi di tengah evaluasi sinyal."""
+    missing = _missing_core_modules()
+    if missing:
+        raise SystemExit(
+            f"[startup] dependensi inti hilang: {', '.join(missing)} — "
+            f"install: pip install {' '.join(missing)} (lihat requirements.txt)"
+        )
+
 # ==============================================================================
 # CENTRAL CONFIG
 # ==============================================================================
+# v4.8.5 (audit ARC-01): nama file artefak "v4_2" adalah ID artefak persisten,
+# BUKAN label versi kode — mengganti nama akan memutus kontinuitas state antar-run
+# (DB dititipkan di branch state-data). Sumber kebenaran versi kode = BOT_VERSION.
 DB_PATH     = os.getenv("BOT_DB_PATH", "trading_signals_v4_2.db")
 PARAMS_PATH = os.getenv("BOT_PARAMS_PATH", "calibrated_params_v4_2.json")
 CHART_PATH  = os.getenv("BOT_CHART_PATH", "backtest_performance_v4_2.png")
@@ -132,11 +163,19 @@ EXIT_STYLE      = os.getenv("BOT_EXIT_STYLE", "manual").strip().lower()
 ENABLE_SCALPING = os.getenv("BOT_ENABLE_SCALPING", "0") == "1"
 NEWS_FEED_URL   = os.getenv("BOT_NEWS_FEED_URL", "https://nfs.faireconomy.media/ff_calendar_thisweek.xml")
 NEWS_BLOCK_MIN  = float(os.getenv("BOT_NEWS_BLOCK_MIN", "45"))
+# v4.8.5 (audit RSK-01): transparansi + opsi fail-closed utk news gate saat
+# kalender cache usang. Default TETAP fail-open (perilaku tidak berubah);
+# BOT_NEWS_STALE_BLOCK=1 -> cache lebih tua dari NEWS_STALE_MAX_AGE_H diperlakukan
+# seperti blackout (menahan sinyal di dekat rilis makro alih-alih diam-diam lolos).
+NEWS_STALE_MAX_AGE_H = float(os.getenv("BOT_NEWS_STALE_MAX_AGE_H", "24.0"))
+NEWS_STALE_BLOCK     = os.getenv("BOT_NEWS_STALE_BLOCK", "").strip().lower() in ("1", "true", "yes")
 WEEKLY_DD_LOCK_PCT  = float(os.getenv("BOT_WEEKLY_DD_LOCK_PCT", "3.0"))
 HIBERNATE_SL_STREAK = int(os.getenv("BOT_HIBERNATE_SL_STREAK", "3"))
 HIBERNATE_HOURS     = float(os.getenv("BOT_HIBERNATE_HOURS", "24"))
 _REJECTS: Dict[str, int] = {}
 _NEWS_CACHE: Dict[str, Any] = {"ts": 0.0, "events": None}
+# v4.8.5: status sumber kalender berita utk transparansi (news_gate_status).
+_NEWS_FALLBACK: Dict[str, Any] = {"mode": "unknown", "age_h": 0.0}
 MAX_SIGNAL_AGE_MIN = {"SCALPING": 12.0, "SWING": 90.0}
 MAX_ENTRY_DRIFT_FRAC = 0.30
 
@@ -254,7 +293,7 @@ COINBASE_GRAN = {"1m": 60, "5m": 300, "15m": 900, "1h": 3600, "6h": 21600, "1d":
 
 # v4.8.3: SATU sumber versi utk semua log & judul Telegram (dulu ada 4 judul
 # hardcode lama — "Bot v4.5" muncul di audit padahal bot sudah v4.8.x).
-BOT_VERSION = "v4.8.4"
+BOT_VERSION = "v4.8.5"
 
 # ==============================================================================
 # LOGGING, TIME & SESSION GUARDS (DST-EXACT + ROLLOVER BLACKOUT)
@@ -1817,6 +1856,22 @@ def format_signal_message(sig: Dict[str, Any]) -> str:
     warn_txt = " ⚠️" if sig["risk_warn"] else ""
     _t = sorted([float(sig["tp1"]), float(sig["tp2"]), float(sig["tp3"])],
                 reverse=(sig["direction"] == "SELL"))
+    # v4.8.5 (audit EXE-01): batas waktu keras sinyal tampil eksplisit di pesan —
+    # bar_ts + MAX_SIGNAL_AGE_MIN[mode]; setelah itu sinyal TIDAK boleh dieksekusi.
+    _exp_txt = ""
+    try:
+        _age = float(MAX_SIGNAL_AGE_MIN.get(str(sig.get("mode", "SWING")), 30.0))
+        _exp_dt = datetime.fromisoformat(str(sig["bar_ts"]).replace("Z", "+00:00"))
+        if _exp_dt.tzinfo is None:
+            _exp_dt = _exp_dt.replace(tzinfo=timezone.utc)
+        _exp_dt = _exp_dt + timedelta(minutes=_age)
+        _exp_iso = _exp_dt.strftime("%Y-%m-%dT%H:%M:%SZ")
+        _exp_wib = _wib_hhmm(_exp_iso)
+        _exp_txt = (f"⏳ Berlaku s/d: <code>{_exp_iso}</code>"
+                    + (f" (= <code>{_exp_wib}</code>)" if _exp_wib else "")
+                    + f" | batas keras {int(_age)} mnt")
+    except Exception:
+        _exp_txt = ""
     return (
         f"{badge} <b>{_esc(sig['instrument'])} | {_esc(sig['mode'])} | {_esc(sig['direction'])}</b>\n"
         f"Bar close: <code>{_esc(sig['bar_ts'])}</code> (UTC) = <code>{_wib_hhmm(sig['bar_ts'])}</code> | Skor: <code>{sig['score']}/100</code>\n"
@@ -1828,6 +1883,7 @@ def format_signal_message(sig: Dict[str, Any]) -> str:
         f"ADX {sig['adx']:.1f} | RSI {sig['rsi']:.0f} | <code>{_esc(sig['bar_ts'][11:16])} UTC</code>\n"
         f"\U0001F9EA TP1/TP3 = info manajemen posisi; yang dites &amp; dikalibrasi = SL + TP2 (gaya manual).\n"
         f"\u26a1 Eksekusi \u226415 mnt; skip jika harga geser >30% jarak SL; tanpa SL = tidak trade."
+        + (f"\n{_exp_txt}" if _exp_txt else "")
     )
 
 def export_machine_signals(conn: sqlite3.Connection) -> None:
@@ -2509,16 +2565,27 @@ def fetch_news_events() -> List[Tuple[str, str]]:
         events = None
     if events is not None:
         _NEWS_CACHE["events"], _NEWS_CACHE["ts"] = events, now_s
+        _NEWS_FALLBACK["mode"], _NEWS_FALLBACK["age_h"] = "live", 0.0
         return events
     try:
         cached = json.loads(state_get_cache("news_cache") or "null")
         if cached and (now_s - float(cached.get("ts", 0))) < 7 * 24 * 3600:
-            logging.warning("[news-gate] feed unreachable: using cached calendar (circuit breaker)")
+            age_h = (now_s - float(cached.get("ts", 0))) / 3600.0
+            if age_h > NEWS_STALE_MAX_AGE_H:
+                logging.warning(
+                    f"[news-gate] cache berita USANG {age_h:.1f}j (> {NEWS_STALE_MAX_AGE_H:.0f}j) — "
+                    f"fail-open default; set BOT_NEWS_STALE_BLOCK=1 utk fail-closed"
+                )
+            else:
+                logging.warning("[news-gate] feed unreachable: using cached calendar (circuit breaker)")
+            _NEWS_FALLBACK["mode"], _NEWS_FALLBACK["age_h"] = "cache", age_h
             events = [(e["ts"], e["title"]) for e in cached.get("events", [])]
     except Exception:
         events = []
+        _NEWS_FALLBACK["mode"], _NEWS_FALLBACK["age_h"] = "none", 999.0
     if events is None:
         events = []
+        _NEWS_FALLBACK["mode"], _NEWS_FALLBACK["age_h"] = "none", 999.0
     _NEWS_CACHE["events"], _NEWS_CACHE["ts"] = events, now_s
     return events
 
@@ -2538,7 +2605,32 @@ def news_blackout(inst: str, now: Optional[datetime] = None) -> bool:
         dt = _parse_ts(iso)
         if abs((ref - dt).total_seconds()) <= NEWS_BLOCK_MIN * 60.0:
             return True
+    # v4.8.5 (audit RSK-01): opsi fail-closed — jika BOT_NEWS_STALE_BLOCK aktif
+    # dan kalender berasal dari cache lebih tua dari NEWS_STALE_MAX_AGE_H,
+    # perlakukan seperti blackout (bot TAHAN sinyal, bukan diam-diam lolos).
+    if NEWS_STALE_BLOCK and str(_NEWS_FALLBACK.get("mode")) == "cache" and float(_NEWS_FALLBACK.get("age_h", 0.0)) > NEWS_STALE_MAX_AGE_H:
+        return True
     return False
+
+
+def news_gate_status(inst: str = "XAUUSD") -> Dict[str, Any]:
+    """v4.8.5 (audit RSK-01): transparansi news gate — mode sumber kalender
+    (live/cache/none), usia cache, status stale, dan keputusan blackout.
+    TIDAK mengubah perilaku default (fail-open); hanya pelaporan jujur."""
+    mode = str(_NEWS_FALLBACK.get("mode", "unknown"))
+    age_h = float(_NEWS_FALLBACK.get("age_h", 0.0))
+    stale = bool(mode == "cache" and age_h > NEWS_STALE_MAX_AGE_H)
+    try:
+        black = news_blackout(inst)
+    except Exception:
+        black = False
+    return {
+        "mode": mode,
+        "age_h": round(age_h, 1) if age_h < 900.0 else None,
+        "stale": stale,
+        "blackout": black,
+        "fail_closed": bool(NEWS_STALE_BLOCK and stale),
+    }
 
 def weekend_gap_blackout(inst: str, now: Optional[datetime] = None) -> bool:
     if INSTRUMENTS[inst]["kind"] == "crypto":
@@ -2889,6 +2981,21 @@ def run_audit(conn: sqlite3.Connection) -> None:
     streak, max_streak = 0, 0
     decay_flags: List[str] = []
     lines = [f"\U0001f50e <b>Bot {BOT_VERSION} Audit Forensik</b> | {now_utc_iso()}"]
+    try:
+        ng = news_gate_status("XAUUSD")
+        _mode_txt = {"live": "feed langsung",
+                     "cache": (f"cache {ng['age_h']:.1f}j" if ng["age_h"] is not None else "cache"),
+                     "none": "TANPA kalender (gate nonaktif)"}.get(ng["mode"], ng["mode"])
+        _flag = ""
+        if ng["fail_closed"]:
+            _flag = " ⛔ USANG → fail-closed (sinyal ditahan)"
+        elif ng["stale"]:
+            _flag = " ⚠️ USANG → fail-open (sinyal tetap jalan)"
+        elif ng["mode"] == "none":
+            _flag = " ⚠️ gate nonaktif"
+        lines.append(f"📰 News gate USD: {_mode_txt}{_flag} | blackout={'AKTIF' if ng['blackout'] else 'tidak'}")
+    except Exception:
+        pass
     if hibernating:
         lines.append("\u26a0\ufe0f Status: SAFE MODE (hibernasi aktif)")
     cal = load_calibrated_params()
@@ -3106,6 +3213,7 @@ def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--mode", choices=["live", "backtest", "both", "check", "audit", "committee"], default="live")
     args = parser.parse_args()
+    require_core_dependencies()  # v4.8.5 (audit ARC-04): fail-fast saat startup
     setup_logging()
     logging.info(f"[run] {BOT_VERSION} mode={args.mode} start={now_utc_iso()}")
     conn = sqlite3.connect(DB_PATH, timeout=30.0)

@@ -686,5 +686,111 @@ class KeylessSourceTests(unittest.TestCase):
         self.assertTrue(set(calibrated) >= {"binance_paxg", "kraken_paxg", "coinbase_paxg"})
 
 
+class V485ForensicAuditTests(unittest.TestCase):
+    """v4.8.5: tindak lanjut audit forensik eksternal bot.py.
+    RSK-01 -> transparansi news gate + opsi fail-closed;
+    EXE-01 -> batas waktu keras sinyal tampil di pesan;
+    ARC-04 -> fail-fast dependensi inti saat startup."""
+
+    def setUp(self):
+        self._old_fallback = dict(bot._NEWS_FALLBACK)
+        self._old_block = bot.NEWS_STALE_BLOCK
+        self.addCleanup(self._restore)
+
+    def _restore(self):
+        bot._NEWS_FALLBACK.clear()
+        bot._NEWS_FALLBACK.update(self._old_fallback)
+        bot.NEWS_STALE_BLOCK = self._old_block
+
+    def test_news_gate_status_reports_stale_cache_and_fail_closed_option(self):
+        # mode cache usang 48j -> stale=True; default fail-open (fail_closed=False)
+        bot._NEWS_FALLBACK.update({"mode": "cache", "age_h": 48.0})
+        bot.NEWS_STALE_BLOCK = False
+        orig_fetch = bot.fetch_news_events
+        bot.fetch_news_events = lambda: []  # tanpa jaringan
+        try:
+            st = bot.news_gate_status("XAUUSD")
+        finally:
+            bot.fetch_news_events = orig_fetch
+        self.assertEqual(st["mode"], "cache")
+        self.assertEqual(st["age_h"], 48.0)
+        self.assertTrue(st["stale"])
+        self.assertFalse(st["fail_closed"])
+        self.assertFalse(st["blackout"])  # default tetap fail-open
+
+    def test_news_stale_block_makes_blackout_true_when_enabled(self):
+        # dengan BOT_NEWS_STALE_BLOCK aktif + cache usang -> blackout (fail-closed)
+        bot._NEWS_FALLBACK.update({"mode": "cache", "age_h": bot.NEWS_STALE_MAX_AGE_H + 5.0})
+        bot.NEWS_STALE_BLOCK = True
+        orig_fetch = bot.fetch_news_events
+        bot.fetch_news_events = lambda: []  # tidak ada event dekat now
+        try:
+            self.assertTrue(bot.news_blackout("XAUUSD"))
+            st = bot.news_gate_status("XAUUSD")
+        finally:
+            bot.fetch_news_events = orig_fetch
+        self.assertTrue(st["fail_closed"])
+        self.assertTrue(st["blackout"])
+
+    def test_news_gate_status_mode_none_is_not_stale(self):
+        bot._NEWS_FALLBACK.update({"mode": "none", "age_h": 999.0})
+        bot.NEWS_STALE_BLOCK = False
+        orig_fetch = bot.fetch_news_events
+        bot.fetch_news_events = lambda: []
+        try:
+            st = bot.news_gate_status("XAUUSD")
+        finally:
+            bot.fetch_news_events = orig_fetch
+        self.assertEqual(st["mode"], "none")
+        self.assertIsNone(st["age_h"])
+        self.assertFalse(st["stale"])
+
+    def test_signal_message_contains_hard_expiry_line(self):
+        sig = {
+            "instrument": "XAUUSD", "mode": "SWING", "direction": "BUY",
+            "bar_ts": "2026-12-11T09:00:00Z", "score": 72, "setup": "trend",
+            "regime": "TREND", "entry": 3700.0, "sl": 3690.0,
+            "tp1": 3710.0, "tp2": 3720.0, "tp3": 3730.0,
+            "lot": 0.03, "risk_warn": False, "risk_usd": 30.0,
+            "adx": 25.0, "rsi": 56.0, "source": "binance_paxg",
+        }
+        msg = bot.format_signal_message(sig)
+        # SWING: bar 09:00Z + 90 mnt = 10:30Z = 17:30 WIB
+        self.assertIn("Berlaku s/d:", msg)
+        self.assertIn("2026-12-11T10:30:00Z", msg)
+        self.assertIn("17:30 WIB", msg)
+        self.assertIn("batas keras 90 mnt", msg)
+
+    def test_signal_message_expiry_survives_bad_bar_ts(self):
+        sig = {
+            "instrument": "XAUUSD", "mode": "SWING", "direction": "SELL",
+            "bar_ts": "BUKAN-TANGGAL", "score": 70, "setup": "trend",
+            "regime": "RANGE", "entry": 3700.0, "sl": 3710.0,
+            "tp1": 3690.0, "tp2": 3680.0, "tp3": 3670.0,
+            "lot": 0.03, "risk_warn": False, "risk_usd": 30.0,
+            "adx": 25.0, "rsi": 56.0, "source": "binance_paxg",
+        }
+        msg = bot.format_signal_message(sig)
+        self.assertIn("Eksekusi", msg)  # pesan inti tetap utuh
+        self.assertNotIn("Berlaku s/d:", msg)  # baris kedaluwarsa dilewati, bukan mengarang
+
+    def test_missing_core_modules_returns_empty_in_ci_env(self):
+        self.assertEqual(bot._missing_core_modules(), [])
+
+    def test_require_core_dependencies_fails_fast_on_missing(self):
+        orig = bot._missing_core_modules
+        bot._missing_core_modules = lambda: ["numpy"]
+        try:
+            with self.assertRaises(SystemExit) as ctx:
+                bot.require_core_dependencies()
+            self.assertIn("numpy", str(ctx.exception))
+            self.assertIn("pip install", str(ctx.exception))
+        finally:
+            bot._missing_core_modules = orig
+
+    def test_bot_version_is_single_source_v485(self):
+        self.assertEqual(bot.BOT_VERSION, "v4.8.5")
+
+
 if __name__ == "__main__":
     unittest.main()
