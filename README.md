@@ -8,7 +8,7 @@ lalu mengirim sinyal lengkap ke **Telegram**: arah, Entry, SL, TP1–TP3, lot, d
 > adalah hasil pengukuran nyata, bukan janji. Bot dirancang untuk **memilih-milih** —
 > mayoritas waktu ia mengirim `NO_SIGNAL`, dan itu perilaku yang benar.
 
-## Status Mode (v4.6.6)
+## Status Mode (v4.6.7)
 
 ## Kenapa Bot Aman dari Blokir GitHub & Tidak Kehilangan Sinyal (v4.6.5)
 
@@ -69,6 +69,9 @@ Lot: 0.03 ($30) | ADX 27 | RSI 56 | 10:00 UTC
 
 ### Riwayat versi terbaru
 
+- **v4.6.7** — kurikulum kuantitatif open-access diterapkan: konteks makro emas keyless
+  dari FRED (real yield 10Y TIPS + indeks dolar) tampil di tiap health-check, plus kalkulator
+  Hurst versi benar (untuk membedakan tren/acak/pantulan — pelajaran dari label APEX yang salah).
 - **v4.6.6** — umpan sinyal mesin-terbaca `latest_signals.json` di branch `state-data`
   (bekal executor MT5 otomatis, mis. EA di VPS gratis Headway). Otak tetap 100% di GitHub.
 - **v4.6.5** — 3 slot cron/jam + eval instan pasca-audit (workflow_run) + umur sinyal

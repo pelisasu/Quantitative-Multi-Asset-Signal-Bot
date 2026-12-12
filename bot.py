@@ -2895,6 +2895,56 @@ def run_audit(conn: sqlite3.Connection) -> None:
     state_set(conn, "last_audit_ts", now_utc_iso())
     logging.info("[audit] done")
 
+def _fred_last(series_id: str, days: int = 6) -> Optional[Tuple[float, float]]:
+    """v4.6.7: nilai terakhir + perubahan n-hari dari FRED (CSV publik, tanpa API key).
+    Return (last_value, delta_days) atau None."""
+    try:
+        r = requests.get(
+            f"https://fred.stlouisfed.org/graph/fredgraph.csv?id={series_id}",
+            timeout=10,
+        )
+        if not r.ok:
+            return None
+        rows = [ln.split(",") for ln in r.text.strip().splitlines()[1:] if ln.strip()]
+        vals = []
+        for d, v in rows:
+            try:
+                fv = float(v)
+            except (TypeError, ValueError):
+                continue
+            vals.append((d, fv))
+        if len(vals) < 2:
+            return None
+        last = vals[-1][1]
+        idx = max(0, len(vals) - 1 - days)
+        base = vals[idx][1]
+        return (last, round(last - base, 3))
+    except Exception:
+        return None
+
+
+def _hurst_exponent(prices, max_lag: int = 20) -> Optional[float]:
+    """v4.6.7: Hurst via variance-of-lagged-differences pada log-harga.
+    ~0.5 random walk, >0.6 cenderung trending, <0.4 cenderung mean-revert.
+    Pelajaran APEX: jangan label TRENDING kalau nilainya ~0.5."""
+    try:
+        import numpy as _np
+        p = _np.asarray(prices, dtype=float)
+        p = p[_np.isfinite(p)]
+        if p.size < max_lag * 4:
+            return None
+        lp = _np.log(p)
+        lags = _np.arange(2, max_lag + 1)
+        var = _np.array([_np.var(lp[l:] - lp[:-l]) for l in lags])
+        ok = var > 0
+        if ok.sum() < 5:
+            return None
+        slope = _np.polyfit(_np.log(lags[ok]), _np.log(var[ok]), 1)[0]
+        return round(float(0.5 * slope), 3)
+    except Exception:
+        return None
+
+
 def run_check(conn: sqlite3.Connection) -> None:
     open_cnt = conn.execute("SELECT COUNT(*) FROM open_trades WHERE status='OPEN'").fetchone()[0]
     lines = [f"🩺 <b>Bot v4.5 Check</b> | Open Trades: <code>{open_cnt}</code>"]
@@ -2905,6 +2955,13 @@ def run_check(conn: sqlite3.Connection) -> None:
         line = f"• {inst}: px={px} spread={micro['spread_pts']:.2f} div={micro['div_bps']:.1f}bps ({micro['source']}{venue_info})"
         logging.info(f"[check] {line}")
         lines.append(line)
+    ry = _fred_last("DFII10")          # real yield 10Y TIPS (penggerak emas)
+    dx = _fred_last("DTWEXBGS")        # dolar AS indeks luas (H.10)
+    ry_s = f"real10y={ry[0]:.2f}% (6h-chg {ry[1]:+.2f})" if ry else "real10y=n/a"
+    dx_s = f"DXY_broad={dx[0]:.1f} (6h-chg {dx[1]:+.2f})" if dx else "DXY_broad=n/a"
+    macro_line = f"Makro (info, FRED keyless): {ry_s} | {dx_s}"
+    logging.info(f"[check] {macro_line}")
+    lines.append(macro_line)
     send_telegram("\n".join(lines))
 
 def main() -> None:
@@ -2912,7 +2969,7 @@ def main() -> None:
     parser.add_argument("--mode", choices=["live", "backtest", "both", "check", "audit", "committee"], default="live")
     args = parser.parse_args()
     setup_logging()
-    logging.info(f"[run] v4.6.6 mode={args.mode} start={now_utc_iso()}")
+    logging.info(f"[run] v4.6.7 mode={args.mode} start={now_utc_iso()}")
     conn = sqlite3.connect(DB_PATH, timeout=30.0)
     db_init(conn)
     _state_conn_ref["conn"] = conn
@@ -2955,7 +3012,7 @@ def main() -> None:
         except Exception:
             pass
         conn.close()
-        logging.info(f"[run] v4.6.6 end={now_utc_iso()}")
+        logging.info(f"[run] v4.6.7 end={now_utc_iso()}")
 
 if __name__ == "__main__":
     main()

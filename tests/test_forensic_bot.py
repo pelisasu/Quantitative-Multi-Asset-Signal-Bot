@@ -339,6 +339,47 @@ class V451FeatureTests(unittest.TestCase):
         self.assertIn("tidak trade", msg)
 
 
+class V467CurriculumTests(unittest.TestCase):
+    """v4.6.7: penerapan kurikulum kuantitatif open-access.
+    - Hurst (QuantStart/geom random walk): white noise ~0.5, tren >0.6, OU <0.45.
+    - FRED keyless parser (macro emas): CSV -> (last, delta) tanpa API key."""
+
+    def test_hurst_white_noise_near_half(self):
+        import numpy as np
+        rng = np.random.default_rng(11)
+        px = 100.0 + np.cumsum(rng.normal(0, 1.0, 800))
+        h = bot._hurst_exponent(px)
+        self.assertIsNotNone(h)
+        self.assertGreater(h, 0.30)
+        self.assertLess(h, 0.70)
+
+    def test_hurst_trending_above_mean_reverting(self):
+        import numpy as np
+        rng = np.random.default_rng(5)
+        trend = 100.0 + np.linspace(0, 60, 600) + np.cumsum(rng.normal(0, 0.4, 600))
+        # OU mean-revert
+        ou = [100.0]
+        for _ in range(600):
+            ou.append(ou[-1] + 0.5 * (100.0 - ou[-1]) + rng.normal(0, 1.0))
+        ht = bot._hurst_exponent(trend)
+        ho = bot._hurst_exponent(np.array(ou))
+        self.assertIsNotNone(ht)
+        self.assertIsNotNone(ho)
+        self.assertGreater(ht, ho)
+
+    def test_fred_parser_sample_csv(self):
+        class FakeResp:
+            ok = True
+            text = "DATE,DFII10\n2026-12-04,2.75\n2026-12-05,.\n2026-12-08,2.80\n2026-12-09,2.83\n"
+        import unittest.mock as mock
+        with mock.patch.object(bot.requests, "get", return_value=FakeResp()):
+            res = bot._fred_last("DFII10", days=3)
+        self.assertIsNotNone(res)
+        last, delta = res
+        self.assertEqual(last, 2.83)   # titik '.' (missing) dilewati
+        self.assertEqual(delta, 0.08)  # posisi 3 baris efektif di atas: 2.83-2.75
+
+
 class V466MachineFeedTests(unittest.TestCase):
     """v4.6.6: latest_signals.json = umpan mesin-terbaca dari DB.
     Kontrak: hanya sinyal <24 jam, field lengkap, sinyal terbaru duluan."""
