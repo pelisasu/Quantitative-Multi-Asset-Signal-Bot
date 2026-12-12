@@ -254,7 +254,7 @@ COINBASE_GRAN = {"1m": 60, "5m": 300, "15m": 900, "1h": 3600, "6h": 21600, "1d":
 
 # v4.8.3: SATU sumber versi utk semua log & judul Telegram (dulu ada 4 judul
 # hardcode lama — "Bot v4.5" muncul di audit padahal bot sudah v4.8.x).
-BOT_VERSION = "v4.8.3"
+BOT_VERSION = "v4.8.4"
 
 # ==============================================================================
 # LOGGING, TIME & SESSION GUARDS (DST-EXACT + ROLLOVER BLACKOUT)
@@ -1796,6 +1796,22 @@ def retry_pending_notifications(conn: sqlite3.Connection) -> None:
                 conn.execute("UPDATE signals SET notified=1 WHERE id=?", (sid,))
                 conn.commit()
 
+def _wib_hhmm(bar_ts: str) -> str:
+    """v4.8.4: konversi bar_ts UTC -> jam WIB (UTC+7) utk kenyamanan eksekusi.
+
+    Internal bot tetap UTC penuh (bar/gate/dedup); ini HANYA tampilan notif.
+    Gagal parse -> '' (tanpa WIB), jangan pernah mengarang waktu.
+    """
+    try:
+        dt = datetime.fromisoformat(bar_ts.replace("Z", "+00:00"))
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        wib = dt.astimezone(timezone(timedelta(hours=7)))
+        return wib.strftime("%H:%M WIB")
+    except Exception:
+        return ""
+
+
 def format_signal_message(sig: Dict[str, Any]) -> str:
     badge = "🟢" if sig["direction"] == "BUY" else "🔴"
     warn_txt = " ⚠️" if sig["risk_warn"] else ""
@@ -1803,7 +1819,7 @@ def format_signal_message(sig: Dict[str, Any]) -> str:
                 reverse=(sig["direction"] == "SELL"))
     return (
         f"{badge} <b>{_esc(sig['instrument'])} | {_esc(sig['mode'])} | {_esc(sig['direction'])}</b>\n"
-        f"Bar close: <code>{_esc(sig['bar_ts'])}</code> (UTC) | Skor: <code>{sig['score']}/100</code>\n"
+        f"Bar close: <code>{_esc(sig['bar_ts'])}</code> (UTC) = <code>{_wib_hhmm(sig['bar_ts'])}</code> | Skor: <code>{sig['score']}/100</code>\n"
         f"Setup: <code>{_esc(sig['setup'])}</code> ({_esc(sig['regime'])})\n"
         f"Entry (market): <code>{sig['entry']:.2f}</code> | Sumber data: <code>{_esc(sig['source'])}</code>\n"
         f"SL: <code>{sig['sl']:.2f}</code>\n"

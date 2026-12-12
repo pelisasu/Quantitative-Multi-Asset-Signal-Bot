@@ -8,7 +8,7 @@ lalu mengirim sinyal lengkap ke **Telegram**: arah, Entry, SL, TP1–TP3, lot, d
 > adalah hasil pengukuran nyata, bukan janji. Bot dirancang untuk **memilih-milih** —
 > mayoritas waktu ia mengirim `NO_SIGNAL`, dan itu perilaku yang benar.
 
-## Status Mode (v4.8.3)
+## Status Mode (v4.8.4)
 
 ## Kenapa Bot Aman dari Blokir GitHub & Tidak Kehilangan Sinyal (v4.6.5)
 
@@ -69,6 +69,7 @@ Lot: 0.03 ($30) | ADX 27 | RSI 56 | 10:00 UTC
 
 ### Riwayat versi terbaru
 
+- **v4.8.4** — jam WIB di notif sinyal: baris "Bar close" kini memuat waktu Indonesia Barat (mis. 05:00 UTC = 12:00 WIB). Internal bot tetap UTC penuh (keamanan bar/gate/dedup); WIB hanya tampilan notif. 3 uji konversi baru (lintas tengah malam, format ISO, gagal-parse = kosong).
 - **v4.8.3** — satu konstanta BOT_VERSION utk semua judul Telegram & log (judul audit tadinya masih "Bot v4.5" — hardcode lama terlewat 3 rilis).
 - **v4.8.2** — tampilan jujur sentinel PF: kandidat bayangan dgn nol loss
   kini tampil `PF=tanpa-loss(n-min)`, bukan `PF=999` (angka sentinel lama

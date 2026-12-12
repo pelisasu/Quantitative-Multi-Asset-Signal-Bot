@@ -339,6 +339,33 @@ class V451FeatureTests(unittest.TestCase):
         self.assertIn("tidak trade", msg)
 
 
+class V484WibDisplayTests(unittest.TestCase):
+    """v4.8.4: notif menampilkan jam WIB (UTC+7) di samping UTC — tampilan saja,
+    internal tetap UTC. Gagal parse = tanpa WIB, bukan waktu karangan."""
+
+    def test_utc_to_wib_conversion(self):
+        self.assertEqual(bot._wib_hhmm("2026-12-11T09:00:00Z"), "16:00 WIB")
+        self.assertEqual(bot._wib_hhmm("2026-12-11T17:30:00Z"), "00:30 WIB")  # lintas tengah malam
+        self.assertEqual(bot._wib_hhmm("2026-12-11T23:59:00+00:00"), "06:59 WIB")
+
+    def test_invalid_ts_returns_empty(self):
+        self.assertEqual(bot._wib_hhmm("bukan-waktu"), "")
+        self.assertEqual(bot._wib_hhmm(""), "")
+
+    def test_signal_message_contains_wib(self):
+        sig = {
+            "instrument": "XAUUSD", "mode": "SWING", "direction": "SELL",
+            "bar_ts": "2026-12-11T09:00:00Z", "score": 72, "setup": "trend",
+            "regime": "TREND", "entry": 3700.0, "sl": 3710.0,
+            "tp1": 3690.0, "tp2": 3680.0, "tp3": 3670.0,
+            "lot": 0.03, "risk_warn": False, "risk_usd": 30.0,
+            "adx": 25.0, "rsi": 56.0, "source": "binance_paxg",
+        }
+        msg = bot.format_signal_message(sig)
+        self.assertIn("16:00 WIB", msg)
+        self.assertIn("09:00:00Z", msg)  # UTC tetap ada (akuntansi penuh)
+
+
 class V470ShadowFilterTests(unittest.TestCase):
     """v4.6.10: filter kandidat shadow (Hurst & real-yield) wajib strictly-past.
     Kontrak: _make_shadow_allow tanpa filter = None; filter memblok arah yang
