@@ -449,8 +449,12 @@ class V467CurriculumTests(unittest.TestCase):
             ok = True
             text = "DATE,DFII10\n2026-12-04,2.75\n2026-12-05,.\n2026-12-08,2.80\n2026-12-09,2.83\n"
         import unittest.mock as mock
-        with mock.patch.object(bot.requests, "get", return_value=FakeResp()):
-            res = bot._fred_last("DFII10", days=3)
+        bot._FRED_CACHE.pop("DFII10", None)  # v4.8.7: _fred_series kini punya TTL cache
+        try:
+            with mock.patch.object(bot.requests, "get", return_value=FakeResp()):
+                res = bot._fred_last("DFII10", obs_lookback=3)
+        finally:
+            bot._FRED_CACHE.pop("DFII10", None)
         self.assertIsNotNone(res)
         last, delta = res
         self.assertEqual(last, 2.83)   # titik '.' (missing) dilewati
@@ -552,28 +556,28 @@ class V464SignalFormatTests(unittest.TestCase):
         }
 
     def test_full_tp_levels_present_and_ordered(self):
+        # v4.8.7: gaya manual — TP2 = target utama; TP1/TP3 tampil sbg referensi
         msg = bot.format_signal_message(self._sig("BUY"))
-        self.assertIn("TP1:", msg)
-        self.assertIn("TP2:", msg)
-        self.assertIn("TP3:", msg)
-        self.assertIn("target utama", msg)
-        # BUY: SL < Entry < TP1 < TP2 < TP3 tampil urut dalam pesan
-        self.assertLess(msg.index("3690.00"), msg.index("3710.00"))
-        self.assertLess(msg.index("3710.00"), msg.index("3720.00"))
-        self.assertLess(msg.index("3720.00"), msg.index("3730.00"))
+        self.assertIn("TP2 (target utama):", msg)
+        self.assertIn("ref TP1", msg)
+        self.assertIn("3710.00", msg)
+        self.assertIn("3730.00", msg)
+        self.assertIn("Mode", msg)
+        self.assertIn("1 SL + 1 TP2", msg)
 
     def test_sell_levels_reversed(self):
         sig = self._sig("SELL")
         sig.update({"sl": 3710.0, "tp1": 3690.0, "tp2": 3680.0, "tp3": 3670.0})
         msg = bot.format_signal_message(sig)
-        # SELL: tampil TP1 (tertinggi) dulu, lalu TP2, lalu TP3
-        self.assertLess(msg.index("3690.00"), msg.index("3680.00"))
-        self.assertLess(msg.index("3680.00"), msg.index("3670.00"))
+        # SELL: TP2 utama 3680, lalu referensi TP1 3690 dan TP3 3670 tampil
+        self.assertIn("3680.00", msg)
+        self.assertIn("3690.00", msg)
+        self.assertIn("3670.00", msg)
 
     def test_honest_label_and_source(self):
         msg = bot.format_signal_message(self._sig())
-        self.assertIn("info manajemen posisi", msg)
-        self.assertIn("SL + TP2", msg)
+        self.assertIn("tanpa partial/trail", msg)
+        self.assertIn("1 SL + 1 TP2", msg)
         self.assertIn("binance_paxg", msg)
         self.assertIn("Sumber data", msg)
 
@@ -865,8 +869,64 @@ class V486ForensicAuditTests(unittest.TestCase):
                                capture_output=True, text=True, cwd=bot_root())
             self.assertEqual(r.stdout.strip(), "", f"artefak warisan masih dilacak: {legacy}")
 
-    def test_bot_version_v486(self):
-        self.assertEqual(bot.BOT_VERSION, "v4.8.6")
+    def test_bot_version_v487(self):
+        self.assertEqual(bot.BOT_VERSION, "v4.8.7")
+
+    def test_news_cache_write_back_to_state_db(self):
+        # v4.8.7 (adopsi hardening): fetch sukses -> kaliber ditulis ke state DB,
+        # sehingga circuit breaker 7-hari benar-benar punya data utk dibaca.
+        import unittest.mock as mock
+        conn = sqlite3.connect(":memory:")
+        bot.db_init(conn)
+        old_conn = bot._state_conn_ref.get("conn")
+        old_cache = dict(bot._NEWS_CACHE)
+        bot._state_conn_ref["conn"] = conn
+        bot._NEWS_CACHE["ts"], bot._NEWS_CACHE["events"] = 0.0, None
+        xml = ("<rss><event><country>USD</country><impact>high</impact>"
+               "<title>CPI</title><date>2099-01-01</date><time>8:30am</time></event></rss>")
+        class FakeResp:
+            ok = True
+            content = xml.encode()
+        try:
+            with mock.patch.object(bot.requests, "get", return_value=FakeResp()):
+                ev = bot.fetch_news_events()
+            self.assertTrue(ev)  # event ter-parse
+            raw = bot.state_get(conn, "news_cache")
+            self.assertIsNotNone(raw)
+            self.assertIn("events", raw)
+        finally:
+            bot._state_conn_ref["conn"] = old_conn
+            bot._NEWS_CACHE.clear(); bot._NEWS_CACHE.update(old_cache)
+            conn.close()
+
+    def test_effective_balance_default_unchanged(self):
+        # TRACK_EQUITY default 0 -> perilaku lama: balance tetap
+        old = bot.TRACK_EQUITY
+        bot.TRACK_EQUITY = False
+        try:
+            self.assertEqual(bot.effective_balance(None), float(bot.ACCOUNT["balance"]))
+        finally:
+            bot.TRACK_EQUITY = old
+
+    def test_effective_balance_uses_realized_pnl_when_enabled(self):
+        old = bot.TRACK_EQUITY
+        bot.TRACK_EQUITY = True
+        conn = sqlite3.connect(":memory:")
+        bot.db_init(conn)
+        try:
+            conn.execute(
+                "INSERT INTO open_trades (opened_ts, instrument, mode, direction, entry, initial_sl, sl, tp1, tp2, tp3, lot, risk_usd, r_result, status) "
+                "VALUES ('2026-12-11T00:00:00Z','XAUUSD','SWING','BUY',3700.0,3690.0,3690.0,3710.0,3720.0,3730.0,0.01,30.0,-2.0,'SL')"
+            )
+            conn.commit()
+            eff = bot.effective_balance(conn)
+            self.assertEqual(eff, float(bot.ACCOUNT["balance"]) - 60.0)
+        finally:
+            bot.TRACK_EQUITY = old
+            conn.close()
+
+    def test_run_self_test_passes(self):
+        bot.run_self_test()  # tidak boleh raise AssertionError
 
 
 def bot_root() -> str:
