@@ -4,6 +4,10 @@ on:
   schedule:
     # Once a day, well outside the production cron minutes.
     - cron: "5 4 * * *"
+    # v4.8.7b: dead-man check ke-2 (11:05 & 23:05 WIB) — insiden 2026-12-12
+    # menunjukkan stall cron bisa >12 jam; jendela deteksi maksimal kini ~12 jam,
+    # dan setiap audit yang selesai otomatis memicu run produksi (workflow_run).
+    - cron: "45 16 * * *"
   push:
     branches:
       - main

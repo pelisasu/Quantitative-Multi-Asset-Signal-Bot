@@ -9,6 +9,11 @@ on:
     - cron: "8 * * * *"
     - cron: "23 * * * *"
     - cron: "53 * * * *"
+    # v4.8.7b: insiden 2026-12-12 — scheduler GitHub menjatuhkan SEMUA slot cron
+    # ~13 jam (06:31 -> 19:28 UTC). Slot cadangan di menit berbeda menaikkan
+    # peluang minimal satu slot lolos saat scheduler throttle sebagian.
+    - cron: "35 * * * *"
+    - cron: "44 * * * *"
   # v4.6.5: begitu audit harian selesai (mis. instrumen baru dinyatakan LULUS
   # kalibrasi), eval sinyal langsung jalan -- instrumen yang baru hidup tidak
   # menunggu slot cron berikutnya. Ini trigger event resmi GitHub (bukan
