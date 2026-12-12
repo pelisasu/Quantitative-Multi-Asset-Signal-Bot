@@ -8,7 +8,7 @@ lalu mengirim sinyal lengkap ke **Telegram**: arah, Entry, SL, TP1–TP3, lot, d
 > adalah hasil pengukuran nyata, bukan janji. Bot dirancang untuk **memilih-milih** —
 > mayoritas waktu ia mengirim `NO_SIGNAL`, dan itu perilaku yang benar.
 
-## Status Mode (v4.6.10)
+## Status Mode (v4.6.11)
 
 ## Kenapa Bot Aman dari Blokir GitHub & Tidak Kehilangan Sinyal (v4.6.5)
 
@@ -69,6 +69,12 @@ Lot: 0.03 ($30) | ADX 27 | RSI 56 | 10:00 UTC
 
 ### Riwayat versi terbaru
 
+- **v4.6.11** — cetak biru arsitektur resmi: `XAUUSD_BLUEPRINT.md` di akar repo.
+  Berisi spesifikasi multi-gaya XAUUSD (rezim pasar, Hurst, CUSUM, Triple Barrier,
+  Meta-Labeling) + peta pemetaan jujur: setiap modul spesifikasi (data_loader,
+  regime_detector, strategies_classical, signal_dispatcher, backtest_runner) sudah
+  hidup dan teruji di `bot.py`; modul ML (`quant_meta_filter`) tetap terkunci sampai
+  >= 100 sampel OOS kumulatif — di luar itu adalah data mining, bukan bukti.
 - **v4.6.10** — dua kandidat bukti baru di lab bayangan: `hu55` (sinyal tren hanya saat
   Hurst ≥0,55) dan `rydn` (arah XAU mengikuti arah perubahan real yield FRED, data
   strictly-past). Kandidat baru otomatis backfill sejarah penuh. Bukti awal (preliminer):
