@@ -148,7 +148,10 @@ jobs:
         if: always()
         run: |
           set -euo pipefail
-          FILES="trading_signals_v4_2.db calibrated_params_v4_2.json"
+          # v4.6.11b: latest_signals.json wajib ikut FILES — file ini dihasilkan run live
+          # di job ini; kalau tidak di-`rm` sebelum checkout state-data, git menolak
+          # ("untracked working tree files would be overwritten") dan persist gagal diam-diam.
+          FILES="trading_signals_v4_2.db calibrated_params_v4_2.json latest_signals.json"
           FOUND=0
           for f in $FILES; do [ -f "$f" ] && FOUND=1; done
           if [ "$FOUND" = "0" ]; then echo "no state files to persist"; exit 0; fi
@@ -163,7 +166,7 @@ jobs:
               # +refspec: izinkan update non-fast-forward pada ref tracking (race antar workflow)
               git fetch --depth=1 --force origin "+state-data:refs/remotes/origin/state-data" \
                 || git fetch --depth=1 origin state-data || true
-              git checkout -B state-data origin/state-data
+              git checkout -B -f state-data origin/state-data
             else
               git checkout --orphan state-data
               git rm -rf --cached . >/dev/null 2>&1 || true
