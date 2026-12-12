@@ -339,6 +339,50 @@ class V451FeatureTests(unittest.TestCase):
         self.assertIn("tidak trade", msg)
 
 
+class V470ShadowFilterTests(unittest.TestCase):
+    """v4.6.10: filter kandidat shadow (Hurst & real-yield) wajib strictly-past.
+    Kontrak: _make_shadow_allow tanpa filter = None; filter memblok arah yang
+    melawan kondisi; hurst None / ry None = blok (fail-closed, bukan fail-open)."""
+
+    def test_no_filter_config_returns_none(self):
+        self.assertIsNone(bot._make_shadow_allow({}, lambda i: 0.6, lambda i: 0.0))
+        self.assertIsNone(bot._make_shadow_allow({"threshold_delta": 4}, lambda i: 0.6, lambda i: 0.0))
+
+    def test_hurst_min_filter_blocks_low_hurst(self):
+        allow = bot._make_shadow_allow({"hurst_min": 0.55},
+                                       lambda i: 0.52 if i % 2 == 0 else 0.60,
+                                       lambda i: 0.0)
+        self.assertIsNotNone(allow)
+        self.assertFalse(allow(0, "BUY"))    # hurst 0.52 < 0.55 -> blok
+        self.assertTrue(allow(1, "SELL"))    # hurst 0.60 -> lolos
+
+    def test_hurst_none_fails_closed(self):
+        allow = bot._make_shadow_allow({"hurst_min": 0.55}, lambda i: None, lambda i: 0.0)
+        self.assertFalse(allow(0, "BUY"))    # data tidak cukup = blok, bukan lolos
+
+    def test_macro_yield_direction_filter(self):
+        allow = bot._make_shadow_allow({"macro_yield": True}, lambda i: 0.7,
+                                       lambda i: 0.15 if i % 2 == 0 else -0.15)
+        self.assertIsNotNone(allow)
+        self.assertFalse(allow(0, "BUY"))    # yield naik -> BUY emas diblok
+        self.assertTrue(allow(0, "SELL"))    # yield naik -> SELL emas lolos
+        self.assertTrue(allow(1, "BUY"))     # yield turun -> BUY emas lolos
+        self.assertFalse(allow(1, "SELL"))   # yield turun -> SELL emas diblok
+
+    def test_macro_none_fails_closed(self):
+        allow = bot._make_shadow_allow({"macro_yield": True}, lambda i: 0.7, lambda i: None)
+        self.assertFalse(allow(0, "BUY"))
+
+    def test_fred_series_parser_skips_missing(self):
+        class FakeResp:
+            ok = True
+            text = "DATE,DFII10\n2026-12-04,2.75\n2026-12-05,.\n2026-12-08,2.80\n"
+        import unittest.mock as mock
+        with mock.patch.object(bot.requests, "get", return_value=FakeResp()):
+            rows = bot._fred_series("DFII10")
+        self.assertEqual(rows, [("2026-12-04", 2.75), ("2026-12-08", 2.80)])
+
+
 class V467CurriculumTests(unittest.TestCase):
     """v4.6.7: penerapan kurikulum kuantitatif open-access.
     - Hurst (QuantStart/geom random walk): white noise ~0.5, tren >0.6, OU <0.45.

@@ -8,7 +8,7 @@ lalu mengirim sinyal lengkap ke **Telegram**: arah, Entry, SL, TP1–TP3, lot, d
 > adalah hasil pengukuran nyata, bukan janji. Bot dirancang untuk **memilih-milih** —
 > mayoritas waktu ia mengirim `NO_SIGNAL`, dan itu perilaku yang benar.
 
-## Status Mode (v4.6.9)
+## Status Mode (v4.6.10)
 
 ## Kenapa Bot Aman dari Blokir GitHub & Tidak Kehilangan Sinyal (v4.6.5)
 
@@ -69,6 +69,11 @@ Lot: 0.03 ($30) | ADX 27 | RSI 56 | 10:00 UTC
 
 ### Riwayat versi terbaru
 
+- **v4.6.10** — dua kandidat bukti baru di lab bayangan: `hu55` (sinyal tren hanya saat
+  Hurst ≥0,55) dan `rydn` (arah XAU mengikuti arah perubahan real yield FRED, data
+  strictly-past). Kandidat baru otomatis backfill sejarah penuh. Bukti awal (preliminer):
+  keduanya tidak menyelamatkan mesin tren XAU (PF 0,50 / 0,63) — mesin tren XAU tetap
+  mati, dan itu dicatat jujur.
 - **v4.6.9** — audit penuh terhadap Knowledge Base XAUUSD ber-YAML: semua pagar patuh.
   Penolakan karena spread melebar kini punya kategori sendiri (`spread_wide`) di laporan
   mingguan "kenapa bot diam" — tidak lagi tercampur kategori umum.

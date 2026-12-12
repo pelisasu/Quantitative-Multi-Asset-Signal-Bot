@@ -2677,6 +2677,7 @@ SHADOW_CANDIDATES = {
     "th70": {"threshold_delta": 4},
     "tp60": {"tp_override": 6.0},
     "sl26": {"sl_override": 2.6},
+    "hu55": {"hurst_min": 0.55},
 }
 SHADOW_FORCE = {"XAUUSD:SWING"}
 
@@ -2684,7 +2685,8 @@ def _shadow_eval_cache(conn: sqlite3.Connection, inst: str, mode: str, strat: st
                        sc: Optional[List[Optional[Tuple[str, float]]]], df_ent: Any,
                        ent_a: Dict[str, Any], ent_dts: List[datetime], ent_open_ts: Any,
                        sl_mult: float, tp_mult: float, since_ts: float, spr: float,
-                       slp: float, now_iso: str, base_pf: float) -> Optional[str]:
+                       slp: float, now_iso: str, base_pf: float,
+                       allow: Optional[Any] = None) -> Optional[str]:
     """Proses satu cache sinyal kandidat di lab bayangan: insert baris baru sejak
     since_ts, re-resolve posisi OPEN, lalu kembalikan baris laporan (None jika kosong)."""
     if sc is None:
@@ -2692,6 +2694,9 @@ def _shadow_eval_cache(conn: sqlite3.Connection, inst: str, mode: str, strat: st
     n = len(df_ent)
     for i in range(80, n - 2):
         if ent_open_ts[i] <= since_ts or sc[i] is None:
+            continue
+        direction0, atr0 = sc[i]
+        if allow is not None and not allow(i, str(direction0)):
             continue
         bar_ts = ent_dts[i].strftime("%Y-%m-%dT%H:%M:%SZ")
         dup = conn.execute(
@@ -2776,12 +2781,46 @@ def run_shadow_evaluation(conn: sqlite3.Connection) -> List[str]:
             base_pf = float(base.get("oos_pf") or 0.0)
             spr = float(GLOBAL["spread_pts"].get(inst, 1.0))
             slp = float(GLOBAL["slippage_pts"].get(inst, 0.1))
-            for strat, cfg in SHADOW_CANDIDATES.items():
+            # v4.6.10: aksesor filter strictly-past (memo per bar)
+            hurst_memo: Dict[int, Optional[float]] = {}
+
+            def _hurst_at(i: int) -> Optional[float]:
+                if i not in hurst_memo:
+                    hurst_memo[i] = _hurst_exponent(ent_a["Close"][max(0, i - 299):i + 1])
+                return hurst_memo[i]
+
+            ry_rows: List[Tuple[str, float]] = []
+            if inst == "XAUUSD":
+                try:
+                    ry_rows = _fred_series("DFII10")
+                except Exception:
+                    ry_rows = []
+
+            def _ry_delta_at(i: int) -> Optional[float]:
+                if not ry_rows:
+                    return None
+                bar_date = ent_dts[i].strftime("%Y-%m-%d")
+                past = [v for d, v in ry_rows if d < bar_date]
+                if len(past) < 6:
+                    return None
+                return round(past[-1] - past[-6], 3)
+
+            cands = dict(SHADOW_CANDIDATES)
+            if inst == "XAUUSD" and ry_rows:
+                cands["rydn"] = {"macro_yield": True}
+            for strat, cfg in cands.items():
                 th = base_th + int(cfg.get("threshold_delta", 0))
                 tp_mult = float(cfg.get("tp_override", base_tp))
                 sl_mult = float(cfg.get("sl_override", base_sl))
                 sc = precompute_signals_for_threshold(htf_a, htf_sh, htf_sl, htf_close_ts, ent_a, ent_close_ts, ent_dts, inst, mode, th)
-                line = _shadow_eval_cache(conn, inst, mode, strat, sc, df_ent, ent_a, ent_dts, ent_open_ts, sl_mult, tp_mult, since_ts, spr, slp, now_iso, base_pf)
+                # v4.6.10: kandidat BARU backfill sejarah penuh (since=0) supaya
+                # punya sampel sejak hari pertama; kandidat lama lanjut inkremental.
+                has_rows = conn.execute(
+                    "SELECT 1 FROM shadow_signals WHERE instrument=? AND mode=? AND strategy=? LIMIT 1",
+                    (inst, mode, strat),
+                ).fetchone()
+                eff_since = since_ts if has_rows else 0.0
+                line = _shadow_eval_cache(conn, inst, mode, strat, sc, df_ent, ent_a, ent_dts, ent_open_ts, sl_mult, tp_mult, eff_since, spr, slp, now_iso, base_pf, allow=_make_shadow_allow(cfg, _hurst_at, _ry_delta_at))
                 if line:
                     report.append(line)
             if key in SHADOW_FORCE and not base.get("enabled", False):
@@ -2906,6 +2945,54 @@ def run_audit(conn: sqlite3.Connection) -> None:
     state_set(conn, "last_audit_ts", now_utc_iso())
     logging.info("[audit] done")
 
+def _fred_series(series_id: str) -> List[Tuple[str, float]]:
+    """v4.6.10: deret penuh FRED (CSV publik keyless). Return [(tanggal, nilai)]"""
+    r = requests.get(
+        f"https://fred.stlouisfed.org/graph/fredgraph.csv?id={series_id}",
+        timeout=10,
+    )
+    if not r.ok:
+        return []
+    out: List[Tuple[str, float]] = []
+    for ln in r.text.strip().splitlines()[1:]:
+        if not ln.strip():
+            continue
+        parts = ln.split(",")
+        if len(parts) < 2:
+            continue
+        try:
+            out.append((parts[0].strip(), float(parts[1])))
+        except (TypeError, ValueError):
+            continue
+    return out
+
+
+def _make_shadow_allow(cfg: Dict[str, Any], hurst_at, ry_delta_at):
+    """v4.6.10: filter kandidat shadow. hurst_at(i) & ry_delta_at(i) HARUS
+    computed strictly-past (data <= bar i, tanpa t+1). Return None jika
+    kandidat tidak punya filter (perilaku = baseline)."""
+    hmin = cfg.get("hurst_min")
+    macro = bool(cfg.get("macro_yield"))
+    if hmin is None and not macro:
+        return None
+
+    def allow(i: int, direction: str) -> bool:
+        if hmin is not None:
+            h = hurst_at(i)
+            if h is None or h < float(hmin):
+                return False
+        if macro:
+            dy = ry_delta_at(i)
+            if dy is None:
+                return False
+            if direction == "BUY" and dy > 0:
+                return False      # real yield naik = headwind emas
+            if direction == "SELL" and dy < 0:
+                return False      # real yield turun = tailwind emas
+        return True
+    return allow
+
+
 def _fred_last(series_id: str, days: int = 6) -> Optional[Tuple[float, float]]:
     """v4.6.7: nilai terakhir + perubahan n-hari dari FRED (CSV publik, tanpa API key).
     Return (last_value, delta_days) atau None."""
@@ -2996,7 +3083,7 @@ def main() -> None:
     parser.add_argument("--mode", choices=["live", "backtest", "both", "check", "audit", "committee"], default="live")
     args = parser.parse_args()
     setup_logging()
-    logging.info(f"[run] v4.6.9 mode={args.mode} start={now_utc_iso()}")
+    logging.info(f"[run] v4.6.10 mode={args.mode} start={now_utc_iso()}")
     conn = sqlite3.connect(DB_PATH, timeout=30.0)
     db_init(conn)
     _state_conn_ref["conn"] = conn
@@ -3039,7 +3126,7 @@ def main() -> None:
         except Exception:
             pass
         conn.close()
-        logging.info(f"[run] v4.6.9 end={now_utc_iso()}")
+        logging.info(f"[run] v4.6.10 end={now_utc_iso()}")
 
 if __name__ == "__main__":
     main()
