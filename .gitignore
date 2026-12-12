@@ -1,0 +1,9 @@
+
+# runtime artifacts — tidak pernah di-commit (state hidup di branch state-data)
+__pycache__/
+*.pyc
+trading_signals_v4_2.db
+calibrated_params_v4_2.json
+committee_params_v1.json
+backtest_performance_v4_2.png
+latest_signals.json
