@@ -96,6 +96,34 @@ def fetch_coinbase_paxg(interval: str = "1h", limit: int = 300,
     return pd.DataFrame(rec).sort_values("timestamp").tail(limit).reset_index(drop=True)
 
 
+def fetch_yahoo_gc_f(interval: str = "1h", limit: int = 1000,
+                     timeout: int = 20, api_key: Optional[str] = None) -> pd.DataFrame:
+    """Yahoo Finance gold futures GC=F — keyless (terverifikasi hidup).
+
+    CATATAN JUJUR: GC=F = FUTURES (biasanya premium di atas spot/CFD broker).
+    Tetap sah sbg failover krn offset tercatat transparan di meta & di-cap.
+    """
+    import io as _io
+    import yfinance as yf
+    period = {"1h": "730d", "4h": "730d"}.get(interval, "60d")
+    df = yf.download("GC=F", interval=interval, period=period,
+                     progress=False, auto_adjust=False)
+    if df is None or len(df) == 0:
+        raise ValueError("yahoo GC=F: respons kosong")
+    if isinstance(df.columns, pd.MultiIndex):
+        df.columns = [c[0] for c in df.columns]
+    df = df.reset_index()
+    ts_col = "Datetime" if "Datetime" in df.columns else "Date"
+    ts = pd.to_datetime(df[ts_col], utc=True, errors="coerce")
+    out = pd.DataFrame({
+        "timestamp": ts,
+        "open": df["Open"].astype(float), "high": df["High"].astype(float),
+        "low": df["Low"].astype(float), "close": df["Close"].astype(float),
+        "volume": df["Volume"].astype(float).fillna(0.0),
+    }).dropna(subset=["close"])
+    return out.sort_values("timestamp").tail(limit).reset_index(drop=True)
+
+
 def fetch_sifting_io(interval: str = "1h", limit: int = 300,
                      timeout: int = 15, api_key: Optional[str] = None) -> pd.DataFrame:
     """Sifting.io: API nyata tapi WAJIB X-API-Key (terverifikasi: 401 tanpa key).
@@ -131,6 +159,8 @@ FETCH_CHAIN: List[Dict[str, Any]] = [
      "interval_map": {"1h": "1h", "4h": "4h"}},
     {"name": "coinbase_paxg", "fn": fetch_coinbase_paxg, "requires_key": False,
      "interval_map": {"1h": "1h", "4h": "4h"}},
+    {"name": "yahoo_gc_f", "fn": fetch_yahoo_gc_f, "requires_key": False,
+     "interval_map": {"1h": "1h"}},
     # Sumber yang disebut spesifikasi AGENTS.MD — terdaftar di rantai, status jujur:
     {"name": "sifting_io", "fn": fetch_sifting_io, "requires_key": True,
      "interval_map": {}},

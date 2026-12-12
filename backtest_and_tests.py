@@ -281,10 +281,13 @@ class TestMultiFeedFailover(unittest.TestCase):
 
 class TestQuantML(unittest.TestCase):
     def test_cusum_fires_on_drift_not_noise(self):
+        # Skala log-return (v4.8.1): harga = 100*exp(cumsum(r)), vol = std log-ret
         rng = np.random.default_rng(11)
-        flat = pd.Series(3700 + rng.normal(0, 0.3, 300).cumsum())
-        drift = pd.Series(3700 + np.arange(300) * 0.5 + rng.normal(0, 0.3, 300))
-        vol = pd.Series(np.full(300, 0.5), index=flat.index)
+        r_flat = rng.normal(0.0, 0.001, 600)
+        r_drift = rng.normal(0.004, 0.001, 600)
+        flat = pd.Series(100.0 * np.exp(np.cumsum(r_flat)))
+        drift = pd.Series(100.0 * np.exp(np.cumsum(r_drift)))
+        vol = pd.Series(np.full(600, 0.001))
         cfg_thr = config.get("quant_ml", "cusum_threshold_vol")
         ev_flat = qml.cusum_filter(flat, vol, threshold_vol_mult=cfg_thr)
         ev_drift = qml.cusum_filter(drift, vol, threshold_vol_mult=cfg_thr)
@@ -292,18 +295,28 @@ class TestQuantML(unittest.TestCase):
                         "CUSUM harus memicu drift jauh lebih sering daripada noise datar")
         self.assertGreater(len(ev_drift), 10)
 
+    def test_cusum_unit_consistency(self):
+        # PERBAIKAN v4.8.1: vol skala log-return + harga wajar TIDAK boleh
+        # menjadikan setiap bar event (bug lama: 2168/2199 bar = event)
+        rng = np.random.default_rng(23)
+        close = pd.Series(3700.0 * np.exp(np.cumsum(rng.normal(0, 0.0015, 1000))))
+        vol = pd.Series(np.full(1000, 0.0015))
+        ev = qml.cusum_filter(close, vol)
+        self.assertLess(len(ev), len(close) * 0.5,
+                        "event tidak boleh mendekati setiap bar (bug unit lama)")
+
     def test_triple_barrier_known_path(self):
         close = pd.Series([100, 101, 102, 103, 104, 105, 106])
-        vol = pd.Series([1.0] * 7)
+        vol = pd.Series([0.02] * 7)  # barrier persentase: upper=101*1.02=103.02
         labels = qml.triple_barrier_labels(close, [1], vol, pt_mult=1.0, sl_mult=1.0,
                                            vertical_bars=4)
         row = labels.iloc[0]
-        self.assertEqual(row["label"], 1)      # upper=102 tersentuh di bar 2 (idx)
-        self.assertEqual(int(row["hit_idx"]), 2)
+        self.assertEqual(row["label"], 1)      # 104 >= 103.02 di idx 4
+        self.assertEqual(int(row["hit_idx"]), 4)
 
     def test_triple_barrier_sl_priority_on_ambiguous_bar(self):
-        close = pd.Series([100, 99, 103, 100])  # bar 1: jatuh ke bawah = SL
-        vol = pd.Series([1.0] * 4)
+        close = pd.Series([100, 98.5, 103, 100])  # bar 1: tembus lower barrier = SL
+        vol = pd.Series([0.01] * 4)               # lower = 100*(1-1*0.01) = 99
         labels = qml.triple_barrier_labels(close, [0], vol, pt_mult=2.0, sl_mult=1.0,
                                            vertical_bars=3)
         self.assertEqual(labels.iloc[0]["label"], -1)

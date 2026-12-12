@@ -3083,7 +3083,7 @@ def main() -> None:
     parser.add_argument("--mode", choices=["live", "backtest", "both", "check", "audit", "committee"], default="live")
     args = parser.parse_args()
     setup_logging()
-    logging.info(f"[run] v4.8.0 mode={args.mode} start={now_utc_iso()}")
+    logging.info(f"[run] v4.8.1 mode={args.mode} start={now_utc_iso()}")
     conn = sqlite3.connect(DB_PATH, timeout=30.0)
     db_init(conn)
     _state_conn_ref["conn"] = conn
@@ -3126,7 +3126,7 @@ def main() -> None:
         except Exception:
             pass
         conn.close()
-        logging.info(f"[run] v4.8.0 end={now_utc_iso()}")
+        logging.info(f"[run] v4.8.1 end={now_utc_iso()}")
 
 if __name__ == "__main__":
     main()

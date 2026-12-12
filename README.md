@@ -8,7 +8,7 @@ lalu mengirim sinyal lengkap ke **Telegram**: arah, Entry, SL, TP1–TP3, lot, d
 > adalah hasil pengukuran nyata, bukan janji. Bot dirancang untuk **memilih-milih** —
 > mayoritas waktu ia mengirim `NO_SIGNAL`, dan itu perilaku yang benar.
 
-## Status Mode (v4.8.0)
+## Status Mode (v4.8.1)
 
 ## Kenapa Bot Aman dari Blokir GitHub & Tidak Kehilangan Sinyal (v4.6.5)
 
@@ -69,6 +69,14 @@ Lot: 0.03 ($30) | ADX 27 | RSI 56 | 10:00 UTC
 
 ### Riwayat versi terbaru
 
+- **v4.8.1** — perbaikan BUG UNIT krusial di quant_ml: barrier Triple Barrier
+  kini persentase (close × (1 ± mult×vol)) dan CUSUM memakai log-return —
+  sebelumnya barrier cuma ±0,2 sen di harga 3700 sehingga semua label noise
+  (event 2.168/2.199 bar = hampir tiap bar). Kini 394 event bermakna.
+  Rantai failover + Yahoo GC=F (keyless, futures — premium tercatat jujur).
+  Fitur meta diperkaya (sesi, jarak swing, ema-gap, vol-ratio). Hasil jujur:
+  AUC meta tetap ~0,5 dan TIDAK stabil (0,38–0,61) → meta-model dinyatakan
+  TIDAK LAYAK utk produksi (3 iterasi habis), tetap terkunci bukti.
 - **v4.8.0** — loader multi-feed + failover otomatis (`multi_feed_loader.py`)
   sesuai AGENTS.md v2: rantai sumber berurutan, timeout/error/invalid → pindah
   otomatis, sumber ber-API-key dilewati transparan (Sifting.io terverifikasi

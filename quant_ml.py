@@ -28,16 +28,17 @@ def _cfg(section: str, key: str) -> float:
 # ---------------------------------------------------------------------------
 def cusum_filter(close: pd.Series, vol: pd.Series,
                  threshold_vol_mult: Optional[float] = None) -> List[int]:
-    """CUSUM dua sisi (S+ / S−) pada return, ambang = mult * vol bar tsb.
+    """CUSUM dua sisi (S+ / S−) pada LOG-RETURN, ambang = mult * vol bar tsb.
 
-    Event tercatat pada bar t ketika |S| melewati ambang, lalu S di-reset ke 0
-    (standar López de Prado). Kausal: S[t] hanya dari return <= t.
-    Return: daftar indeks bar event (naik).
+    v4.8.1 PERBAIKAN UNIT: dulu memakai selisih dolar (close.diff) vs ambang
+    skala log-return — mismatch skala membuat hampir tiap bar jadi event
+    (2.168/2.199 bar). Kini keduanya skala log-return, event hanya pergerakan
+    bermakna. S di-reset ke 0 setelah event (standar López de Prado). Kausal.
     """
     mult = float(threshold_vol_mult if threshold_vol_mult is not None
                  else _cfg("quant_ml", "cusum_threshold_vol"))
     close = close.astype(float)
-    ret = close.diff().fillna(0.0)
+    ret = np.log(close / close.shift(1)).fillna(0.0)  # log-return: skala sama dgn vol
     events: List[int] = []
     s_pos = 0.0
     s_neg = 0.0
@@ -72,6 +73,12 @@ def triple_barrier_labels(close: pd.Series, events: List[int], vol: pd.Series,
     - Vertical      : `vertical_bars` bar ke depan       -> label 0 (timeout).
     Aturan sentuh sekaligus dalam satu bar (gap ekstrem): prioritas konservatif
     = -1 (SL lebih dulu — asumsi biaya/eksekusi terburuk, selaras disiplin bot).
+
+    v4.8.1 PERBAIKAN UNIT: barrier kini PERSENTASE terhadap volatilitas return
+    (upper = c0 * (1 + pt_mult*vol), lower = c0 * (1 - sl_mult*vol)) — dulu
+    barrier ditambahkan absolut dalam dolar sementara vol ber-skala log-return
+    (~0.0015), membuat barrier hanya ~0.2 sen di harga 3700 dan semua label
+    menjadi noise. `vol` yang diharapkan: std log-return (kolom ret_vol).
     """
     pt = float(pt_mult if pt_mult is not None else _cfg("quant_ml", "tb_pt_mult"))
     sl = float(sl_mult if sl_mult is not None else _cfg("quant_ml", "tb_sl_mult"))
@@ -86,7 +93,7 @@ def triple_barrier_labels(close: pd.Series, events: List[int], vol: pd.Series,
         v = float(vol.iloc[t0]) if pd.notna(vol.iloc[t0]) else None
         if v is None or v <= 0:
             continue
-        upper, lower = c0 + pt * v, c0 - sl * v
+        upper, lower = c0 * (1.0 + pt * v), c0 * (1.0 - sl * v)
         label = 0
         hit_bar = None
         for j in range(t0 + 1, min(t0 + 1 + vb, n)):
@@ -112,17 +119,20 @@ def meta_features(df: pd.DataFrame, event_idx: int, direction: int) -> Optional[
     direction: +1 (BUY) / -1 (SELL) — arah dari model PRIMER, bukan dari fitur masa depan.
     """
     row = df.iloc[event_idx]
-    cols = ["atr", "atr_z", "ret_vol", "rsi", "zscore", "momentum_10"]
+    cols = ["atr_z", "ret_vol", "rsi", "zscore", "momentum_10",
+            "hour_sin", "hour_cos", "dist_swing_hi", "dist_swing_lo",
+            "ema_gap", "ret_3", "vol_ratio"]  # v4.8.1: fitur konteks diperkaya
     vals = []
     for c in cols:
         v = row[c]
         if pd.isna(v):
             return None  # fitur tidak lengkap = event dibuang, bukan diisi angka karangan
         vals.append(float(v))
-    # Fitur interaksi arah (kausal): momentum & z-score dinormalisasi arah sinyal
-    mom, zs = vals[5], vals[4]  # vals = [atr, atr_z, ret_vol, rsi, zscore, momentum_10]
+    # Fitur interaksi arah (kausal): momentum/z-score/ema_gap dinormalisasi arah sinyal
+    mom, zs, gap = vals[4], vals[3], vals[9]
     vals.append(direction * mom)
     vals.append(direction * zs)
+    vals.append(direction * gap)
     vals.append(float(direction))
     return np.array(vals, dtype=float)
 

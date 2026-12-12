@@ -124,6 +124,17 @@ def add_causal_features(df: pd.DataFrame, spread: Optional[pd.Series] = None) ->
 
     out["atr_z"] = (out["atr"] - out["atr"].rolling(vw, min_periods=vw // 2).mean()) / \
         out["atr"].rolling(vw, min_periods=vw // 2).std().replace(0.0, np.nan)
+
+    # v4.8.1 fitur konteks diperkaya (kausal — hanya data <= t):
+    hh = out["timestamp"].dt.hour
+    out["hour_sin"] = np.sin(2 * np.pi * hh / 24)   # sesi (siklik, tanpa loncat tengah malam)
+    out["hour_cos"] = np.cos(2 * np.pi * hh / 24)
+    out["dist_swing_hi"] = (out["swing_high"] - out["close"]) / out["atr"]  # jarak struktur (ATR)
+    out["dist_swing_lo"] = (out["close"] - out["swing_low"]) / out["atr"]
+    out["ema_gap"] = (out["ema_fast"] - out["ema_slow"]) / out["atr"]       # kekuatan tren
+    out["ret_3"] = out["close"] / out["close"].shift(3) - 1.0
+    vol_short = np.log(out["close"] / out["close"].shift(1)).rolling(6, min_periods=3).std()
+    out["vol_ratio"] = vol_short / out["ret_vol"]  # ekspansi vol jangka pendek vs panjang
     if spread is not None:
         out["spread"] = spread
     return out
