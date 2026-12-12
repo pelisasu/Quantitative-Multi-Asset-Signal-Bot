@@ -252,6 +252,10 @@ TIMEFRAMES = {
 
 COINBASE_GRAN = {"1m": 60, "5m": 300, "15m": 900, "1h": 3600, "6h": 21600, "1d": 86400}
 
+# v4.8.3: SATU sumber versi utk semua log & judul Telegram (dulu ada 4 judul
+# hardcode lama — "Bot v4.5" muncul di audit padahal bot sudah v4.8.x).
+BOT_VERSION = "v4.8.3"
+
 # ==============================================================================
 # LOGGING, TIME & SESSION GUARDS (DST-EXACT + ROLLOVER BLACKOUT)
 # ==============================================================================
@@ -2638,7 +2642,7 @@ def run_daily_calibration_if_due(conn: sqlite3.Connection) -> None:
         run_calibration("SCALPING", plot_chart=False)
         state_set(conn, "last_cal_ts", now_utc_iso())
         cal = load_calibrated_params()
-        lines = ["🧪 <b>Bot v4.5 Daily Calibration</b> | " + now_utc_iso()]
+        lines = [f"🧪 <b>Bot {BOT_VERSION} Daily Calibration</b> | " + now_utc_iso()]
         for key in sorted(cal):
             d = cal[key] or {}
             flag = "✅ ENABLED" if d.get("enabled", True) else "⛔ DISABLED"
@@ -2868,7 +2872,7 @@ def run_audit(conn: sqlite3.Connection) -> None:
     wins = 0
     streak, max_streak = 0, 0
     decay_flags: List[str] = []
-    lines = [f"\U0001f50e <b>Bot v4.5 Audit Forensik</b> | {now_utc_iso()}"]
+    lines = [f"\U0001f50e <b>Bot {BOT_VERSION} Audit Forensik</b> | {now_utc_iso()}"]
     if hibernating:
         lines.append("\u26a0\ufe0f Status: SAFE MODE (hibernasi aktif)")
     cal = load_calibrated_params()
@@ -3049,7 +3053,7 @@ def _hurst_exponent(prices, max_lag: int = 20) -> Optional[float]:
 
 def run_check(conn: sqlite3.Connection) -> None:
     open_cnt = conn.execute("SELECT COUNT(*) FROM open_trades WHERE status='OPEN'").fetchone()[0]
-    lines = [f"🩺 <b>Bot v4.5 Check</b> | Open Trades: <code>{open_cnt}</code>"]
+    lines = [f"🩺 <b>Bot {BOT_VERSION} Check</b> | Open Trades: <code>{open_cnt}</code>"]
     for inst in INSTRUMENTS:
         micro = fetch_live_microstructure(inst)
         px = f"{micro['price']:.2f}" if micro["price"] else "feed-fallback"
@@ -3087,7 +3091,7 @@ def main() -> None:
     parser.add_argument("--mode", choices=["live", "backtest", "both", "check", "audit", "committee"], default="live")
     args = parser.parse_args()
     setup_logging()
-    logging.info(f"[run] v4.8.2 mode={args.mode} start={now_utc_iso()}")
+    logging.info(f"[run] {BOT_VERSION} mode={args.mode} start={now_utc_iso()}")
     conn = sqlite3.connect(DB_PATH, timeout=30.0)
     db_init(conn)
     _state_conn_ref["conn"] = conn
@@ -3114,7 +3118,7 @@ def main() -> None:
             run_calibration("SCALPING", plot_chart=False)
     except Exception as e:
         logging.error(f"[fatal] {e}\n{traceback.format_exc()}")
-        send_telegram(f"⚠️ <b>Bot v4.6.0 Error</b>\n<code>{_esc(str(e)[:300])}</code>")
+        send_telegram(f"⚠️ <b>Bot {BOT_VERSION} Error</b>\n<code>{_esc(str(e)[:300])}</code>")
         sys.exit(1)
     finally:
         try:
@@ -3130,7 +3134,7 @@ def main() -> None:
         except Exception:
             pass
         conn.close()
-        logging.info(f"[run] v4.8.2 end={now_utc_iso()}")
+        logging.info(f"[run] {BOT_VERSION} end={now_utc_iso()}")
 
 if __name__ == "__main__":
     main()
