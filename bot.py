@@ -2747,7 +2747,10 @@ def _shadow_eval_cache(conn: sqlite3.Connection, inst: str, mode: str, strat: st
         verdict = " \u2192 KANDIDAT PROMOSI"
     elif n_res >= 20:
         verdict = " \u2192 TIDAK DIPROMOSIKAN"
-    line = "\U0001f9ec " + f"{inst} {mode} shadow[{strat}]: n={n_res} PF={pf:.2f} (baseline {base_pf:.2f})" + verdict
+    # v4.8.2: tampilan jujur utk sentinel 999 (tidak ada loss) — jangan terlihat
+    # seperti PF nyata; n kecil tanpa loss = belum berarti apa-apa.
+    pf_disp = "tanpa-loss(n-min)" if (gl <= 1e-9 and gw > 0) else f"{pf:.2f}"
+    line = "\U0001f9ec " + f"{inst} {mode} shadow[{strat}]: n={n_res} PF={pf_disp} (baseline {base_pf:.2f})" + verdict
     logging.info(f"[shadow] {inst} {mode} {strat} n={n_res} pf={pf:.2f}")
     return line
 
@@ -2907,7 +2910,8 @@ def run_audit(conn: sqlite3.Connection) -> None:
             verdict = "PERLU KALIBRASI ULANG"
         if verdict != "OK":
             decay_flags.append(f"{inst} {mode}")
-        lines.append(f"\u2022 {inst} {mode}: n={n} WR={100.0*w/n:.0f}% PF={pf:.2f} (baseline OOS PF={baseline_pf:.2f}) sumR={s_r:+.2f} \u2192 {verdict}")
+        pf_disp = "tanpa-loss(n-min)" if (gross_loss <= 1e-9 and gross_win > 0) else f"{pf:.2f}"
+        lines.append(f"\u2022 {inst} {mode}: n={n} WR={100.0*w/n:.0f}% PF={pf_disp} (baseline OOS PF={baseline_pf:.2f}) sumR={s_r:+.2f} \u2192 {verdict}")
         logging.info(f"[audit] {inst} {mode} n={n} wr={100.0*w/max(n,1):.1f} pf={pf:.2f} verdict={verdict}")
 
     if total_n > 0:
@@ -3083,7 +3087,7 @@ def main() -> None:
     parser.add_argument("--mode", choices=["live", "backtest", "both", "check", "audit", "committee"], default="live")
     args = parser.parse_args()
     setup_logging()
-    logging.info(f"[run] v4.8.1 mode={args.mode} start={now_utc_iso()}")
+    logging.info(f"[run] v4.8.2 mode={args.mode} start={now_utc_iso()}")
     conn = sqlite3.connect(DB_PATH, timeout=30.0)
     db_init(conn)
     _state_conn_ref["conn"] = conn
@@ -3126,7 +3130,7 @@ def main() -> None:
         except Exception:
             pass
         conn.close()
-        logging.info(f"[run] v4.8.1 end={now_utc_iso()}")
+        logging.info(f"[run] v4.8.2 end={now_utc_iso()}")
 
 if __name__ == "__main__":
     main()

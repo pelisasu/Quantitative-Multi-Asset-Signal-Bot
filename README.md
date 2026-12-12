@@ -8,7 +8,7 @@ lalu mengirim sinyal lengkap ke **Telegram**: arah, Entry, SL, TP1–TP3, lot, d
 > adalah hasil pengukuran nyata, bukan janji. Bot dirancang untuk **memilih-milih** —
 > mayoritas waktu ia mengirim `NO_SIGNAL`, dan itu perilaku yang benar.
 
-## Status Mode (v4.8.1)
+## Status Mode (v4.8.2)
 
 ## Kenapa Bot Aman dari Blokir GitHub & Tidak Kehilangan Sinyal (v4.6.5)
 
@@ -69,6 +69,10 @@ Lot: 0.03 ($30) | ADX 27 | RSI 56 | 10:00 UTC
 
 ### Riwayat versi terbaru
 
+- **v4.8.2** — tampilan jujur sentinel PF: kandidat bayangan dgn nol loss
+  kini tampil `PF=tanpa-loss(n-min)`, bukan `PF=999` (angka sentinel lama
+  bisa terbaca sbg PF nyata). Verifikasi forensik: seluruh angka audit
+  harian cocok 100% dgn database produksi state-data.
 - **v4.8.1** — perbaikan BUG UNIT krusial di quant_ml: barrier Triple Barrier
   kini persentase (close × (1 ± mult×vol)) dan CUSUM memakai log-return —
   sebelumnya barrier cuma ±0,2 sen di harga 3700 sehingga semua label noise
