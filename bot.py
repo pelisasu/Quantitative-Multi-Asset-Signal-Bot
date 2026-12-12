@@ -1170,7 +1170,9 @@ def evaluate_bar_pair_arrays(
     if (bull_brk or bull_pb) and has_vol and vol_ratio >= 1.25: sb += 5
     if (bear_brk or bear_pb) and has_vol and vol_ratio >= 1.25: ss += 5
 
-    diag = f"regime={regime} adx={adx:.1f} er={er:.2f} rsi={rsi:.1f} vwap_z={vwap_z:+.1f} sb={sb} ss={ss}"
+    hu = _hurst_exponent(ent_a["Close"][max(0, ent_idx - 299):ent_idx + 1])
+    hu_s = f"{hu:.2f}" if hu is not None else "n/a"
+    diag = f"regime={regime} adx={adx:.1f} er={er:.2f} hu={hu_s} rsi={rsi:.1f} vwap_z={vwap_z:+.1f} sb={sb} ss={ss}"
 
     if htf_trend == 1 and sb >= threshold and sb >= ss + 10:
         direction, score = "BUY", sb
@@ -2955,6 +2957,22 @@ def run_check(conn: sqlite3.Connection) -> None:
         line = f"• {inst}: px={px} spread={micro['spread_pts']:.2f} div={micro['div_bps']:.1f}bps ({micro['source']}{venue_info})"
         logging.info(f"[check] {line}")
         lines.append(line)
+    # Pemisahan eksplisit raw feed vs offset kalibrasi vs spot (pagar #5 KB-XAU):
+    if "XAUUSD" in INSTRUMENTS:
+        try:
+            raw = fetch_paxg("PAXGUSDT", 3, max_batches=1)
+            raw_close = float(raw["Close"].iloc[-1]) if raw is not None and raw is not False and len(raw) else None
+        except Exception:
+            raw_close = None
+        spot = _fetch_spot_xau()
+        if raw_close and spot and spot.get("mid"):
+            off = float(spot["mid"]) - raw_close
+            cal_line = (f"Kalibrasi XAU: raw_paxg={raw_close:.2f} | spot_mid={float(spot['mid']):.2f} "
+                        f"| offset={off:+.2f} (cap +-0.5%)")
+        else:
+            cal_line = "Kalibrasi XAU: n/a (feed spot/raw gagal)"
+        logging.info(f"[check] {cal_line}")
+        lines.append(cal_line)
     ry = _fred_last("DFII10")          # real yield 10Y TIPS (penggerak emas)
     dx = _fred_last("DTWEXBGS")        # dolar AS indeks luas (H.10)
     ry_s = f"real10y={ry[0]:.2f}% (6h-chg {ry[1]:+.2f})" if ry else "real10y=n/a"
@@ -2969,7 +2987,7 @@ def main() -> None:
     parser.add_argument("--mode", choices=["live", "backtest", "both", "check", "audit", "committee"], default="live")
     args = parser.parse_args()
     setup_logging()
-    logging.info(f"[run] v4.6.7 mode={args.mode} start={now_utc_iso()}")
+    logging.info(f"[run] v4.6.8 mode={args.mode} start={now_utc_iso()}")
     conn = sqlite3.connect(DB_PATH, timeout=30.0)
     db_init(conn)
     _state_conn_ref["conn"] = conn
@@ -3012,7 +3030,7 @@ def main() -> None:
         except Exception:
             pass
         conn.close()
-        logging.info(f"[run] v4.6.7 end={now_utc_iso()}")
+        logging.info(f"[run] v4.6.8 end={now_utc_iso()}")
 
 if __name__ == "__main__":
     main()

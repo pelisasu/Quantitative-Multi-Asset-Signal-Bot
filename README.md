@@ -8,7 +8,7 @@ lalu mengirim sinyal lengkap ke **Telegram**: arah, Entry, SL, TP1–TP3, lot, d
 > adalah hasil pengukuran nyata, bukan janji. Bot dirancang untuk **memilih-milih** —
 > mayoritas waktu ia mengirim `NO_SIGNAL`, dan itu perilaku yang benar.
 
-## Status Mode (v4.6.7)
+## Status Mode (v4.6.8)
 
 ## Kenapa Bot Aman dari Blokir GitHub & Tidak Kehilangan Sinyal (v4.6.5)
 
@@ -69,6 +69,9 @@ Lot: 0.03 ($30) | ADX 27 | RSI 56 | 10:00 UTC
 
 ### Riwayat versi terbaru
 
+- **v4.6.8** — transparansi kalibrasi emas di health-check: harga mentah PAXG vs spot vs
+  offset terpisah jelas (raw/offset/eksekusi tidak dicampur), + Hurst resmi tampil di
+  diagnostik evaluasi (label rezim harus jujur — 0.5 = acak, bukan "trending").
 - **v4.6.7** — kurikulum kuantitatif open-access diterapkan: konteks makro emas keyless
   dari FRED (real yield 10Y TIPS + indeks dolar) tampil di tiap health-check, plus kalkulator
   Hurst versi benar (untuk membedakan tren/acak/pantulan — pelajaran dari label APEX yang salah).
