@@ -8,7 +8,7 @@ lalu mengirim sinyal lengkap ke **Telegram**: arah, Entry, SL, TP1–TP3, lot, d
 > adalah hasil pengukuran nyata, bukan janji. Bot dirancang untuk **memilih-milih** —
 > mayoritas waktu ia mengirim `NO_SIGNAL`, dan itu perilaku yang benar.
 
-## Status Mode (v4.6.8)
+## Status Mode (v4.6.9)
 
 ## Kenapa Bot Aman dari Blokir GitHub & Tidak Kehilangan Sinyal (v4.6.5)
 
@@ -69,6 +69,9 @@ Lot: 0.03 ($30) | ADX 27 | RSI 56 | 10:00 UTC
 
 ### Riwayat versi terbaru
 
+- **v4.6.9** — audit penuh terhadap Knowledge Base XAUUSD ber-YAML: semua pagar patuh.
+  Penolakan karena spread melebar kini punya kategori sendiri (`spread_wide`) di laporan
+  mingguan "kenapa bot diam" — tidak lagi tercampur kategori umum.
 - **v4.6.8** — transparansi kalibrasi emas di health-check: harga mentah PAXG vs spot vs
   offset terpisah jelas (raw/offset/eksekusi tidak dicampur), + Hurst resmi tampil di
   diagnostik evaluasi (label rezim harus jujur — 0.5 = acak, bukan "trending").

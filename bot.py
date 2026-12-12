@@ -1345,7 +1345,16 @@ def evaluate_signal(instrument: str, mode: str,
     close_px = float(ent_a["Close"][-1])
     if res is None:
         logging.info(f"[eval] {instrument} {mode} | src={src} close={close_px:.2f} | {diag}")
-        note_reject("choppy" if "CHOPPY" in str(diag) else ("score" if "score<" in str(diag) else "gate"))
+        _d = str(diag)
+        if "CHOPPY" in _d:
+            _cat = "choppy"
+        elif "spread_spike" in _d:
+            _cat = "spread_wide"
+        elif "score<" in _d:
+            _cat = "score"
+        else:
+            _cat = "gate"
+        note_reject(_cat)
         return None
 
     direction, score, regime, setup_name, ctx = res
@@ -2987,7 +2996,7 @@ def main() -> None:
     parser.add_argument("--mode", choices=["live", "backtest", "both", "check", "audit", "committee"], default="live")
     args = parser.parse_args()
     setup_logging()
-    logging.info(f"[run] v4.6.8 mode={args.mode} start={now_utc_iso()}")
+    logging.info(f"[run] v4.6.9 mode={args.mode} start={now_utc_iso()}")
     conn = sqlite3.connect(DB_PATH, timeout=30.0)
     db_init(conn)
     _state_conn_ref["conn"] = conn
@@ -3030,7 +3039,7 @@ def main() -> None:
         except Exception:
             pass
         conn.close()
-        logging.info(f"[run] v4.6.8 end={now_utc_iso()}")
+        logging.info(f"[run] v4.6.9 end={now_utc_iso()}")
 
 if __name__ == "__main__":
     main()
