@@ -177,7 +177,10 @@ _NEWS_CACHE: Dict[str, Any] = {"ts": 0.0, "events": None}
 # v4.8.5: status sumber kalender berita utk transparansi (news_gate_status).
 _NEWS_FALLBACK: Dict[str, Any] = {"mode": "unknown", "age_h": 0.0}
 MAX_SIGNAL_AGE_MIN = {"SCALPING": 12.0, "SWING": 90.0}
-MAX_ENTRY_DRIFT_FRAC = 0.30
+# v4.8.6 (audit HIGH-05): drift guard kini env-configurable. Default tetap 0.30
+# (ketat 0.15 tanpa bukti akan menolak banyak sinyal sah yg terkena jeda cron 8-53 mnt;
+# boleh diperketat via BOT_MAX_ENTRY_DRIFT_FRAC=0.15 tanpa sentuh kode).
+MAX_ENTRY_DRIFT_FRAC = float(os.getenv("BOT_MAX_ENTRY_DRIFT_FRAC", "0.30"))
 
 GLOBAL = {
     "min_score_signal":      70,
@@ -205,6 +208,10 @@ GLOBAL = {
     "bt_min_equity":         2000.0,
     "bt_max_dd_stop":        0.30,
     "bt_min_fold_trades":    5,
+    # v4.8.6 (audit CRIT-03): minimum total trade OOS (stitched walk-forward)
+    # sebelum instrumen/varian boleh AKTIF otomatis. Naik dari 4 -> 20 (sejajar
+    # gerbang promosi shadow n>=20; label PRELIMINER tetap <40, terbukti >=100).
+    "bt_min_oos_trades":     int(os.getenv("BOT_MIN_OOS_TRADES", "20")),
     "bt_min_profit_factor":  1.05,
     "mc_runs":               500,
     "mc_min_prob_profit":    0.55,
@@ -293,7 +300,7 @@ COINBASE_GRAN = {"1m": 60, "5m": 300, "15m": 900, "1h": 3600, "6h": 21600, "1d":
 
 # v4.8.3: SATU sumber versi utk semua log & judul Telegram (dulu ada 4 judul
 # hardcode lama — "Bot v4.5" muncul di audit padahal bot sudah v4.8.x).
-BOT_VERSION = "v4.8.5"
+BOT_VERSION = "v4.8.6"
 
 # ==============================================================================
 # LOGGING, TIME & SESSION GUARDS (DST-EXACT + ROLLOVER BLACKOUT)
@@ -980,8 +987,15 @@ def compute_indicators(df: Any, vwap_win: int = 24) -> Any:
     vwap   = pv_sum / (v_sum + 1e-9)
     vwap_var = ((tp - vwap) ** 2 * vol).rolling(vwap_win, min_periods=1).sum() / (v_sum + 1e-9)
     vwap_std = np.sqrt(vwap_var.clip(lower=0.0))
-    df["vwap"]   = vwap
-    df["vwap_z"] = np.where(vwap_std > 1e-9, (close - vwap) / vwap_std, 0.0)
+    # v4.8.6 (audit HIGH-03): feed tanpa volume riil (mis. Yahoo XAUUSD=X/^NDX)
+    # membuat vol terimputasi konstan -> vwap hanya SMA sintetis yang maknanya
+    # BERBEDA dari vwap feed bervolume (skala fitur berubah saat failover).
+    # Jujur: tandai vwap = NaN saat tidak ada volume riil di jendela; scoring
+    # vwap di mesin sinyal akan dilewati (bukan mengarang +5 palsu).
+    real_v_sum = raw_vol.where(raw_vol > 0, 0.0).rolling(vwap_win, min_periods=1).sum()
+    no_real_vol = ~(real_v_sum > 0)
+    df["vwap"]   = np.where(no_real_vol, np.nan, vwap)
+    df["vwap_z"] = np.where(no_real_vol, 0.0, np.where(vwap_std > 1e-9, (close - vwap) / vwap_std, 0.0))
 
     bb_std = close.rolling(20, min_periods=20).std(ddof=0)
     bb_w   = 4.0 * bb_std
@@ -1137,8 +1151,11 @@ def evaluate_bar_pair_arrays(
     slope = float(ent_a["slope20"][ent_idx])
     rsi   = float(ent_a["rsi14"][ent_idx])
     mad_z = float(ent_a["mad_zscore20"][ent_idx]) if math.isfinite(ent_a["mad_zscore20"][ent_idx]) else 0.0
-    vwap  = float(ent_a["vwap"][ent_idx]) if math.isfinite(ent_a["vwap"][ent_idx]) else ec
-    vwap_z = float(ent_a["vwap_z"][ent_idx]) if math.isfinite(ent_a["vwap_z"][ent_idx]) else 0.0
+    # v4.8.6 (audit HIGH-03): vwap NaN (feed tanpa volume riil) -> SKOR vwap
+    # dilewati total untuk kedua arah; jangan fallback ke ec (dulu bikin +5 palsu).
+    vwap_ok = math.isfinite(ent_a["vwap"][ent_idx])
+    vwap  = float(ent_a["vwap"][ent_idx]) if vwap_ok else float("nan")
+    vwap_z = float(ent_a["vwap_z"][ent_idx]) if vwap_ok else 0.0
     sq_ratio = float(ent_a["squeeze_ratio"][ent_idx])
     pdi   = float(htf_a["plus_di"][htf_idx])
     mdi   = float(htf_a["minus_di"][htf_idx])
@@ -1207,8 +1224,9 @@ def evaluate_bar_pair_arrays(
     if ec > ee20 and slope > 0: sb += 8
     if ec < ee20 and slope < 0: ss += 8
 
-    if ec >= vwap and vwap_z <= 1.8:  sb += 5
-    if ec <= vwap and vwap_z >= -1.8: ss += 5
+    if vwap_ok:
+        if ec >= vwap and vwap_z <= 1.8:  sb += 5
+        if ec <= vwap and vwap_z >= -1.8: ss += 5
 
     if (bull_brk or bull_pb) and has_vol and vol_ratio >= 1.25: sb += 5
     if (bear_brk or bear_pb) and has_vol and vol_ratio >= 1.25: ss += 5
@@ -2337,7 +2355,7 @@ def run_committee_calibration(mode: str = "SWING") -> None:
             n_folds = len(folds)
             enabled = (
                 (oos_passes >= min_passes_req)
-                and (len(stitched_oos_r) >= 4)
+                and (len(stitched_oos_r) >= int(GLOBAL["bt_min_oos_trades"]))
                 and (stitched_oos_pf >= 1.02)
                 and (full_r["trades"] >= 8)
                 and (full_r["profit_factor"] >= float(GLOBAL["bt_min_profit_factor"]))
@@ -2467,7 +2485,7 @@ def run_calibration(mode: str = "SWING", plot_chart: bool = True) -> None:
         n_folds = len(folds)
         enabled = (
             (oos_passes >= min_passes_req)
-            and (len(stitched_oos_r) >= 4)
+            and (len(stitched_oos_r) >= int(GLOBAL["bt_min_oos_trades"]))
             and (stitched_oos_pf >= 1.02)
             and (full_r["trades"] >= 8)
             and (full_r["profit_factor"] >= float(GLOBAL["bt_min_profit_factor"]))
@@ -2543,26 +2561,32 @@ def fetch_news_events() -> List[Tuple[str, str]]:
     events: Optional[List[Tuple[str, str]]] = None
     try:
         r = requests.get(NEWS_FEED_URL, timeout=8, headers={"User-Agent": "signal-bot-v4.5/4.5.0"})
-        if r.ok:
-            import xml.etree.ElementTree as ET
-            root = ET.fromstring(r.content)
-            parsed: List[Tuple[str, str]] = []
-            for ev in root.iter("event"):
-                try:
-                    if (ev.findtext("country") or "").strip() != "USD":
+    except Exception as _e:  # v4.8.6 (audit LOW-02): jangan diam-diam — catat jenis error
+        logging.warning(f"[news-gate] fetch error: {type(_e).__name__}: {_e}")
+        r = None
+    if r is not None:
+        try:
+            if r.ok:
+                import xml.etree.ElementTree as ET
+                root = ET.fromstring(r.content)
+                parsed: List[Tuple[str, str]] = []
+                for ev in root.iter("event"):
+                    try:
+                        if (ev.findtext("country") or "").strip() != "USD":
+                            continue
+                        if (ev.findtext("impact") or "").strip().lower() != "high":
+                            continue
+                        title = (ev.findtext("title") or "").strip()
+                        dt = _parse_ff_datetime(ev.findtext("date") or "", ev.findtext("time") or "")
+                        if title and dt:
+                            parsed.append((dt.strftime("%Y-%m-%dT%H:%M:%SZ"), title))
+                    except Exception:
                         continue
-                    if (ev.findtext("impact") or "").strip().lower() != "high":
-                        continue
-                    title = (ev.findtext("title") or "").strip()
-                    dt = _parse_ff_datetime(ev.findtext("date") or "", ev.findtext("time") or "")
-                    if title and dt:
-                        parsed.append((dt.strftime("%Y-%m-%dT%H:%M:%SZ"), title))
-                except Exception:
-                    continue
-            if parsed:
-                events = parsed
-    except Exception:
-        events = None
+                if parsed:
+                    events = parsed
+        except Exception as _e:
+            logging.warning(f"[news-gate] parse error: {type(_e).__name__}: {_e}")
+            events = None
     if events is not None:
         _NEWS_CACHE["events"], _NEWS_CACHE["ts"] = events, now_s
         _NEWS_FALLBACK["mode"], _NEWS_FALLBACK["age_h"] = "live", 0.0
@@ -3215,6 +3239,17 @@ def main() -> None:
     args = parser.parse_args()
     require_core_dependencies()  # v4.8.5 (audit ARC-04): fail-fast saat startup
     setup_logging()
+    # v4.8.6 (audit CRIT-01): transparansi spesifikasi kontrak — nilai pip/lot
+    # diambil dari env (XAU_PIP_VALUE, NAS100_PIP_VALUE, dst); WAJIB dicocokkan
+    # dgn spesifikasi kontrak broker MT5 pengguna. Tampil di log setiap run.
+    try:
+        _specs = ", ".join(
+            f"{k}:pip={v['contract']['pip_value_per_lot']:g},minlot={v['contract']['min_lot']:g}"
+            for k, v in INSTRUMENTS.items()
+        )
+        logging.info(f"[startup] spesifikasi kontrak (cocokkan dgn broker MT5 Anda!): {_specs}")
+    except Exception:
+        pass
     logging.info(f"[run] {BOT_VERSION} mode={args.mode} start={now_utc_iso()}")
     conn = sqlite3.connect(DB_PATH, timeout=30.0)
     db_init(conn)

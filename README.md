@@ -8,7 +8,7 @@ lalu mengirim sinyal lengkap ke **Telegram**: arah, Entry, SL, TP1–TP3, lot, d
 > adalah hasil pengukuran nyata, bukan janji. Bot dirancang untuk **memilih-milih** —
 > mayoritas waktu ia mengirim `NO_SIGNAL`, dan itu perilaku yang benar.
 
-## Status Mode (v4.8.5)
+## Status Mode (v4.8.6)
 
 ## Kenapa Bot Aman dari Blokir GitHub & Tidak Kehilangan Sinyal (v4.6.5)
 
@@ -69,6 +69,7 @@ Lot: 0.03 ($30) | ADX 27 | RSI 56 | 10:00 UTC
 
 ### Riwayat versi terbaru
 
+- **v4.8.6** — tindak lanjut audit forensik kedua (16 temuan; diverifikasi satu per satu): (1) **HIGH-03** — feed tanpa volume riil (Yahoo XAUUSD=X/^NDX) tidak lagi mengarang VWAP sintetis: vwap = NaN → skor vwap dilewati kedua arah (dulu fallback ke entry membuat +5 bias); (2) **CRIT-03** — minimum total trade OOS naik 4→20 (`BOT_MIN_OOS_TRADES`) sebelum varian/instrumen boleh aktif otomatis, sejajar gerbang promosi shadow; (3) **HIGH-05** — drift guard kini env-configurable (`BOT_MAX_ENTRY_DRIFT_FRAC`, default tetap 0.30); (4) **CRIT-01** — spesifikasi kontrak (pip/lot) ditampilkan di log setiap run agar wajib dicocokkan dengan broker MT5 (nilai sudah env-configurable sejak lama: XAU_PIP_VALUE dll.); (5) **LOW-01** — 7 artefak warisan (db/json/png lama) dihapus dari repo + .gitignore; (6) **LOW-02** — error fetch/parse news feed kini dicatat jenisnya. Terbantahkan dengan bukti: MED-05/HIGH-01 (rollover blackout 16:55–18:05 NY sudah ada), CRIT-02 (concurrency group tunggal `bot-pipeline` sudah menyatukan live+audit), MED-01 (penolakan lot dihitung & tampil di audit). Ditunda jujur: HMAC latest_signals.json (menunggu EA), kalibrasi mingguan, pemecahan file. 7 tes baru (total 91 hijau).
 - **v4.8.5** — tindak lanjut audit forensik eksternal bot.py (perbaikan gap nyata, bukti utk yang sudah ada): (1) **RSK-01** news gate kini transparan — status sumber kalender (feed langsung / cache X jam / tanpa kalender + tanda USANG) tampil di Audit Forensik harian, log eksplisit saat cache usang, dan opsi `BOT_NEWS_STALE_BLOCK=1` utk menahan sinyal saat cache melewati batas usang (default tetap fail-open, perilaku tidak berubah); (2) **EXE-01** notif sinyal kini menampilkan batas waktu keras: "Berlaku s/d <UTC> (= WIB) | batas keras 90 mnt" — setelah itu sinyal sah tapi tidak boleh dieksekusi; (3) **ARC-04** fail-fast: startup berhenti dengan pesan jelas jika numpy/pandas hilang (bukan gagal tersembunyi); (4) **ARC-01** judul header dibersihkan + komentar eksplisit bahwa nama file `v4_2` adalah ID artefak state (bukan versi kode — mengganti nama akan memutus kontinuitas DB di branch state-data). Temuan lain diverifikasi: RSK-02 sudah tertangani stress-test biaya 2× di gerbang promosi; ARC-03 penolakan sudah dipersist ke state DB; DAT-01 XAU sudah multi-feed + kalibrasi spot; ARC-02 file-split tetap ditunda sengaja (keputusan XAUUSD_BLUEPRINT.md Bagian 6). 8 uji baru (total 84 hijau).
 - **v4.8.4** — jam WIB di notif sinyal: baris "Bar close" kini memuat waktu Indonesia Barat (mis. 05:00 UTC = 12:00 WIB). Internal bot tetap UTC penuh (keamanan bar/gate/dedup); WIB hanya tampilan notif. 3 uji konversi baru (lintas tengah malam, format ISO, gagal-parse = kosong).
 - **v4.8.3** — satu konstanta BOT_VERSION utk semua judul Telegram & log (judul audit tadinya masih "Bot v4.5" — hardcode lama terlewat 3 rilis).

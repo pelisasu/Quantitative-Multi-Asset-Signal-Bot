@@ -1,9 +1,15 @@
+import math
 import os
 import sys
 import types
 import sqlite3
 import tempfile
 import unittest
+
+try:
+    import pandas as pd  # noqa: F401
+except ImportError:
+    pd = None
 from datetime import datetime, timezone
 
 ROOT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -789,7 +795,82 @@ class V485ForensicAuditTests(unittest.TestCase):
             bot._missing_core_modules = orig
 
     def test_bot_version_is_single_source_v485(self):
-        self.assertEqual(bot.BOT_VERSION, "v4.8.5")
+        # v4.8.6: rilis berikutnya menggantikan guard ini — konstanta tunggal tetap divalidasi di V486
+        self.assertRegex(bot.BOT_VERSION, r"^v4\.[89]\.")
+
+
+class V486ForensicAuditTests(unittest.TestCase):
+    """v4.8.6: tindak lanjut audit forensik kedua (16 temuan).
+    HIGH-01/MED-05 -> rollover window sudah ada (regresi guard);
+    HIGH-03 -> vwap jujur utk feed tanpa volume riil;
+    CRIT-03 -> minimum total trade OOS utk enable otomatis;
+    HIGH-05 -> drift guard env-configurable;
+    LOW-01 -> artefak warisan tidak lagi dilacak git."""
+
+    def _ny(self, wd: int, hh: int, mm: int):
+        from zoneinfo import ZoneInfo
+        return datetime(2026, 12, 7 + wd, hh, mm, tzinfo=ZoneInfo("America/New_York"))
+
+    def test_rollover_blackout_window_1655_1805_ny(self):
+        # Senin-Jumat non-krypto: blokir 16:55-18:05 NY (audit HIGH-01/MED-05)
+        self.assertTrue(bot.rollover_blackout("XAUUSD", now=self._ny(0, 17, 30)))
+        self.assertTrue(bot.rollover_blackout("XAUUSD", now=self._ny(0, 16, 55)))
+        self.assertTrue(bot.rollover_blackout("XAUUSD", now=self._ny(0, 18, 5)))
+        self.assertFalse(bot.rollover_blackout("XAUUSD", now=self._ny(0, 16, 54)))
+        self.assertFalse(bot.rollover_blackout("XAUUSD", now=self._ny(0, 18, 6)))
+        self.assertFalse(bot.rollover_blackout("XAUUSD", now=self._ny(0, 12, 0)))
+        # kripto 24/7 tidak diblokir
+        self.assertFalse(bot.rollover_blackout("BTCUSD", now=self._ny(0, 17, 30)))
+
+    def test_vwap_is_nan_for_zero_volume_feed(self):
+        import numpy as _np
+        if pd is None:
+            self.skipTest("pandas tidak tersedia")
+        n = 260
+        base = 3700.0 + _np.cumsum(_np.sin(_np.arange(n) / 7.0))
+        df = pd.DataFrame({
+            "Open": base, "High": base + 1.0, "Low": base - 1.0,
+            "Close": base + 0.5, "Volume": _np.zeros(n),
+        }, index=pd.date_range("2026-01-01", periods=n, freq="1h", tz="UTC"))
+        out = bot.compute_indicators(df)
+        self.assertTrue(_np.isnan(out["vwap"].iloc[-1]))
+        self.assertEqual(float(out["vwap_z"].iloc[-1]), 0.0)
+
+    def test_vwap_computed_when_real_volume_present(self):
+        import numpy as _np
+        if pd is None:
+            self.skipTest("pandas tidak tersedia")
+        n = 260
+        base = 3700.0 + _np.cumsum(_np.sin(_np.arange(n) / 7.0))
+        df = pd.DataFrame({
+            "Open": base, "High": base + 1.0, "Low": base - 1.0,
+            "Close": base + 0.5, "Volume": _np.abs(_np.sin(_np.arange(n)) ) * 1000 + 10,
+        }, index=pd.date_range("2026-01-01", periods=n, freq="1h", tz="UTC"))
+        out = bot.compute_indicators(df)
+        self.assertTrue(math.isfinite(float(out["vwap"].iloc[-1])))
+
+    def test_min_oos_trades_gate_default_20(self):
+        self.assertEqual(int(bot.GLOBAL["bt_min_oos_trades"]), 20)
+
+    def test_drift_frac_env_default_030(self):
+        self.assertIsInstance(bot.MAX_ENTRY_DRIFT_FRAC, float)
+        self.assertEqual(bot.MAX_ENTRY_DRIFT_FRAC, 0.30)
+
+    def test_legacy_artifacts_not_tracked(self):
+        # verifikasi via git index (bukan keberadaan file lokal di sandbox)
+        import subprocess
+        for legacy in ("trading_signals_v4.db", "trading_signals.db",
+                       "calibrated_params_v4.json", "backtest_performance_v3.png"):
+            r = subprocess.run(["git", "ls-files", "--", legacy],
+                               capture_output=True, text=True, cwd=bot_root())
+            self.assertEqual(r.stdout.strip(), "", f"artefak warisan masih dilacak: {legacy}")
+
+    def test_bot_version_v486(self):
+        self.assertEqual(bot.BOT_VERSION, "v4.8.6")
+
+
+def bot_root() -> str:
+    return os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
 if __name__ == "__main__":
