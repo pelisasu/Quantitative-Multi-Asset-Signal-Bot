@@ -127,15 +127,18 @@ anti-overfit Bagian 1.1 sendiri. Maka pemetaannya:
   (pantulan rev1/rev2) / `precompute_signals_level` (lvl20/lvl34) — semua
   diuji di lab bayangan, bukan dipaksakan ke produksi.
 
-### 5.4 `quant_meta_filter.py` -> BELUM DIBANGUN — TERKUNCI BUKTI (BY DESIGN)
+### 5.4 `quant_meta_filter.py` -> TERBANGUN v4.7.0 sebagai `quant_ml.py` — TERKUNCI PRODUKSI (BY DESIGN)
 - CUSUM / Triple Barrier / Meta-Labeling membutuhkan >= 100 sampel OOS
   kumulatif (aturan tetap repo: label "terbukti" hanya di atas angka itu).
 - Saat ini XAU OOS < 40 (status PRELIMINER). Melatih RF/GBM di atas <40 trade
   = data mining yang diharamkan Bagian 1 dan prompt disiplin anti-ilusi.
-- Benihnya sudah ditanam dan berjalan: `_hurst_exponent` (kandidat `hu55`),
-  `_fred_series`/`_fred_last` FRED keyless (DFII10 real yield — kandidat
-  `rydn`, v4.6.10). Hasil shadow jujur: XAU hu55 PF=0.50, rydn PF=0.63 vs
-  baseline 1.79 — TIDAK dipromosikan; bukti menang, bukan harapan.
+- v4.7.0: modul `quant_ml.py` terbangun penuh (CUSUM + Triple Barrier +
+  Meta-Labeling TimeSeriesSplit) dan diuji 24 unit test + run data asli
+  2.199 bar PAXG H1. Hasil OOS jujur: akurasi fold 0,48–0,52, AUC 0,47–0,53
+  = TIDAK ADA kekuatan prediksi di set fitur saat ini. Maka meta-model
+  TIDAK masuk produksi (bukan karena terkunci sampel — 2.155 event cukup —
+  tapi karena buktinya bilang dia tidak menambah apa pun). Angka yang
+  jelek dilaporkan, bukan disembunyikan.
 - Desain final tercatat: CUSUM filter (ambang 2*vol rolling) -> label Triple
   Barrier (pt_mult/sl_mult = kalibrasi, vertical 12 bar H1) -> meta-model
   GradientBoosting + TimeSeriesSplit 5 fold, prob >= 0.60, SEMUA harus lolos

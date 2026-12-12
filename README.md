@@ -8,7 +8,7 @@ lalu mengirim sinyal lengkap ke **Telegram**: arah, Entry, SL, TP1–TP3, lot, d
 > adalah hasil pengukuran nyata, bukan janji. Bot dirancang untuk **memilih-milih** —
 > mayoritas waktu ia mengirim `NO_SIGNAL`, dan itu perilaku yang benar.
 
-## Status Mode (v4.6.11)
+## Status Mode (v4.7.0)
 
 ## Kenapa Bot Aman dari Blokir GitHub & Tidak Kehilangan Sinyal (v4.6.5)
 
@@ -69,6 +69,15 @@ Lot: 0.03 ($30) | ADX 27 | RSI 56 | 10:00 UTC
 
 ### Riwayat versi terbaru
 
+- **v4.7.0** — pipeline kuantitatif modular XAUUSD terbangun penuh sesuai
+  AGENTS.md: `config.py`, `data_pipeline.py`, `regime_engine.py`,
+  `strategies.py`, `quant_ml.py` (CUSUM + Triple Barrier + Meta-Labeling
+  TimeSeriesSplit), `signal_higiene.py`, `backtest_and_tests.py`. 24 unit
+  test baru (total 65, semua hijau) termasuk uji anti-look-ahead otomatis
+  (mengubah data masa depan TIDAK boleh mengubah keputusan di t). Run data
+  emas asli 2.199 bar PAXG H1: 13 sinyal primer lolos higiene; meta-model
+  OOS AUC 0,47–0,53 = tidak ada kekuatan prediksi → TIDAK masuk produksi.
+  Angka jelek dilaporkan jujur; tidak ada janji akurasi 99%.
 - **v4.6.11** — cetak biru arsitektur resmi: `XAUUSD_BLUEPRINT.md` di akar repo.
   Berisi spesifikasi multi-gaya XAUUSD (rezim pasar, Hurst, CUSUM, Triple Barrier,
   Meta-Labeling) + peta pemetaan jujur: setiap modul spesifikasi (data_loader,
