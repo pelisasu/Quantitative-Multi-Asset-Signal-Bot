@@ -56,6 +56,12 @@ CONFIG: Dict[str, Dict[str, float]] = {
         "atr_spike_z": 3.0,          # ambang blokir volatilitas ekstrem (selaras regime)
         "spread_cap_ratio": 2.8,
     },
+    # ---- Sumber harga multi-feed (multi_feed_loader.py) ---------------------
+    "feeds": {
+        # Offset kalibrasi terhadap MT5 broker (Headway). 0.0 = pakai raw feed.
+        # Diukur via Swissquote spot (measure_calibration_offset) — di-log transparan.
+        "calibration_offset_mt5": 0.0,
+    },
     # ---- Harga feed vs eksekusi ----------------------------------------------
     "price": {
         "max_calibration_offset_pct": 0.5,  # cap offset kalibrasi ±0.5% (bot.py)

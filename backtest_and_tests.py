@@ -23,6 +23,7 @@ import pandas as pd
 
 import config
 import data_pipeline as dp
+import multi_feed_loader as mfl
 import quant_ml as qml
 import regime_engine as re_
 import signal_higiene as sh
@@ -179,6 +180,105 @@ class TestStrategies(unittest.TestCase):
         self.assertEqual(st.macro_bias(None), 0)
 
 
+class TestMultiFeedFailover(unittest.TestCase):
+    """AGENTS.MD 5.7: uji failover saat sumber pertama error/invalid."""
+
+    @staticmethod
+    def _valid_df(n: int = 50, price: float = 3700.0) -> pd.DataFrame:
+        ts = pd.date_range("2025-01-01", periods=n, freq="1h", tz="UTC")
+        return pd.DataFrame({
+            "timestamp": ts, "open": [price] * n, "high": [price + 2] * n,
+            "low": [price - 2] * n, "close": [price] * n, "volume": [1.0] * n,
+        })
+
+    def test_failover_on_first_source_error(self):
+        def bad(iv, limit, api_key=None):
+            raise TimeoutError("simulasi timeout sumber primary")
+        chain = [
+            {"name": "primary_palsu", "fn": bad, "requires_key": False,
+             "interval_map": {"1h": "1h"}},
+            {"name": "cadangan_ok", "fn": lambda iv, limit, api_key=None: self._valid_df(),
+             "requires_key": False, "interval_map": {"1h": "1h"}},
+        ]
+        df, meta = mfl.fetch_ohlcv_with_failover("1h", 50, chain=chain)
+        self.assertEqual(meta["source_name"], "cadangan_ok")
+        self.assertEqual(meta["attempts"][0]["status"], "failed")
+        self.assertIn("TimeoutError", meta["attempts"][0]["reason"])
+
+    def test_failover_on_invalid_ohlcv(self):
+        bad_df = self._valid_df()
+        bad_df.loc[10, "high"] = bad_df.loc[10, "low"] - 1.0  # integritas rusak
+        chain = [
+            {"name": "data_rusak", "fn": lambda iv, limit, api_key=None: bad_df,
+             "requires_key": False, "interval_map": {"1h": "1h"}},
+            {"name": "data_baik", "fn": lambda iv, limit, api_key=None: self._valid_df(60),
+             "requires_key": False, "interval_map": {"1h": "1h"}},
+        ]
+        df, meta = mfl.fetch_ohlcv_with_failover("1h", 60, chain=chain)
+        self.assertEqual(meta["source_name"], "data_baik")
+        self.assertEqual(meta["attempts"][0]["status"], "invalid")
+        self.assertIn("integritas", meta["attempts"][0]["reason"])
+
+    def test_keyless_skips_key_sources_transparently(self):
+        called = {"hit": False}
+
+        def should_not_run(iv, limit, api_key=None):
+            called["hit"] = True
+            return self._valid_df()
+        chain = [
+            {"name": "berbayar", "fn": should_not_run, "requires_key": True,
+             "interval_map": {"1h": "1h"}},
+            {"name": "keyless_ok", "fn": lambda iv, limit, api_key=None: self._valid_df(),
+             "requires_key": False, "interval_map": {"1h": "1h"}},
+        ]
+        df, meta = mfl.fetch_ohlcv_with_failover("1h", 50, chain=chain)
+        self.assertFalse(called["hit"], "sumber ber-key tidak boleh dipanggil saat keyless")
+        self.assertEqual(meta["attempts"][0]["status"], "skipped")
+
+    def test_all_fail_raises_with_log(self):
+        def bad(iv, limit, api_key=None):
+            raise ConnectionError("down")
+        chain = [{"name": "x", "fn": bad, "requires_key": False,
+                  "interval_map": {"1h": "1h"}}]
+        with self.assertRaises(RuntimeError) as ctx:
+            mfl.fetch_ohlcv_with_failover("1h", 50, chain=chain)
+        self.assertIn("x", str(ctx.exception))
+
+    def test_integrity_validator_rules(self):
+        ok_df = self._valid_df()
+        ok, why = mfl.validate_ohlcv_integrity(ok_df)
+        self.assertTrue(ok, why)
+        bad1 = self._valid_df()
+        bad1.loc[5, "high"] = bad1.loc[5, "open"] - 1.0  # high < open
+        ok1, why1 = mfl.validate_ohlcv_integrity(bad1)
+        self.assertFalse(ok1)
+        self.assertIn("integritas", why1)
+        bad2 = self._valid_df()
+        bad2.loc[6, "low"] = bad2.loc[6, "close"] + 1.0  # low > close
+        ok2, why2 = mfl.validate_ohlcv_integrity(bad2)
+        self.assertFalse(ok2)
+
+    def test_calibration_offset_applied_and_capped(self):
+        chain = [{"name": "ok", "fn": lambda iv, limit, api_key=None: self._valid_df(),
+                  "requires_key": False, "interval_map": {"1h": "1h"}}]
+        df, meta = mfl.fetch_ohlcv_with_failover("1h", 50, chain=chain)
+        self.assertEqual(meta["raw_feed_price"], 3700.0)
+        self.assertEqual(meta["calibrated_price"], 3700.0 + meta["calibration_offset"])
+
+    def test_signal_schema_has_source_fields(self):
+        df = _prepared(_synthetic_df(n=300))
+        t = len(df) - 1
+        reg = {"regime": re_.RANGE, "hurst": 0.40, "atr": float(df["atr"].iloc[t]),
+               "atr_z": -0.5, "reason": "uji"}
+        df.loc[df.index[t], "zscore"] = -2.5
+        sig = st.mean_reversion(df, t, reg)
+        packed = sh.build_signal(df, t, sig, source_name="binance_paxg",
+                                 calibration_offset=1.23)
+        self.assertEqual(packed["source_name"], "binance_paxg")
+        self.assertEqual(packed["calibration_offset"], 1.23)
+        self.assertIn("binance_paxg", sh.format_alert(packed))
+
+
 class TestQuantML(unittest.TestCase):
     def test_cusum_fires_on_drift_not_noise(self):
         rng = np.random.default_rng(11)
@@ -292,9 +392,15 @@ def run_walk_forward(limit: int = 2200) -> dict:
 
     JUJUR: hasil dicetak apa adanya; label PRELIMINER bila event < 100.
     """
-    print("[1/6] mengambil PAXG H1 Binance (keyless)...")
-    df = dp.drop_unclosed_bar(dp.fetch_binance_paxg_h1(limit=limit))
+    print("[1/6] mengambil OHLCV via rantai multi-feed + failover (keyless)...")
+    df, feed_meta = mfl.fetch_ohlcv_with_failover("1h", limit)
+    df = dp.drop_unclosed_bar(dp.sanitize_ohlcv(df))
     df = _prepared(df)
+    print(f"      sumber aktif: {feed_meta['source_name']} | "
+          f"raw={feed_meta['raw_feed_price']} | offset={feed_meta['calibration_offset']:+.2f} | "
+          f"calibrated={feed_meta['calibrated_price']}")
+    for a in feed_meta["attempts"]:
+        print(f"      [failover] {a['source']}: {a['status']} — {a['reason'][:90]}")
     print(f"      bar tertutup tersedia: {len(df)} "
           f"({df['timestamp'].iloc[0]} .. {df['timestamp'].iloc[-1]})")
 
@@ -306,7 +412,9 @@ def run_walk_forward(limit: int = 2200) -> dict:
         regimes[reg["regime"]] += 1
         sig = st.generate_primary_signal(df, t, reg, real_yield_delta=None)
         if sig is not None:
-            sigs.append(sh.build_signal(df, t, sig))
+            sigs.append(sh.build_signal(df, t, sig,
+                                        source_name=feed_meta["source_name"],
+                                        calibration_offset=feed_meta["calibration_offset"]))
     print(f"      rezim: {regimes}")
     print(f"      sinyal primer dihasilkan: {len(sigs)}")
 
@@ -370,7 +478,12 @@ def run_walk_forward(limit: int = 2200) -> dict:
     label_status = "PRELIMINER (<100 event)" if n_labels < 100 else \
         f"cukup sampel ({n_labels} event) — tetap bukan janji profit"
     return {
-        "bars": len(df), "regimes": regimes, "primary_signals": len(sigs),
+        "bars": len(df), "feed_source": feed_meta["source_name"],
+        "feed_attempts": feed_meta["attempts"],
+        "raw_feed_price": feed_meta["raw_feed_price"],
+        "calibration_offset": feed_meta["calibration_offset"],
+        "calibrated_price": feed_meta["calibrated_price"],
+        "regimes": regimes, "primary_signals": len(sigs),
         "cusum_events": len(events), "labeled_events": n_labels,
         "label_dist": dist, "meta_samples": len(y), "meta_usable": info.get("usable", False),
         "meta_folds": info.get("folds", []), "hygiene_accepted": accepted,

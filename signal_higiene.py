@@ -32,8 +32,13 @@ def make_signal_id(symbol: str, timeframe: str, bar_ts: str, direction: str) -> 
 
 
 def build_signal(df: pd.DataFrame, idx: int, sig: Dict[str, Any], symbol: str = "XAUUSD",
-                 timeframe: str = "H1", meta_probability: Optional[float] = None) -> Dict[str, Any]:
-    """Bungkus sinyal primer menjadi paket lengkap + signal_id + timestamp."""
+                 timeframe: str = "H1", meta_probability: Optional[float] = None,
+                 source_name: str = "unknown", calibration_offset: float = 0.0) -> Dict[str, Any]:
+    """Bungkus sinyal primer menjadi paket lengkap + signal_id + timestamp.
+
+    v4.8.0: skema wajib bertambah `source_name` & `calibration_offset`
+    (AGENTS.MD Bagian 2.3 — transparansi sumber & kalibrasi di tiap sinyal).
+    """
     bar_ts = pd.Timestamp(df["timestamp"].iloc[idx]).strftime("%Y-%m-%dT%H:%M:%SZ")
     out = {
         "timestamp": bar_ts,
@@ -49,6 +54,8 @@ def build_signal(df: pd.DataFrame, idx: int, sig: Dict[str, Any], symbol: str = 
         "atr": sig["atr"],
         "signal_id": make_signal_id(symbol, timeframe, bar_ts, sig["direction"]),
         "bar_index": int(idx),
+        "source_name": source_name,
+        "calibration_offset": float(calibration_offset),
         "setup": sig.get("setup", ""),
         "reason": sig.get("reason", ""),
     }
@@ -141,10 +148,12 @@ def format_alert(sig: Dict[str, Any]) -> str:
     """Format pesan alert siap Telegram (tanpa janji profit; angka terukur)."""
     arrow = "\U0001F7E2" if sig["direction"] == "BUY" else "\U0001F534"
     meta = f" | meta_p={sig['meta_probability']:.2f}" if "meta_probability" in sig else ""
+    src = f"Sumber: {sig.get('source_name', 'n/a')} (offset {sig.get('calibration_offset', 0.0):+.2f})\n"
     return (
         f"{arrow} {sig['symbol']} {sig['timeframe']} — {sig['direction']}\n"
         f"Rezim: {sig['regime']} | Gaya: {sig['style']}{meta}\n"
         f"Bar close: {sig['timestamp']} (UTC)\n"
+        f"{src}"
         f"Entry : {sig['entry_ref']}\n"
         f"SL    : {sig['stop_loss']}\n"
         f"TP1   : {sig['take_profit_1']}\n"

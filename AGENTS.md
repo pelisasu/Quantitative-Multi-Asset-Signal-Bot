@@ -1,6 +1,8 @@
 # AGENTS.MD — XAUUSD COMPLETE MULTI-STYLE BOT & QUANT PIPELINE SPECIFICATION
 
-> Status implementasi: **v4.7.0** — seluruh 7 modul spesifikasi ini TERBANGUN,
+> Status implementasi: **v4.8.0** — seluruh modul spesifikasi ini TERBANGUN
+> termasuk v2: `multi_feed_loader.py` (failover otomatis multi-sumber,
+> validasi integritas OHLC, kalibrasi MT5 terukur),
 > TERUJI, dan TERJALANKAN pada data emas asli (Binance PAXG H1, keyless).
 > Produksi Telegram tetap dijaga `bot.py` (gerbang kalibrasi + lab bayangan);
 > modul-modul di bawah adalah pipeline kuantitatif yang menjadi mesin bukti

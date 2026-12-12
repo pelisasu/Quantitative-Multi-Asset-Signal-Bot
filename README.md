@@ -8,7 +8,7 @@ lalu mengirim sinyal lengkap ke **Telegram**: arah, Entry, SL, TP1–TP3, lot, d
 > adalah hasil pengukuran nyata, bukan janji. Bot dirancang untuk **memilih-milih** —
 > mayoritas waktu ia mengirim `NO_SIGNAL`, dan itu perilaku yang benar.
 
-## Status Mode (v4.7.0)
+## Status Mode (v4.8.0)
 
 ## Kenapa Bot Aman dari Blokir GitHub & Tidak Kehilangan Sinyal (v4.6.5)
 
@@ -69,6 +69,14 @@ Lot: 0.03 ($30) | ADX 27 | RSI 56 | 10:00 UTC
 
 ### Riwayat versi terbaru
 
+- **v4.8.0** — loader multi-feed + failover otomatis (`multi_feed_loader.py`)
+  sesuai AGENTS.md v2: rantai sumber berurutan, timeout/error/invalid → pindah
+  otomatis, sumber ber-API-key dilewati transparan (Sifting.io terverifikasi
+  401 tanpa key; AlgoSpecial terverifikasi HTML — dua-duanya tidak keyless).
+  Validasi integritas OHLC (high≥max(o,c), low≤min(o,c)), kalibrasi MT5
+  terukur via Swissquote spot dengan cap ±0,5%, skema sinyal + `source_name`
+  & `calibration_offset`. 7 uji failover/integritas baru (total 72 hijau).
+  Demo hidup: primary dimatikan → failover ke Kraken PAXG sukses.
 - **v4.7.0** — pipeline kuantitatif modular XAUUSD terbangun penuh sesuai
   AGENTS.md: `config.py`, `data_pipeline.py`, `regime_engine.py`,
   `strategies.py`, `quant_ml.py` (CUSUM + Triple Barrier + Meta-Labeling
