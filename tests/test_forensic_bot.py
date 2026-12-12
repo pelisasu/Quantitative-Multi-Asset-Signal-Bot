@@ -465,7 +465,11 @@ class V466MachineFeedTests(unittest.TestCase):
     """v4.6.6: latest_signals.json = umpan mesin-terbaca dari DB.
     Kontrak: hanya sinyal <24 jam, field lengkap, sinyal terbaru duluan."""
 
-    def _insert(self, conn, ts, inst="XAUUSD", direction="BUY"):
+    def _insert(self, conn, ts=None, inst="XAUUSD", direction="BUY"):
+        # v4.8.8: ts dinamis (relatif now) — tanggal hardcoded membuat tes retak
+        # begitu jam sandbox melampaui jendela 24 jam.
+        if ts is None:
+            ts = bot.now_utc_iso()
         conn.execute(
             "INSERT INTO signals(ts,bar_ts,instrument,mode,direction,entry,sl,tp1,tp2,tp3,"
             "lot,risk_usd,score,setup,regime,source,message,notified,signal_id) "
@@ -486,8 +490,8 @@ class V466MachineFeedTests(unittest.TestCase):
             try:
                 conn = sqlite3.connect(_os.path.join(tmp, "t.db"))
                 bot.db_init(conn)
-                self._insert(conn, "2026-12-11T09:00:00Z", inst="BTCUSD")
-                self._insert(conn, "2026-12-11T11:00:00Z", inst="XAUUSD")
+                self._insert(conn, inst="BTCUSD")
+                self._insert(conn, ts=bot.now_utc_iso(), inst="XAUUSD")
                 bot.export_machine_signals(conn)
                 data = _json.load(_io.open("latest_signals.json", encoding="utf-8"))
                 self.assertEqual(data["schema"], "bot-signals-v1")
@@ -511,7 +515,7 @@ class V466MachineFeedTests(unittest.TestCase):
             try:
                 conn = sqlite3.connect(_os.path.join(tmp, "t.db"))
                 bot.db_init(conn)
-                self._insert(conn, "2026-11-01T09:00:00Z")  # >24 jam
+                self._insert(conn, ts="2020-01-01T00:00:00Z")  # >24 jam
                 bot.export_machine_signals(conn)
                 data = _json.load(_io.open("latest_signals.json", encoding="utf-8"))
                 self.assertEqual(data["signals"], [])
@@ -870,7 +874,7 @@ class V486ForensicAuditTests(unittest.TestCase):
             self.assertEqual(r.stdout.strip(), "", f"artefak warisan masih dilacak: {legacy}")
 
     def test_bot_version_v487(self):
-        self.assertEqual(bot.BOT_VERSION, "v4.8.7")
+        self.assertEqual(bot.BOT_VERSION, "v4.8.8")
 
     def test_news_cache_write_back_to_state_db(self):
         # v4.8.7 (adopsi hardening): fetch sukses -> kaliber ditulis ke state DB,
@@ -932,6 +936,84 @@ class V486ForensicAuditTests(unittest.TestCase):
 def bot_root() -> str:
     return os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
+
+
+class V488ForensicAuditTests(unittest.TestCase):
+    """v4.8.8: tindak lanjut audit harian 22:38 (user-pasted).
+    1) fix urutan news_gate_status: news_blackout() (yang memicu fetch &
+       update _NEWS_FALLBACK) WAJIB dipanggil SEBELUM membaca fallback,
+       agar mode tidak tertangkap 'unknown' palsu.
+    2) transparansi shadow: kunci nonaktif oleh kalibrasi yang punya
+       histori shadow dilaporkan, tidak menghilang diam-diam."""
+
+    def setUp(self):
+        self._old_fallback = dict(bot._NEWS_FALLBACK)
+        self._old_block = bot.NEWS_STALE_BLOCK
+        self.addCleanup(self._restore)
+
+    def _restore(self):
+        bot._NEWS_FALLBACK.clear()
+        bot._NEWS_FALLBACK.update(self._old_fallback)
+        bot.NEWS_STALE_BLOCK = self._old_block
+
+    def test_news_gate_status_reads_fallback_after_fetch(self):
+        # fallback kosong (unknown) + fetch yang mengubah fallback jadi cache ->
+        # status harus melaporkan mode hasil fetch, BUKAN 'unknown' palsu.
+        bot._NEWS_FALLBACK.clear()
+        orig_fetch = bot.fetch_news_events
+        orig_blackout = bot.news_blackout
+
+        def fake_fetch():
+            bot._NEWS_FALLBACK["mode"] = "cache"
+            bot._NEWS_FALLBACK["age_h"] = 0.0
+            return []
+
+        def fake_blackout(inst):
+            fake_fetch()  # jalur nyata: news_blackout memicu fetch
+            return False
+
+        bot.fetch_news_events = fake_fetch
+        bot.news_blackout = fake_blackout
+        try:
+            st = bot.news_gate_status("XAUUSD")
+        finally:
+            bot.fetch_news_events = orig_fetch
+            bot.news_blackout = orig_blackout
+        self.assertEqual(st["mode"], "cache")
+        self.assertEqual(st["age_h"], 0.0)
+        self.assertFalse(st["stale"])
+
+    def test_news_gate_status_mode_unknown_when_fetch_never_sets_it(self):
+        # fetch tidak mengubah fallback -> mode tetap 'unknown' (jujur, bukan palsu)
+        bot._NEWS_FALLBACK.clear()
+        orig_blackout = bot.news_blackout
+        bot.news_blackout = lambda inst: False
+        try:
+            st = bot.news_gate_status("XAUUSD")
+        finally:
+            bot.news_blackout = orig_blackout
+        self.assertEqual(st["mode"], "unknown")
+
+    def test_disabled_shadow_note_reports_key_with_history(self):
+        conn = sqlite3.connect(":memory:")
+        bot.db_init(conn)
+        conn.execute(
+            "INSERT INTO shadow_signals(ts,instrument,mode,strategy,direction,bar_ts,"
+            "entry,sl,tp,outcome,r_result) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+            ("2026-12-12T00:00:00Z", "ETHUSD", "SWING", "th70", "BUY",
+             "2026-12-01T00:00:00Z", 2000.0, 1990.0, 2030.0, "WIN", 1.0),
+        )
+        conn.commit()
+        note = bot._disabled_shadow_note(conn, "ETHUSD:SWING", {"oos_pf": 1.13})
+        self.assertIsNotNone(note)
+        self.assertIn("ETHUSD SWING", note)
+        self.assertIn("NONAKTIF", note)
+        self.assertIn("1.13", note)
+
+    def test_disabled_shadow_note_none_for_key_without_history(self):
+        conn = sqlite3.connect(":memory:")
+        bot.db_init(conn)
+        self.assertIsNone(bot._disabled_shadow_note(conn, "NAS100:SWING", {"oos_pf": 0.98}))
 
 if __name__ == "__main__":
     unittest.main()

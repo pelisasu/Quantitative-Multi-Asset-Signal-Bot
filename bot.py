@@ -58,7 +58,7 @@ except Exception:
 # ==============================================================================
 # CENTRAL CONFIG
 # ==============================================================================
-BOT_VERSION = "v4.8.7"
+BOT_VERSION = "v4.8.8"
 
 DB_PATH     = os.getenv("BOT_DB_PATH", "trading_signals_v4_2.db")
 PARAMS_PATH = os.getenv("BOT_PARAMS_PATH", "calibrated_params_v4_2.json")
@@ -1591,14 +1591,17 @@ def news_blackout(inst: str, now: Optional[datetime] = None) -> bool:
 
 def news_gate_status(inst: str = "XAUUSD") -> Dict[str, Any]:
     """v4.8.5 (audit RSK-01): transparansi news gate (mode/usia/stale/blackout).
-    TIDAK mengubah perilaku default (fail-open); hanya pelaporan jujur."""
+    TIDAK mengubah perilaku default (fail-open); hanya pelaporan jujur.
+    v4.8.8 (fix): news_blackout() dipanggil DULU karena ia memicu
+    fetch_news_events() yang meng-update _NEWS_FALLBACK; membaca _NEWS_FALLBACK
+    sebelum fetch menghasilkan mode 'unknown' palsu (bug tampilan audit)."""
+    try:
+        black = news_blackout(inst)  # trigger fetch/update _NEWS_FALLBACK first
+    except Exception:
+        black = False
     mode = str(_NEWS_FALLBACK.get("mode", "unknown"))
     age_h = float(_NEWS_FALLBACK.get("age_h", 0.0))
     stale = bool(mode == "cache" and age_h > NEWS_STALE_MAX_AGE_H)
-    try:
-        black = news_blackout(inst)
-    except Exception:
-        black = False
     return {
         "mode": mode,
         "age_h": round(age_h, 1) if age_h < 900.0 else None,
@@ -3209,6 +3212,30 @@ def _shadow_eval_cache(
     return line
 
 
+def _disabled_shadow_note(conn: sqlite3.Connection, key: str, base: Dict[str, Any]) -> Optional[str]:
+    """v4.8.8 (temuan audit 22:38): baris shadow untuk instrumen yang dinonaktifkan
+    kalibrasi (mis. ETHUSD SWING failed_wf) sebelumnya MENGHILANG diam-diam dari
+    output audit, padahal histori shadow-nya tetap ada di DB. Fungsi ini
+    mengembalikan satu baris penjelasan jujur utk kunci nonaktif yang PUNYA
+    histori shadow, agar tampilan tidak menghilang tanpa kabar."""
+    inst, mode = key.split(":", 1)
+    try:
+        has_hist = conn.execute(
+            "SELECT 1 FROM shadow_signals WHERE instrument=? AND mode=? LIMIT 1",
+            (inst, mode),
+        ).fetchone()
+    except Exception:
+        return None
+    if not has_hist:
+        return None
+    pf = float(base.get("oos_pf") or 0.0)
+    return (
+        f"🧬 {inst} {mode} shadow: instrumen NONAKTIF oleh kalibrasi "
+        f"(OOS PF={pf:.2f}, gagal walk-forward) — histori shadow aman di DB, "
+        "evaluasi dijeda s/d instrumen aktif kembali."
+    )
+
+
 def run_shadow_evaluation(conn: sqlite3.Connection, preloaded_data: Optional[Dict[Tuple[str, str], Tuple[Any, Any]]] = None) -> List[str]:
     logging.info("[shadow] evaluation start")
     cal = load_calibrated_params()
@@ -3220,6 +3247,12 @@ def run_shadow_evaluation(conn: sqlite3.Connection, preloaded_data: Optional[Dic
 
     for key, base in sorted(cal.items()):
         if not isinstance(base, dict) or (not base.get("enabled", False) and key not in SHADOW_FORCE):
+            # v4.8.8: transparansi — kunci nonaktif dengan histori shadow dilaporkan,
+            # bukan dihilangkan diam-diam dari output audit.
+            if isinstance(base, dict):
+                _note = _disabled_shadow_note(conn, key, base)
+                if _note:
+                    report.append(_note)
             continue
         inst, mode = key.split(":", 1)
         try:
