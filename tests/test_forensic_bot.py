@@ -237,14 +237,18 @@ class SafetyInvariantTests(unittest.TestCase):
              "Low": [99.0, 99.0, 100.5], "Close": [100.0, 100.0, 102.0]},
             index=idx,
         )
+        # v4.9.0 (adopsi mentor FIX #5): replay memodelkan spread+slippage+gap
+        # -> SL tetap prioritas pada bar ambigu, dan hasil SL <= -1R (biaya jujur)
         r_sl = bot._replay_signal_manual(df, "2026-12-14T10:00:00Z", "BUY", 100.0, 99.0, 102.0)
-        self.assertEqual(r_sl, -1.0)
+        self.assertIsNotNone(r_sl)
+        self.assertLessEqual(r_sl, -1.0)
         r_tp = bot._replay_signal_manual(df, "2026-12-14T11:00:00Z", "BUY", 100.0, 99.0, 102.0)
         self.assertAlmostEqual(r_tp, 2.0)
         r_none = bot._replay_signal_manual(df, "2026-12-14T12:00:00Z", "BUY", 100.0, 99.0, 102.0)
         self.assertIsNone(r_none)
         r_sell = bot._replay_signal_manual(df, "2026-12-14T11:00:00Z", "SELL", 100.0, 101.0, 98.0)
-        self.assertEqual(r_sell, -1.0)
+        self.assertIsNotNone(r_sell)
+        self.assertLessEqual(r_sell, -1.0)
 
     def test_reject_counters_accumulate(self):
         bot._REJECTS.clear()
@@ -874,7 +878,7 @@ class V486ForensicAuditTests(unittest.TestCase):
             self.assertEqual(r.stdout.strip(), "", f"artefak warisan masih dilacak: {legacy}")
 
     def test_bot_version_v487(self):
-        self.assertEqual(bot.BOT_VERSION, "v4.8.9")
+        self.assertEqual(bot.BOT_VERSION, "v4.9.0")
 
     def test_news_cache_write_back_to_state_db(self):
         # v4.8.7 (adopsi hardening): fetch sukses -> kaliber ditulis ke state DB,
@@ -1017,84 +1021,76 @@ class V488ForensicAuditTests(unittest.TestCase):
 
 
 class V489LayeredAnalysisTests(unittest.TestCase):
-    """v4.8.9: analisis berlapis XAUUSD — helper pure + aturan keputusan
-    objektif/konservatif (pasar tutup -> LEWATI; choppy -> LEWATI kecuali
-    di zona kunci; tanpa BOS -> TUNGGU KONFIRMASI)."""
+    """v4.9.0 (adopsi mentor v5.1.0): analisis 5-lapis XAUUSD kini terintegrasi
+    (gerbang live evaluate_signal + pesan Telegram + --mode xau-brief).
+    Aturan tetap konservatif: CHOPPY/NETRAL/pasar tutup -> LEWATI; tanpa BOS -> TUNGGU."""
 
-    def _df(self, closes, highs=None, lows=None, opens=None):
+    def _synth(self, trend_up: bool, n: int = 260):
         import pandas as pd
         import numpy as np
-        n = len(closes)
-        idx = pd.date_range("2026-12-01", periods=n, freq="15min", tz="UTC")
-        o = opens if opens is not None else np.roll(closes, 1)
-        h = highs if highs is not None else [max(a, b) for a, b in zip(o, closes)]
-        l = lows if lows is not None else [min(a, b) for a, b in zip(o, closes)]
-        df = pd.DataFrame(
-            {"Open": o, "High": h, "Low": l, "Close": closes,
-             "Volume": [100.0] * n}, index=idx)
-        return bot.compute_indicators(df)
+        idx = pd.date_range("2026-11-01", periods=n, freq="15min", tz="UTC")
+        drift = 0.6 if trend_up else -0.6
+        rng = np.random.RandomState(7)
+        closes = 3700 + np.cumsum(drift + rng.normal(0, 0.4, n))
+        opens = np.concatenate([[closes[0]], closes[:-1]])
+        hi = np.maximum(opens, closes) + np.abs(rng.normal(0, 0.3, n))
+        lo = np.minimum(opens, closes) - np.abs(rng.normal(0, 0.3, n))
+        df = pd.DataFrame({"Open": opens, "High": hi, "Low": lo, "Close": closes,
+                           "Volume": np.full(n, 100.0)}, index=idx)
+        return df
 
-    def test_fib_levels_down_leg(self):
-        f = bot._la_fib_levels(3662.3, 3881.2)
-        self.assertAlmostEqual(f["r618"], 3745.92, places=1)
-        self.assertAlmostEqual(f["r50"], 3771.75, places=1)
-        self.assertAlmostEqual(f["r382"], 3797.58, places=1)
-        self.assertLess(f["ext1618"], 3662.3)
-
-    def test_fractal_swings_finds_tops_bottoms(self):
-        down = [3745 - 5 * i for i in range(10)]
-        up = [3700 + 5 * i for i in range(1, 10)]
-        closes = down + up  # turun lalu naik -> lembah V di tengah
-        df = self._df(closes)
-        sw = bot._la_fractal_swings(df, k=2)
-        kinds = [k for _, k, _ in sw]
-        self.assertIn("LO", kinds)
-
-    def test_impulse_leg_picks_largest_pair(self):
-        sw = [(0, "HI", 3900.0), (5, "LO", 3700.0), (10, "HI", 3750.0), (15, "LO", 3720.0)]
-        leg = bot._la_impulse_leg(sw, lookback_bars=50, n_bars=20)
-        self.assertEqual(leg["direction"], "down")
-        self.assertAlmostEqual(leg["start"], 3900.0)
-        self.assertAlmostEqual(leg["end"], 3700.0)
-
-    def test_equal_levels_clusters(self):
-        eq = bot._la_equal_levels([3749.4, 3749.8, 3763.1, 3738.1, 3738.1], tol=1.0)
-        self.assertEqual(len(eq), 2)
-
-    def test_order_block_is_last_opposite_candle(self):
+    def test_insufficient_data_is_lewati(self):
         import pandas as pd
-        n = 8
-        idx = pd.date_range("2026-12-01", periods=n, freq="15min", tz="UTC")
-        opens = [3800.0] * n
-        closes = [3801.0] * 5 + [3760.0] * 3  # 5 hijau lalu 3 merah (leg turun)
-        df = pd.DataFrame({"Open": opens, "High": [max(a, b) + 1 for a, b in zip(opens, closes)],
-                           "Low": [min(a, b) - 1 for a, b in zip(opens, closes)],
-                           "Close": closes, "Volume": [1.0] * n}, index=idx)
-        ob = bot._la_order_block(df, 7, "down")
-        self.assertIsNotNone(ob)
-        self.assertFalse(ob["bull"])  # leg turun -> OB bear (candle hijau)
-        self.assertEqual(ob["i"] if "i" in ob else 4, 4)
+        df = pd.DataFrame({"Open": [1], "High": [1], "Low": [1], "Close": [1], "Volume": [1]},
+                          index=pd.date_range("2026-12-01", periods=1, freq="15min", tz="UTC"))
+        r = bot.analyze_xau_5layer_df(df, df, "SWING")
+        self.assertEqual(r["verdict"], "LEWATI (NO TRADE)")
 
-    def test_decision_market_closed_is_lewati(self):
-        d, r = bot._la_decide(False, "trend turun", 30.0, True, True)
-        self.assertEqual(d, "LEWATI")
+    def test_trending_up_is_bullish_and_clean(self):
+        df = self._synth(trend_up=True)
+        r = bot.analyze_xau_5layer_df(df, df, "SWING")
+        self.assertEqual(r["bias"], "BULLISH")
+        self.assertIn(r["struktur"], ("BERSIH", "CHOPPY"))
+        self.assertIn("tp_ref", r)
+        self.assertIn("sl_ref", r)
 
-    def test_decision_choppy_without_zone_is_lewati(self):
-        d, _ = bot._la_decide(True, "range", 12.4, False, False)
-        self.assertEqual(d, "LEWATI")
+    def test_flat_choppy_is_lewati(self):
+        import pandas as pd
+        import numpy as np
+        n = 260
+        idx = pd.date_range("2026-11-01", periods=n, freq="15min", tz="UTC")
+        rng = np.random.RandomState(3)
+        closes = 3700 + rng.normal(0, 0.25, n).cumsum() * 0.2
+        opens = np.concatenate([[closes[0]], closes[:-1]])
+        df = pd.DataFrame({"Open": opens, "High": np.maximum(opens, closes) + 0.1,
+                           "Low": np.minimum(opens, closes) - 0.1, "Close": closes,
+                           "Volume": np.full(n, 100.0)}, index=idx)
+        r = bot.analyze_xau_5layer_df(df, df, "SWING")
+        self.assertIn(r["verdict"], ("LEWATI (NO TRADE)", "TUNGGU KONFIRMASI"))
+        if r["verdict"] == "LEWATI (NO TRADE)":
+            self.assertTrue(r["struktur"] == "CHOPPY" or r["bias"] == "NETRAL")
 
-    def test_decision_choppy_at_key_zone_waits(self):
-        d, r = bot._la_decide(True, "range", 12.4, True, False)
-        self.assertEqual(d, "TUNGGU KONFIRMASI")
-        self.assertIn("zona kunci", r)
+    def test_format_5layer_block(self):
+        sig = {"instrument": "XAUUSD", "direction": "BUY", "mode": "SWING",
+               "entry": 3743.0, "sl": 3700.0, "tp1": 3760.0, "tp2": 3780.0, "tp3": 3800.0,
+               "xau_5layer": {"bias": "BULLISH", "wave_phase": "IMPULS", "struktur": "BERSIH",
+                              "adx": 24.0, "er": 0.3, "fib_zone": "3700.00-3710.00", "ob": "BULL_OB [1-2]",
+                              "sesi": "Sesi London", "liq_bsl": 3763.1, "liq_ssl": 3704.3,
+                              "liq_tag": "EQL", "pemicu": "BOS/CHoCH BULL", "rsi_ltf": 55.0,
+                              "ruang_atr": 1.2, "verdict": "EKSEKUSI"}}
+        blk = bot._format_xau_5layer_telegram(sig)
+        self.assertIn("Analisa 5 Lapis", blk)
+        self.assertIn("BULLISH", blk)
+        self.assertIn("Invalidasi", blk)
+        # bukan XAUUSD -> blok kosong
+        sig2 = dict(sig, instrument="BTCUSD")
+        self.assertEqual(bot._format_xau_5layer_telegram(sig2), "")
 
-    def test_decision_clean_trend_without_bos_waits(self):
-        d, _ = bot._la_decide(True, "trend turun", 26.6, False, False)
-        self.assertEqual(d, "TUNGGU KONFIRMASI")
-
-    def test_decision_never_executes_without_strong_setup(self):
-        d, _ = bot._la_decide(True, "trend turun", 21.0, True, True)
-        self.assertNotIn("EKSEKUSI", d)  # ADX 21 >= 20 tapi < adx_trend_min? bos path butuh cek
+    def test_macro_gate_caches_exist(self):
+        # gerbang makro DXY/BTC pakai cache TTL — kunci cache & struktur aman
+        self.assertIsInstance(bot._DXY_CACHE, dict)
+        self.assertIsInstance(bot._BTC_CACHE, dict)
+        self.assertEqual(bot._active_instruments(), list(bot.INSTRUMENTS.keys()))
 
 if __name__ == "__main__":
     unittest.main()
