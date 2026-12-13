@@ -1130,5 +1130,42 @@ class V490bWorkflowRobustnessTests(unittest.TestCase):
                 return
         self.fail("step forensic audit tidak ditemukan")
 
+
+class V490cShadowContinuityTests(unittest.TestCase):
+    """v4.9.0c: statistik shadow WAJIB dibuat satu versi mesin. Saat BOT_VERSION
+    berganti, tabel shadow direset + dicatat di audit — bukan dicampur diam-diam."""
+
+    def _conn_with_rows(self):
+        conn = sqlite3.connect(":memory:")
+        bot.db_init(conn)
+        for i in range(3):
+            conn.execute(
+                "INSERT INTO shadow_signals(ts,instrument,mode,strategy,direction,bar_ts,"
+                "entry,sl,tp,outcome,r_result) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+                (f"2026-12-1{i}T00:00:00Z", "XAUUSD", "SWING", "th70", "BUY",
+                 f"2026-12-0{i+1}T00:00:00Z", 3700.0, 3690.0, 3720.0, "WIN", 1.0),
+            )
+        conn.commit()
+        return conn
+
+    def test_reset_on_engine_change(self):
+        conn = self._conn_with_rows()
+        bot.state_set(conn, "shadow_engine_version", "v4.8.9")
+        note = bot._ensure_shadow_engine_continuity(conn)
+        self.assertIsNotNone(note)
+        self.assertIn("direset", note)
+        self.assertIn("v4.9.0", note)
+        n = conn.execute("SELECT COUNT(*) FROM shadow_signals").fetchone()[0]
+        self.assertEqual(n, 0)
+        self.assertEqual(bot.state_get(conn, "shadow_engine_version"), bot.BOT_VERSION)
+
+    def test_no_reset_when_same_engine(self):
+        conn = self._conn_with_rows()
+        bot.state_set(conn, "shadow_engine_version", bot.BOT_VERSION)
+        note = bot._ensure_shadow_engine_continuity(conn)
+        self.assertIsNone(note)
+        n = conn.execute("SELECT COUNT(*) FROM shadow_signals").fetchone()[0]
+        self.assertEqual(n, 3)
+
 if __name__ == "__main__":
     unittest.main()

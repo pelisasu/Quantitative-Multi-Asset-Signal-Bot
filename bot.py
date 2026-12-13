@@ -3789,6 +3789,31 @@ def _shadow_eval_cache(
     return line
 
 
+def _ensure_shadow_engine_continuity(conn: sqlite3.Connection) -> Optional[str]:
+    """v4.9.0c: paritas mesin statistik shadow. Shadow memakai mesin scoring yang
+    sama dgn produksi; saat mesin berubah (mis. v4.9.0 menambah poin OB-sweep &
+    penolakan htf_tight_chop), statistik lama tidak lagi sebanding dgn baris baru.
+    Mencampurnya = statistik menyesatkan. Solusi jujur: reset tabel shadow saat
+    versi mesin berganti, evaluasi ulang penuh dgn mesin baru (data historis tetap
+    aman di riwayat git branch state-data)."""
+    prev = state_get(conn, "shadow_engine_version")
+    if prev == BOT_VERSION:
+        return None
+    try:
+        n = int(conn.execute("SELECT COUNT(*) FROM shadow_signals").fetchone()[0] or 0)
+        conn.execute("DELETE FROM shadow_signals")
+        conn.commit()
+        state_set(conn, "last_shadow_ts", "")
+        state_set(conn, "shadow_engine_version", BOT_VERSION)
+        return (
+            f"♻️ Statistik SHADOW direset ({n} baris; mesin {prev or 'lama'} → {BOT_VERSION}) "
+            "— evaluasi dimulai ulang dgn mesin terbaru agar n/PF jujur & sebanding."
+        )
+    except Exception as e:
+        logging.warning(f"[shadow] continuity reset gagal: {e}")
+        return None
+
+
 def _disabled_shadow_note(conn: sqlite3.Connection, key: str, base: Dict[str, Any]) -> Optional[str]:
     """v4.8.8 (audit 22:38, DIPULIHKAN di v4.9.0 — dihapus mentor): baris shadow
     utk instrumen yang dinonaktifkan kalibrasi tidak boleh menghilang diam-diam
@@ -4030,6 +4055,12 @@ def run_audit(conn: sqlite3.Connection) -> None:
 
     if hibernating:
         lines.append("🛑 Bot dalam SAFE MODE — tidak mengirim sinyal baru sampai hibernasi berakhir.")
+    try:
+        _shadow_reset_note = _ensure_shadow_engine_continuity(conn)
+        if _shadow_reset_note:
+            lines.append(_shadow_reset_note)
+    except Exception as e:
+        logging.warning(f"[shadow] continuity check gagal: {e}")
     try:
         lines.extend(run_shadow_evaluation(conn, preloaded_data=fetched_cache))
     except Exception as e:
