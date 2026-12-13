@@ -8,9 +8,10 @@ lalu mengirim sinyal lengkap ke **Telegram**: arah, Entry, SL, TP1–TP3, lot, d
 > adalah hasil pengukuran nyata, bukan janji. Bot dirancang untuk **memilih-milih** —
 > mayoritas waktu ia mengirim `NO_SIGNAL`, dan itu perilaku yang benar.
 
-## Status Mode (v4.9.0)
+## Status Mode (v4.9.0d)
 
-- **109 tes hijau** + `--mode self-test` PASS.
+- **113 tes hijau** + `--mode self-test` PASS.
+- **Saldo asli akun diterapkan (v4.9.0d)**: USD 1.500 (konfirmasi pemilik). Ukuran lot & semua rem risiko kini dihitung dari saldo nyata; log startup mencantumkan saldo + risiko/trade per gaya.
 - **Fitur baru: Analisis Berlapis XAUUSD** (`--mode layered`, jalan otomatis di tiap audit harian → Telegram): peta fase multi-TF (D1/H4/H1/M15/M5, GC=F keyless) → Fibonacci + Order Block → likuiditas (equal highs/lows) & sesi → pemicu BOS/CHoCH + ATR/RSI → **Invalidasi & Keputusan per gaya (SCALPING/INTRADAY/SWING)**. Aturan keputusan objektif & konservatif: pasar tutup → LEWATI; choppy (ADX<20) di luar zona kunci → LEWATI; tanpa BOS → TUNGGU KONFIRMASI; EKSEKUSI hanya bila tren + BOS searah + ADX≥25. Berlabel jelas "analisis, BUKAN sinyal" — tidak menulis ke DB, tidak menggantikan pipeline sinyal.
 
 ## Kenapa Bot Aman dari Blokir GitHub & Tidak Kehilangan Sinyal (v4.6.5)
@@ -72,6 +73,7 @@ Lot: 0.03 ($30) | ADX 27 | RSI 56 | 10:00 UTC
 
 ### Riwayat versi terbaru
 
+- **v4.9.0d** — **saldo asli akun diterapkan**: pemilik mengonfirmasi saldo Headway = **USD 1.500** (sebelumnya asumsi default $10.000). Default `BOT_BALANCE` diubah 10000→1500 di kode + fallback kedua workflow + README; log startup kini mencantumkan saldo dasar & risiko/trade per gaya (transparansi penuh di log CI). Konsekuensi jujur yang DIDOKUMENTASIKAN: dgn lot minimum broker 0.01, sinyal ber-SL lebar bisa ditolak proteksi overshoot (risiko min-lot > 1,5× anggaran) — itu pelindung akun, bukan bug; tes lama yg diam-diam bergantung pd saldo default kini mengunci saldo eksplisit (`_pinned_balance`) agar tidak peka ke konfigurasi. 4 tes baru (total 113). BOT_VERSION tidak berubah (mesin scoring sentuh → statistik shadow tidak direset).
 - **v4.9.0c** — perbaikan metodologis (mandat penuh pemilik): ditemukan bahwa statistik shadow lama (n=9 dst.) dibuat mesin scoring PRA-v4.9.0, sementara baris baru memakai mesin baru (poin OB-sweep + penolakan htf_tight_chop) — mencampurnya = n/PF menyesatkan. Kini ada **penjaga kontinuitas mesin shadow**: saat BOT_VERSION berganti, tabel shadow direset otomatis + dievaluasi ulang penuh dgn mesin terbaru, dan reset-nya DILAPORKAN terbuka di audit (data lama tetap aman di riwayat git state-data). 2 tes baru (total 109).
 - **v4.9.0b** — sesi perawatan terjadwal (pasar tutup) per mandat pemilik: (1) verifikasi end-to-end jalur berita pasca-fix parser — fetch → filter USD-high → write-back state DB → fallback 7-hari dinyatakan KOHEREN (4 event USD High minggu ini terbaca benar); (2) **dead-man kini `if: always()`** — ditemukan buta bila langkah briefing gagal; (3) briefing 5-lapis dibuat non-fatal (kegagalan sementara tidak menjatuhkan run audit); (4) sumber D1 briefing diurutkan keyless dulu (yfinance) sebelum TwelveData/H4. 3 tes workflow baru (total 107).
 - **v4.9.0** — adopsi terverifikasi atas file pihak ketiga `v5.1.0-mentor` yang dikirim pemilik (prosedur sama dgn v4.8.7: seluruh 23 fungsi berubah + 8 fungsi baru dibedah, suite dijalankan, lalu adaptasi). Diterima karena bukti: (1) **FIX #1 (bug nyata, terverifikasi ke sumber)** — parser kalender ForexFactory lama memakai format `%Y-%m-%d` padahal XML asli `MM-DD-YYYY` zona ET → SEMUA event gagal parse → blackout berita selama ini buta; kini MM-DD-YYYY + konversi ET→UTC; (2) **FIX #5** — replay audit/backtest kini memodelkan spread+slippage+gap-open+fee (SL terkena gap memberi hasil < -1R, jujur); (3) **gerbang makro baru di evaluate_signal** (mengencangkan, tidak melonggarkan): XAU ditahan bila melawan DXY 1h surge/crash, melawan delta yield riil DFII10, atau melawan bias 5-lapis; ETH ditahan bila melawan leader BTC 1h; (4) **analisis 5-lapis terintegrasi**: kini jadi gerbang live + dilampirkan ke pesan sinyal + `--mode xau-brief` (briefing 3 gaya dgn timeframe sesuai permintaan: SCALPING M15/M5→M5/M1, INTRADAY H4/H1→M15/M5, SWING D1/H4→H1/M15; D1 via sumber keyless — adaptasi kami); (5) FIX #3a/b — kalibrasi PAXG→spot hanya utk live (tidak menggeser bar historis) + bar akhir pekan sepi dibuang dari feed kripto utk XAU; (6) FIX #4 — jitter-catch selaras ke bar -1; (7) send_telegram: validasi format token + log error detail + fail-fast 4xx; (8) `--mode check` gagal keras bila Telegram gagal; (9) TwelveData paginasi + cache symbol buruk; (10) setup_logging force+line-buffered. **Dipulihkan dari v4.8.8 (mentor menghapusnya): transparansi shadow instrumen nonaktif** — audit tidak boleh menghilangkan baris diam-diam. Dibantah/diganti dengan alasan: `_la_*`/`--mode layered` v4.8.9 digantikan sistem 5-lapis mentor yang lebih dalam (teruji 104 tes); versi disatukan v5.1.0-mentor → **v4.9.0** (konstanta tunggal).
@@ -223,7 +225,7 @@ Buka **Settings > Secrets and variables > Actions > tab Variables**:
 
 | Nama variabel | Default | Arti |
 |---|---|---|
-| `BOT_BALANCE` | `10000.0` | Saldo akun Anda (USD) |
+| `BOT_BALANCE` | `1500.0` | Saldo akun Anda (USD) — saldo asli Headway sejak v4.9.0d |
 | `BOT_RISK_PCT` | lihat `bot.py` (≈0.75%) | Risiko per trade (% saldo) |
 
 Semakin kecil saldo, makin sering lot minimum 0.01 tidak cukup kecil → bot menolak

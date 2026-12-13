@@ -81,7 +81,9 @@ NY_TZ  = ZoneInfo("America/New_York")
 LDN_TZ = ZoneInfo("Europe/London")
 
 ACCOUNT = {
-    "balance":              float(os.getenv("BOT_BALANCE", "10000.0")),
+    # v4.9.0d: saldo dasar asli akun Headway (dikonfirmasi pemilik akun 2026-12-13).
+    # Di-override via env BOT_BALANCE / repo variable tanpa perlu ubah kode.
+    "balance":              float(os.getenv("BOT_BALANCE", "1500.0")),
     "risk_pct_scalp":       float(os.getenv("BOT_RISK_SCALP", "0.50")),
     "risk_pct_swing":       float(os.getenv("BOT_RISK_SWING", "0.75")),
     "max_corr_bucket_risk": float(os.getenv("BOT_MAX_BUCKET_RISK", "1.00")),
@@ -4214,6 +4216,11 @@ def main() -> None:
             f"{k}:pip={v['contract']['pip_value_per_lot']:g},minlot={v['contract']['min_lot']:g}"
             for k, v in INSTRUMENTS.items()
         )
+        _risk_note = (
+            f"risiko/trade: scalp {ACCOUNT['risk_pct_scalp']:g}% (~${ACCOUNT['balance'] * ACCOUNT['risk_pct_scalp'] / 100:.2f}), "
+            f"swing {ACCOUNT['risk_pct_swing']:g}% (~${ACCOUNT['balance'] * ACCOUNT['risk_pct_swing'] / 100:.2f})"
+        )
+        logging.info(f"[startup] saldo dasar: {ACCOUNT['balance']:.2f} USD | {_risk_note} | SL lebih lebar dari anggaran min-lot akan ditolak jujur (overshoot)")
         logging.info(f"[startup] spesifikasi kontrak (cocokkan dgn broker MT5 Anda!): {_specs}")
     except Exception:
         pass

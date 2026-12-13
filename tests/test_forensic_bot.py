@@ -1,6 +1,7 @@
 import math
 import os
 import sys
+from contextlib import contextmanager
 import types
 import sqlite3
 import tempfile
@@ -26,6 +27,18 @@ if "requests" not in sys.modules:
         sys.modules["requests"] = stub
 
 import bot
+
+
+@contextmanager
+def _pinned_balance(value: float):
+    """v4.9.0d: kunci saldo eksplisit utk tes — tes tidak boleh bergantung pada
+    default BOT_BALANCE (kini saldo asli pemilik = 1500)."""
+    old = bot.ACCOUNT["balance"]
+    bot.ACCOUNT["balance"] = float(value)
+    try:
+        yield
+    finally:
+        bot.ACCOUNT["balance"] = old
 
 
 class ForensicBotTests(unittest.TestCase):
@@ -97,10 +110,11 @@ class ForensicBotTests(unittest.TestCase):
                 "VALUES('2026-12-01T00:00:00Z','BTCUSD','SWING','BUY',95000,94000,94000,96000,97000,98000,0.08,75.0,'OPEN')"
             )
             conn.commit()
-            self.assertFalse(bot.correlation_cap_ok(conn, "ETHUSD", 50.0))
-            self.assertTrue(bot.correlation_cap_ok(conn, "ETHUSD", 25.0))
-            self.assertTrue(bot.correlation_cap_ok(conn, "XAUUSD", 75.0))
-            self.assertTrue(bot.portfolio_heat_ok(conn, 75.0))
+            with _pinned_balance(10000.0):
+                self.assertFalse(bot.correlation_cap_ok(conn, "ETHUSD", 50.0))
+                self.assertTrue(bot.correlation_cap_ok(conn, "ETHUSD", 25.0))
+                self.assertTrue(bot.correlation_cap_ok(conn, "XAUUSD", 75.0))
+                self.assertTrue(bot.portfolio_heat_ok(conn, 75.0))
             conn.close()
 
 
@@ -161,9 +175,10 @@ class SafetyInvariantTests(unittest.TestCase):
                     "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", row,
                 )
             conn.commit()
-            self.assertFalse(bot.weekly_drawdown_locked(conn))
-            self.assertTrue(bot.update_weekly_lock(conn))
-            self.assertTrue(bot.weekly_drawdown_locked(conn))
+            with _pinned_balance(10000.0):
+                self.assertFalse(bot.weekly_drawdown_locked(conn))
+                self.assertTrue(bot.update_weekly_lock(conn))
+                self.assertTrue(bot.weekly_drawdown_locked(conn))
             conn.close()
 
         with tempfile.TemporaryDirectory() as tmp:
@@ -176,8 +191,9 @@ class SafetyInvariantTests(unittest.TestCase):
                 (now_iso, "XAUUSD", "SWING", "BUY", 2000.0, 1990.0, 1990.0, 2020.0, 2030.0, 2040.0, 0.01, 50.0, "CLOSED_SL", now_iso, -1.0),
             )
             conn.commit()
-            self.assertFalse(bot.update_weekly_lock(conn))
-            self.assertFalse(bot.weekly_drawdown_locked(conn))
+            with _pinned_balance(10000.0):
+                self.assertFalse(bot.update_weekly_lock(conn))
+                self.assertFalse(bot.weekly_drawdown_locked(conn))
             conn.close()
 
     def test_circuit_breaker_hibernates_on_loss_streak_only(self):
@@ -1166,6 +1182,39 @@ class V490cShadowContinuityTests(unittest.TestCase):
         self.assertIsNone(note)
         n = conn.execute("SELECT COUNT(*) FROM shadow_signals").fetchone()[0]
         self.assertEqual(n, 3)
+
+class V490dOwnerBalanceTests(unittest.TestCase):
+    """v4.9.0d: saldo dasar akun asli (Headway) = USD 1.500 (konfirmasi pemilik 2026-12-13).
+    Konsekuensi jujur: dgn lot minimum 0.01, sinyal ber-SL lebar bisa ditolak proteksi
+    overshoot — itu pelindung akun, bukan bug."""
+
+    def test_default_balance_is_1500(self):
+        src = open(bot.__file__, encoding="utf-8").read()
+        self.assertIn('os.getenv("BOT_BALANCE", "1500.0")', src)
+
+    def test_workflows_fallback_1500(self):
+        for wf in ("signal_bot.yml", "bot_audit.yml"):
+            p = os.path.join(os.path.dirname(bot.__file__), ".github", "workflows", wf)
+            src = open(p, encoding="utf-8").read()
+            self.assertNotIn("'10000.0'", src)
+            self.assertIn("vars.BOT_BALANCE || '1500.0'", src)
+
+    def test_calc_lot_small_account_tight_sl_ok(self):
+        # SL ketat (scalping) masih layak dgn saldo $1.500: risiko 0.5% = $7.50
+        contract = bot.INSTRUMENTS["XAUUSD"]["contract"]
+        lot, risk_usd, warn, reject = bot.calc_lot(1500.0, 0.50, 5.0, contract)
+        self.assertEqual(lot, 0.01)
+        self.assertLessEqual(risk_usd, 1500.0 * 0.005 * bot.ACCOUNT["max_risk_overshoot"])
+        self.assertFalse(reject)
+
+    def test_calc_lot_small_account_wide_sl_rejected(self):
+        # SL lebar (swing) pada saldo $1.500 wajib ditolak proteksi overshoot
+        contract = bot.INSTRUMENTS["XAUUSD"]["contract"]
+        lot, risk_usd, warn, reject = bot.calc_lot(1500.0, 0.75, 25.0, contract)
+        self.assertEqual(lot, 0.01)
+        self.assertTrue(reject)
+        self.assertGreater(risk_usd, 1500.0 * 0.0075 * bot.ACCOUNT["max_risk_overshoot"])
+
 
 if __name__ == "__main__":
     unittest.main()
