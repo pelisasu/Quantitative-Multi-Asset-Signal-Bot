@@ -58,7 +58,7 @@ except Exception:
 # ==============================================================================
 # CENTRAL CONFIG
 # ==============================================================================
-BOT_VERSION = "v4.8.8"
+BOT_VERSION = "v4.8.9"
 
 DB_PATH     = os.getenv("BOT_DB_PATH", "trading_signals_v4_2.db")
 PARAMS_PATH = os.getenv("BOT_PARAMS_PATH", "calibrated_params_v4_2.json")
@@ -3514,6 +3514,325 @@ def run_check(conn: sqlite3.Connection) -> None:
 # ==============================================================================
 # OFFLINE DETERMINISTIC SELF-TEST
 # ==============================================================================
+# ============================================================================
+# v4.8.9 — ANALISIS BERLAPIS XAUUSD (permintaan pemilik)
+# Alur 5 lapis: peta fase multi-TF -> Fib+Order Block -> likuiditas & sesi
+# -> pemicu BOS/CHoCH + ATR/RSI -> invalidasi & keputusan (per gaya:
+# SCALPING/INTRADAY/SWING). HASIL = ANALISIS TERSTRUKTUR, BUKAN SINYAL.
+# Keputusan mengikuti aturan objektif & konservatif: pasar tutup -> LEWATI;
+# choppy (ADX<20 di bias TF) tanpa zona kunci -> LEWATI; tanpa BOS -> TUNGGU.
+# ============================================================================
+
+def _la_fractal_swings(df: Any, k: int = 3) -> List[Tuple[int, str, float]]:
+    """Swing fractal sebab-akibat (butuh k bar di kanan) — murni fungsi data."""
+    out: List[Tuple[int, str, float]] = []
+    H = df["High"].values
+    L = df["Low"].values
+    for i in range(k, len(df) - k):
+        if H[i] >= max(H[i - k : i + k + 1]):
+            out.append((i, "HI", float(H[i])))
+        if L[i] <= min(L[i - k : i + k + 1]):
+            out.append((i, "LO", float(L[i])))
+    return out
+
+
+def _la_fib_levels(lo: float, hi: float, direction: str = "down") -> Dict[str, float]:
+    """Retracement + extension 1.618 utk satu leg. lo/hi dinormalisasi agar
+    r382..r786 selalu diukur dari ujung leg (fix v4.8.9: dulu terbalik utk
+    leg turun). ext1618 searah leg: di bawah low (turun) / di atas high (naik)."""
+    lo, hi = (lo, hi) if lo <= hi else (hi, lo)
+    rng = hi - lo
+    ext = (lo - 0.618 * rng) if direction == "down" else (hi + 0.618 * rng)
+    return {
+        "r382": hi - 0.382 * rng,
+        "r50": hi - 0.50 * rng,
+        "r618": hi - 0.618 * rng,
+        "r786": hi - 0.786 * rng,
+        "ext1618": ext,
+    }
+
+
+def _la_impulse_leg(
+    swings: List[Tuple[int, str, float]], lookback_bars: int = 60, n_bars: int = 0
+) -> Optional[Dict[str, Any]]:
+    """Leg impuls paling signifikan (pasangan swing berlawanan dgn jarak terbesar)
+    dalam jendela terakhir. Mengembalikan arah + harga ujung-ujungnya."""
+    if not swings:
+        return None
+    cap = swings[-1][0] if n_bars <= 0 else n_bars - 1
+    recent = [s for s in swings if s[0] >= cap - lookback_bars]
+    if len(recent) < 2:
+        return None
+    best: Optional[Dict[str, Any]] = None
+    for a, b in zip(recent, recent[1:]):
+        if a[1] == b[1]:
+            continue
+        dist = abs(b[2] - a[2])
+        if best is None or dist > best["dist"]:
+            direction = "down" if a[1] == "HI" else "up"
+            best = {
+                "dist": dist,
+                "direction": direction,
+                "start": a[2],
+                "end": b[2],
+                "start_i": a[0],
+                "end_i": b[0],
+            }
+    return best
+
+
+def _la_order_block(
+    df: Any, before_i: int, direction: str, max_scan: int = 10
+) -> Optional[Dict[str, Any]]:
+    """Order block klasik: candle TERAKHIR berlawanan warna tepat sebelum
+    impuls dimulai (bearish OB = candle hijau sebelum leg turun;
+    bullish OB = candle merah sebelum leg naik)."""
+    want_up = direction == "down"  # leg turun -> cari candle hijau (OB bear)
+    O = df["Open"].values
+    C = df["Close"].values
+    # pindai MUNDUR dari awal impuls: OB = candle berlawanan TERDEKAT sebelum drop/rally
+    for i in range(min(before_i, len(df) - 1), max(-1, before_i - max_scan), -1):
+        is_up_candle = C[i] > O[i]
+        if (want_up and is_up_candle) or ((not want_up) and (not is_up_candle)):
+            return {
+                "ts": str(df.index[i]),
+                "o": float(O[i]),
+                "h": float(df["High"].values[i]),
+                "l": float(df["Low"].values[i]),
+                "c": float(C[i]),
+                "i": int(i),
+                "bull": not want_up,
+            }
+    return None
+
+
+def _la_equal_levels(prices: List[float], tol: float) -> List[Tuple[float, int]]:
+    """Klaster equal highs/lows (nilai berdekatan <= tol, muncul >=2x)."""
+    out: List[Tuple[float, int]] = []
+    used = [False] * len(prices)
+    for i, p in enumerate(prices):
+        if used[i]:
+            continue
+        grp = [p]
+        used[i] = True
+        for j in range(i + 1, len(prices)):
+            if not used[j] and abs(prices[j] - p) <= tol:
+                grp.append(prices[j])
+                used[j] = True
+        if len(grp) >= 2:
+            out.append((float(sum(grp) / len(grp)), len(grp)))
+    return out
+
+
+def _la_session_label(now: Optional[datetime] = None) -> str:
+    dt = now or now_utc()
+    wd, h = dt.weekday(), dt.hour
+    if wd == 5 or (wd == 6 and h < 22):
+        return "PASAR TUTUP (akhir pekan)"
+    if wd == 0 and h < 22 and False:
+        pass
+    if h >= 22 or h < 7:
+        return "Asia (Tokyo/Sydney)"
+    if 7 <= h < 13:
+        return "London"
+    if 13 <= h < 17:
+        return "London+NY OVERLAP (likuiditas terbaik)"
+    if rollover_blackout("XAUUSD", dt):
+        return "ROLLOVER (spread melebar)"
+    return "New York"
+
+
+def _la_structure(df: Any, swings: List[Tuple[int, str, float]]) -> Tuple[str, str]:
+    """Label struktur: 'trend naik' / 'trend turun' / 'range' + detail."""
+    try:
+        last = df.iloc[-1]
+        e20, e50, e200 = float(last["ema20"]), float(last["ema50"]), float(last["ema200"])
+    except Exception:
+        return ("range", "indikator tidak lengkap")
+    recent = [s for s in swings if s[0] >= len(df) - 60][-4:]
+    his = [s[2] for s in recent if s[1] == "HI"]
+    los = [s[2] for s in recent if s[1] == "LO"]
+    hh = len(his) >= 2 and his[-1] > his[0]
+    hl = len(los) >= 2 and los[-1] > los[0]
+    lh = len(his) >= 2 and his[-1] < his[0]
+    ll = len(los) >= 2 and los[-1] < los[0]
+    if e20 > e50 > e200 or (hh and hl):
+        return ("trend naik", f"EMA 20/50/200={e20:.1f}/{e50:.1f}/{e200:.1f}")
+    if e20 < e50 < e200 or (lh and ll):
+        return ("trend turun", f"EMA 20/50/200={e20:.1f}/{e50:.1f}/{e200:.1f}")
+    return ("range", f"EMA tercampur ({e20:.1f}/{e50:.1f}/{e200:.1f}); swing tidak berurutan")
+
+
+def _la_decide(
+    market_open_ok: bool,
+    structure: str,
+    adx: float,
+    near_key_zone: bool,
+    bos_ok: bool,
+    adx_trend_min: float = 25.0,
+) -> Tuple[str, str]:
+    """Keputusan objektif & konservatif. TIDAK pernah menganjurkan entry
+    tanpa konfirmasi; EKSEKUSI hanya bila struktur tren + ADX kuat + BOS
+    baru terkonfirmasi searah + harga di zona. Tetap label 'analisis'."""
+    if not market_open_ok:
+        return ("LEWATI", "pasar tutup (akhir pekan / jadwal libur)")
+    if adx < 20.0:
+        if near_key_zone:
+            return ("TUNGGU KONFIRMASI", f"choppy (ADX {adx:.1f}<20) TAPI harga di zona kunci — tunggu BOS mikro searah")
+        return ("LEWATI", f"choppy/sideways sempit (ADX {adx:.1f}<20), harga tidak di zona kunci")
+    if structure == "range":
+        return ("TUNGGU KONFIRMASI", "struktur belum bersih (range) — tunggu BOS/CHoCH")
+    if bos_ok and adx >= adx_trend_min:
+        return ("SIAP EKSEKUSI (sesuai rencana)", f"tren + BOS searah + ADX {adx:.1f} — eksekusi hanya di retest zona dgn SL sesuai invalidasi")
+    if bos_ok:
+        return ("TUNGGU KONFIRMASI", f"BOS ada tapi ADX {adx:.1f} belum kuat (min {adx_trend_min:.0f}) — tunggu momentum")
+    return ("TUNGGU KONFIRMASI", "tren terbentuk tapi BOS/CHoCH searah belum ada")
+
+
+def _la_fmt_fib(f: Dict[str, float]) -> str:
+    return (
+        f"38.2% {f['r382']:.1f} · 50% {f['r50']:.1f} · 61.8% {f['r618']:.1f} · "
+        f"78.6% {f['r786']:.1f} · ext1.618 {f['ext1618']:.1f}"
+    )
+
+
+def run_layered_analysis(conn: Optional[sqlite3.Connection] = None) -> None:
+    """v4.8.9: analisis berlapis 5 tahap utk XAUUSD per gaya (SCALPING/INTRADAY/
+    SWING), dikirim ke Telegram. Murni pelaporan — tidak menulis sinyal/DB."""
+    if not HAS_DATA_LIBS:
+        send_telegram(f"⚠️ <b>{BOT_VERSION} Analisis Berlapis</b>: dependensi data tidak tersedia.")
+        return
+    now = now_utc()
+    sess = _la_session_label(now)
+    open_ok = market_open("XAUUSD", now)
+
+    frames: Dict[str, Any] = {}
+    try:
+        m5 = fetch_yf("GC=F", "5m", "2d", 100)
+        m15 = fetch_yf("GC=F", "15m", "5d", 100)
+        h1 = fetch_yf("GC=F", "60m", "30d", 200)
+        raw1h = fetch_yf("GC=F", "60m", "90d", 200)
+        d1 = fetch_yf("GC=F", "1d", "6mo", 100)
+        if m5 is not None:
+            frames["M5"] = compute_indicators(m5)
+        if m15 is not None:
+            frames["M15"] = compute_indicators(m15)
+        if h1 is not None:
+            frames["H1"] = compute_indicators(h1)
+        if raw1h is not None and len(raw1h) > 60:
+            h4 = raw1h.resample("4h").agg(
+                {"Open": "first", "High": "max", "Low": "min", "Close": "last", "Volume": "sum"}
+            ).dropna()
+            frames["H4"] = compute_indicators(h4)
+        if d1 is not None:
+            frames["D1"] = compute_indicators(d1)
+    except Exception as e:
+        logging.error(f"[layered] fetch gagal: {e}")
+    if "H1" not in frames:
+        send_telegram(f"⚠️ <b>{BOT_VERSION} Analisis Berlapis</b>: data live tidak tersedia (fetch gagal). Coba lagi nanti — tidak ada analisis palsu.")
+        return
+
+    ref_close = float(frames["H1"]["Close"].iloc[-1])
+    wib = _wib_hhmm(now_utc_iso())
+    lines = [
+        f"📐 <b>{BOT_VERSION} Analisis Berlapis XAUUSD</b> | {now_utc_iso()} (= {wib})",
+        f"📡 GC=F keyless | Harga ref: {ref_close:.2f} | 🕐 Sesi: {sess} | {'🟢 pasar buka' if open_ok else '🔴 pasar tutup'}",
+        "⚠️ <i>Analisis terstruktur — BUKAN sinyal. Cocokkan harga di MT5 Headway sebelum apa pun.</i>",
+    ]
+
+    styles = [
+        ("SCALPING", ["M15", "M5"], "M5", "M1 tidak tersedia keyless — M5 jadi proxy eksekusi"),
+        ("INTRADAY", ["H4", "H1"], "M15", ""),
+        ("SWING", ["D1", "H4"], "H1", ""),
+    ]
+    for name, bias_tfs, exec_tf, note in styles:
+        lines.append("──────────")
+        primary = bias_tfs[0]
+        if primary not in frames:
+            lines.append(f"🎯 <b>{name}</b> (bias {'/'.join(bias_tfs)} · eksekusi {exec_tf})")
+            lines.append(f"   ⚠️ Data {primary} tidak tersedia — analisis gaya ini dilewati (jujur, tidak dikarang).")
+            continue
+        dfb = frames[primary]
+        sec = frames.get(bias_tfs[1]) if len(bias_tfs) > 1 else None
+        sw = _la_fractal_swings(dfb)
+        struct, struct_detail = _la_structure(dfb, sw)
+        last = dfb.iloc[-1]
+        adx = float(last["adx14"]) if "adx14" in dfb.columns else float("nan")
+        rsi = float(last["rsi14"]) if "rsi14" in dfb.columns else float("nan")
+        atr = float(last["atr14"]) if "atr14" in dfb.columns else float("nan")
+        leg = _la_impulse_leg(sw, lookback_bars=60, n_bars=len(dfb))
+        zlines = [f"🎯 <b>{name}</b> (bias {'/'.join(bias_tfs)} · eksekusi {exec_tf})"]
+        zlines.append(
+            f"   1️⃣ Fase: {struct} ({struct_detail}) | ADX {adx:.1f} · RSI {rsi:.1f} · ATR {atr:.1f}"
+        )
+        triggers = []
+        if leg:
+            f = _la_fib_levels(leg["start"], leg["end"], leg["direction"])
+            zlines.append(
+                f"   2️⃣ Fib leg {leg['start']:.1f}→{leg['end']:.1f} ({'TURUN' if leg['direction']=='down' else 'NAIK'}): {_la_fmt_fib(f)}"
+            )
+            ob = _la_order_block(dfb, leg["start_i"], leg["direction"])
+            if ob:
+                kind = "bull" if ob["bull"] else "bear"
+                zlines.append(
+                    f"   🧱 OB {kind}: {min(ob['o'], ob['c']):.1f}–{max(ob['o'], ob['c']):.1f} ({ob['ts'][5:16]})"
+                )
+            # Zona kunci: dekat 61.8% (reaksi) atau 50%
+            near = min(abs(ref_close - f["r618"]), abs(ref_close - f["r50"])) <= 0.6 * atr
+            # Pemicu BOS: swing TERKINI di TF sekunder (lebih actionable utk
+            # eksekusi); fallback: swing terkini TF bias; terakhir: ujung leg.
+            trig_df = sec if sec is not None else dfb
+            trig_sw_all = _la_fractal_swings(trig_df) if trig_df is not dfb else sw
+            trig_recent = [s for s in trig_sw_all if s[0] >= len(trig_df) - 30]
+            his = [s[2] for s in trig_recent if s[1] == "HI"]
+            los = [s[2] for s in trig_recent if s[1] == "LO"]
+            if not his or not los:
+                sw25 = [s for s in sw if s[0] >= len(dfb) - 25]
+                his = [s[2] for s in sw25 if s[1] == "HI"] or [leg["start"]]
+                los = [s[2] for s in sw25 if s[1] == "LO"] or [leg["end"]]
+            hi_trig = his[-1]
+            lo_trig = los[-1]
+            bos_ok = (struct == "trend turun" and ref_close < lo_trig) or (
+                struct == "trend naik" and ref_close > hi_trig
+            )
+            inv = (
+                f"bear: close {primary} > {f['r382']:.1f} (38.2%) → skenario turun melemah; keras > {hi_trig:.1f}. "
+                f"bull: close {primary} < {f['r618']:.1f} (61.8%) → skenario naik gugur; keras < {lo_trig:.1f}"
+            )
+            triggers = [
+                f"bull: close {primary} > {hi_trig:.1f}",
+                f"bear: close {primary} < {lo_trig:.1f}",
+            ]
+            zlines.append(f"   4️⃣ Pemicu BOS/CHoCH: {' | '.join(triggers)}")
+            zlines.append(f"   5️⃣ Invalidasi: {inv}")
+        else:
+            near = False
+            bos_ok = False
+            zlines.append("   2️⃣ Leg impuls tidak jelas dalam jendela pantau — tidak dipaksakan.")
+        # Likuiditas: equal levels + ekstrem terakhir
+        liq_df = sec if sec is not None else dfb
+        liq_sw = _la_fractal_swings(liq_df)
+        tol = max(0.25 * atr, 2.0)
+        eq_hi = _la_equal_levels([s[2] for s in liq_sw if s[1] == "HI"][-15:], tol)
+        eq_lo = _la_equal_levels([s[2] for s in liq_sw if s[1] == "LO"][-15:], tol)
+        hi_txt = ", ".join(f"{p:.1f}×{c}" for p, c in eq_hi[-2:]) or "-"
+        lo_txt = ", ".join(f"{p:.1f}×{c}" for p, c in eq_lo[-2:]) or "-"
+        zlines.append(
+            f"   3️⃣ Likuiditas: ↑ equal-highs [{hi_txt}] | ↓ equal-lows [{lo_txt}] (TF {bias_tfs[1] if sec is not None else primary})"
+        )
+        decision, reason = _la_decide(open_ok, struct, adx, near, bos_ok)
+        icon = {"LEWATI": "❌", "TUNGGU KONFIRMASI": "⏸️"}.get(decision.split(" ")[0], "✅")
+        zlines.append(f"   {icon} <b>KEPUTUSAN: {decision}</b> — {reason}")
+        if note:
+            zlines.append(f"   <i>{note}</i>")
+        lines.extend(zlines)
+
+    lines.append("──────────")
+    lines.append("⚖️ Disiplin: wajib LEWATI bila struktur tidak bersih / kondisi tidak kondusif. Analisis ini pelengkap, statistik utama tetap shadow bot (PRELIMINER <40 OOS).")
+    send_telegram("\n".join(lines))
+    logging.info("[layered] analisis berlapis terkirim")
+
+
 def run_self_test() -> None:
     """Pengujian deterministik lokal tanpa jaringan."""
     assert validate_price_order({
@@ -3546,7 +3865,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=f"Auto Trading Signal Bot ({BOT_VERSION})")
     parser.add_argument(
         "--mode",
-        choices=["live", "backtest", "both", "check", "audit", "committee", "self-test"],
+        choices=["live", "backtest", "both", "check", "audit", "committee", "layered", "self-test"],
         default="live",
     )
     args = parser.parse_args()
@@ -3555,6 +3874,10 @@ def main() -> None:
 
     if args.mode == "self-test":
         run_self_test()
+        return
+    if args.mode == "layered":
+        # v4.8.9: analisis berlapis XAUUSD -> Telegram (tidak menyentuh DB/sinyal)
+        run_layered_analysis()
         return
 
     try:

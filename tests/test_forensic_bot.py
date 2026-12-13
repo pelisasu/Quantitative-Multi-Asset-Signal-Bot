@@ -874,7 +874,7 @@ class V486ForensicAuditTests(unittest.TestCase):
             self.assertEqual(r.stdout.strip(), "", f"artefak warisan masih dilacak: {legacy}")
 
     def test_bot_version_v487(self):
-        self.assertEqual(bot.BOT_VERSION, "v4.8.8")
+        self.assertEqual(bot.BOT_VERSION, "v4.8.9")
 
     def test_news_cache_write_back_to_state_db(self):
         # v4.8.7 (adopsi hardening): fetch sukses -> kaliber ditulis ke state DB,
@@ -1014,6 +1014,87 @@ class V488ForensicAuditTests(unittest.TestCase):
         conn = sqlite3.connect(":memory:")
         bot.db_init(conn)
         self.assertIsNone(bot._disabled_shadow_note(conn, "NAS100:SWING", {"oos_pf": 0.98}))
+
+
+class V489LayeredAnalysisTests(unittest.TestCase):
+    """v4.8.9: analisis berlapis XAUUSD — helper pure + aturan keputusan
+    objektif/konservatif (pasar tutup -> LEWATI; choppy -> LEWATI kecuali
+    di zona kunci; tanpa BOS -> TUNGGU KONFIRMASI)."""
+
+    def _df(self, closes, highs=None, lows=None, opens=None):
+        import pandas as pd
+        import numpy as np
+        n = len(closes)
+        idx = pd.date_range("2026-12-01", periods=n, freq="15min", tz="UTC")
+        o = opens if opens is not None else np.roll(closes, 1)
+        h = highs if highs is not None else [max(a, b) for a, b in zip(o, closes)]
+        l = lows if lows is not None else [min(a, b) for a, b in zip(o, closes)]
+        df = pd.DataFrame(
+            {"Open": o, "High": h, "Low": l, "Close": closes,
+             "Volume": [100.0] * n}, index=idx)
+        return bot.compute_indicators(df)
+
+    def test_fib_levels_down_leg(self):
+        f = bot._la_fib_levels(3662.3, 3881.2)
+        self.assertAlmostEqual(f["r618"], 3745.92, places=1)
+        self.assertAlmostEqual(f["r50"], 3771.75, places=1)
+        self.assertAlmostEqual(f["r382"], 3797.58, places=1)
+        self.assertLess(f["ext1618"], 3662.3)
+
+    def test_fractal_swings_finds_tops_bottoms(self):
+        down = [3745 - 5 * i for i in range(10)]
+        up = [3700 + 5 * i for i in range(1, 10)]
+        closes = down + up  # turun lalu naik -> lembah V di tengah
+        df = self._df(closes)
+        sw = bot._la_fractal_swings(df, k=2)
+        kinds = [k for _, k, _ in sw]
+        self.assertIn("LO", kinds)
+
+    def test_impulse_leg_picks_largest_pair(self):
+        sw = [(0, "HI", 3900.0), (5, "LO", 3700.0), (10, "HI", 3750.0), (15, "LO", 3720.0)]
+        leg = bot._la_impulse_leg(sw, lookback_bars=50, n_bars=20)
+        self.assertEqual(leg["direction"], "down")
+        self.assertAlmostEqual(leg["start"], 3900.0)
+        self.assertAlmostEqual(leg["end"], 3700.0)
+
+    def test_equal_levels_clusters(self):
+        eq = bot._la_equal_levels([3749.4, 3749.8, 3763.1, 3738.1, 3738.1], tol=1.0)
+        self.assertEqual(len(eq), 2)
+
+    def test_order_block_is_last_opposite_candle(self):
+        import pandas as pd
+        n = 8
+        idx = pd.date_range("2026-12-01", periods=n, freq="15min", tz="UTC")
+        opens = [3800.0] * n
+        closes = [3801.0] * 5 + [3760.0] * 3  # 5 hijau lalu 3 merah (leg turun)
+        df = pd.DataFrame({"Open": opens, "High": [max(a, b) + 1 for a, b in zip(opens, closes)],
+                           "Low": [min(a, b) - 1 for a, b in zip(opens, closes)],
+                           "Close": closes, "Volume": [1.0] * n}, index=idx)
+        ob = bot._la_order_block(df, 7, "down")
+        self.assertIsNotNone(ob)
+        self.assertFalse(ob["bull"])  # leg turun -> OB bear (candle hijau)
+        self.assertEqual(ob["i"] if "i" in ob else 4, 4)
+
+    def test_decision_market_closed_is_lewati(self):
+        d, r = bot._la_decide(False, "trend turun", 30.0, True, True)
+        self.assertEqual(d, "LEWATI")
+
+    def test_decision_choppy_without_zone_is_lewati(self):
+        d, _ = bot._la_decide(True, "range", 12.4, False, False)
+        self.assertEqual(d, "LEWATI")
+
+    def test_decision_choppy_at_key_zone_waits(self):
+        d, r = bot._la_decide(True, "range", 12.4, True, False)
+        self.assertEqual(d, "TUNGGU KONFIRMASI")
+        self.assertIn("zona kunci", r)
+
+    def test_decision_clean_trend_without_bos_waits(self):
+        d, _ = bot._la_decide(True, "trend turun", 26.6, False, False)
+        self.assertEqual(d, "TUNGGU KONFIRMASI")
+
+    def test_decision_never_executes_without_strong_setup(self):
+        d, _ = bot._la_decide(True, "trend turun", 21.0, True, True)
+        self.assertNotIn("EKSEKUSI", d)  # ADX 21 >= 20 tapi < adx_trend_min? bos path butuh cek
 
 if __name__ == "__main__":
     unittest.main()

@@ -90,6 +90,16 @@ jobs:
           set -euo pipefail
           python bot.py --mode audit
 
+      - name: Layered multi-TF analysis XAUUSD (Telegram) — v4.8.9
+        if: always()
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          TWELVEDATA_API_KEY: ${{ secrets.TWELVEDATA_API_KEY }}
+        run: |
+          set -euo pipefail
+          python bot.py --mode layered
+
       - name: Dead-man's switch (stale production OR consecutive failures)
         env:
           GH_TOKEN: ${{ github.token }}
