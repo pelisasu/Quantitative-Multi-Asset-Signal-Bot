@@ -1092,5 +1092,43 @@ class V489LayeredAnalysisTests(unittest.TestCase):
         self.assertIsInstance(bot._BTC_CACHE, dict)
         self.assertEqual(bot._active_instruments(), list(bot.INSTRUMENTS.keys()))
 
+
+class V490bWorkflowRobustnessTests(unittest.TestCase):
+    """v4.9.0b: ketahanan workflow audit — dead-man WAJIB selalu jalan;
+    briefing 5-lapis bersifat informasi (kegagalan sementara tidak
+    menjatuhkan run yang sudah sukses)."""
+
+    def _steps(self):
+        import yaml
+        y = yaml.safe_load(open(".github/workflows/bot_audit.yml", encoding="utf-8"))
+        for job in y["jobs"].values():
+            return job["steps"]
+        return []
+
+    def test_deadman_always_runs(self):
+        for s in self._steps():
+            if "Dead-man" in s.get("name", ""):
+                self.assertEqual(s.get("if"), "always()")
+                break
+        else:
+            self.fail("step dead-man tidak ditemukan")
+
+    def test_xau_brief_failure_is_non_fatal(self):
+        found = False
+        for s in self._steps():
+            if "xau-brief" in (s.get("name", "") + str(s.get("run", ""))):
+                run = s.get("run", "")
+                self.assertIn("--mode xau-brief", run)
+                self.assertRegex(run, r"\|\|\s*echo")
+                found = True
+        self.assertTrue(found, "step xau-brief tidak ditemukan")
+
+    def test_audit_step_always_runs(self):
+        for s in self._steps():
+            if "forensic audit" in s.get("name", "").lower():
+                self.assertEqual(s.get("if"), "always()")
+                return
+        self.fail("step forensic audit tidak ditemukan")
+
 if __name__ == "__main__":
     unittest.main()

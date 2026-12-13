@@ -98,9 +98,12 @@ jobs:
           TWELVEDATA_API_KEY: ${{ secrets.TWELVEDATA_API_KEY }}
         run: |
           set -euo pipefail
-          python bot.py --mode xau-brief
+          # v4.9.0b: briefing = informasi; kegagalan sementara (mis. rate-limit
+          # yfinance) TIDAK boleh menjatuhkan run audit yang sudah sukses.
+          python bot.py --mode xau-brief || echo "::warning::xau-brief gagal (tidak fatal, cek log)"
 
       - name: Dead-man's switch (stale production OR consecutive failures)
+        if: always()  # v4.9.0b: alarm WAJIB jalan walau step lain gagal
         env:
           GH_TOKEN: ${{ github.token }}
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
