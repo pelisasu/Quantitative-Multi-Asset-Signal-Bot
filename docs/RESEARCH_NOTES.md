@@ -362,3 +362,30 @@ teraudit. Prinsip: audit boleh menunjuk luka; penggantian tubuh bukan obat.
 ### Status
 - 194 tes hijau + self-test PASS. CI push wajib hijau.
 - Antrian baru: R-13 (ablasi kondisi strategi #5), NAS100 jam tutup 15:45 NY (minor).
+
+
+## RN-008 — Adopsi Terukur "v5.0.0-XAU" (2026-12-14, bot.py v4.9.7 → v4.9.8)
+
+### Konteks
+Pemilik mengirim mesin "v5.0.0-XAU" (122 KB, khusus XAUUSD, 3 gaya) dan minta
+digabung + dibandingkan. Prinsip yang sama dgn RN-007: adopsi ide, tolak tubuh.
+
+### Diadopsi
+1. Host circuit breaker (`_http_get` + `_HOST_BLOCKED_UNTIL`): 403/451 → cooldown
+   host 30 menit; 429 TIDAK diblokir di lapisan ini (pemanggil pegang backoff/
+   Retry-After). Seluruh 16 titik requests.get data dimigrasi; requests.get kini
+   hanya ada 1 (di dalam _http_get).
+2. _BINANCE_HOSTS vision-first (runner US pasti 451 di api.binance.com).
+3. Anti-spam error Telegram (`_should_notify_error`): pesan identik < 60 menit
+   → log saja. Faktor dedup difaktorkan agar teruji.
+
+### Ditolak / Antrian
+- Rem risiko mesin tsb (overshoot 2.50, hard cap 2%, weekly lock 4.5%,
+  risk_pct_intraday 0.65%) — hak pemilik; ditolak tanpa keputusan eksplisit.
+- Mode INTRADAY (H4→M15) = R-12 (wajib WF 4-fold + OOS n≥40 + MC + Stress2×).
+- Pesan 6 baris — ditolak (pemilik terbiasa detail 5-lapis).
+- In-run candle cache lintas-gaya & Yahoo pure-HTTP chart JSON → antrian R-14
+  (hemat API, nilai sedang, risiko sedang).
+
+### Status
+- 205 tes hijau + self-test PASS. CI push wajib hijau.

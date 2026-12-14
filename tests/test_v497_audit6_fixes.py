@@ -97,7 +97,8 @@ def test_corr_bucket_cap_consistent_with_per_trade_envelope():
 
 # ---------------- #4a: endpoint Binance tahan geo-block ----------------
 def test_binance_hosts_include_vision_fallback():
-    assert bot._BINANCE_HOSTS == ("https://api.binance.com", "https://data-api.binance.vision")
+    # v4.9.8: vision DIURUTKAN PERTAMA (runner US pasti gagal di api.binance.com)
+    assert bot._BINANCE_HOSTS == ("https://data-api.binance.vision", "https://api.binance.com")
     assert "data-api.binance.vision" in BOT_SRC
 
 
@@ -134,4 +135,4 @@ def test_owner_risk_envelope_unchanged():
 
 
 def test_version_v497():
-    assert bot.BOT_VERSION == "v4.9.7"
+    assert bot.BOT_VERSION == "v4.9.8"

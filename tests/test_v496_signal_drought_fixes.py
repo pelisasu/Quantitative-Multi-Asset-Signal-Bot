@@ -79,7 +79,7 @@ def test_scalping_flag_now_kill_switch_default_on():
 
 
 def test_version_v496():
-    assert bot.BOT_VERSION == "v4.9.7"
+    assert bot.BOT_VERSION == "v4.9.8"
 
 
 # ---------------- v4.9.6b hotfix: KeyError 'INTRADAY' di briefing 5 lapis ----------------

@@ -279,6 +279,16 @@ jauh lebih buruk (slippage, eksekusi telat), angka audit akan menunjukkannya.
 - Uji live 2026-12-14 (data asli): bias BEARISH + momentum BEAR, skor 55, tanpa
   trigger → keputusan "diam". 101 tes total hijau (12 tes baru khusus analyst).
 
+## v4.9.8 — Adopsi Terukur dari Mesin "v5.0.0-XAU" (rekayasa bagus diambil, rem risiko tetap)
+
+- Pemilik mengirim mesin rewrite "v5.0.0-XAU" khusus XAUUSD dan minta digabung. Prinsip tetap: **ide rekayasa bagus diadopsi sebagai patch terukur; penggantian total tetap ditolak** (mesin itu membawa overshoot 2,5×, hard cap 2%/trade, weekly lock 4,5% — melanggar keputusan pemilik).
+- **Diadopsi (3 item):**
+  1. **Host circuit breaker** — host yang membalas HTTP 403/451 diistirahatkan 30 menit sepanjang run (anti-ban, anti-buang waktu); semua 16 titik data HTTP kini lewat `_http_get`. 429 tetap jadi keputusan pemanggil (backoff/Retry-After masing-masing).
+  2. **`data-api.binance.vision` diurutkan PERTAMA** — runner US pasti gagal di api.binance.com; jangan buang 1 request gagal tiap panggilan.
+  3. **Anti-spam Telegram** — pesan error identik dalam 60 menit tidak dikirim ulang (cukup dicatat di log).
+- **Ditolak dari mesin itu:** rem risiko longgar (lihat atas), mode INTRADAY tanpa validasi (= R-12, wajib lantai penuh), pesan Telegram 6 baris (informasi 5-lapis dinilai lebih bermanfaat bagi pemilik).
+- **Status:** 205 tes hijau + self-test PASS.
+
 ## v4.9.7 — Audit Keenam: 4 Bug Nyata Diperbaiki, 1 Klaim Dibantah Data, Rewrite v5.0.0 DITOLAK
 
 - Audit eksternal keenam mengirim 8 klaim penyebab "0 sinyal" + **rewrite total bot.py "v5.0.0" (134 KB)**. Vonis klaim-per-klaim (diverifikasi ke kode asli + data state):

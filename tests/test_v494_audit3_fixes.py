@@ -257,4 +257,4 @@ def test_paxg_history_target_extended():
 
 # ---------------- versi ----------------
 def test_version_v494():
-    assert bot.BOT_VERSION == "v4.9.7"
+    assert bot.BOT_VERSION == "v4.9.8"

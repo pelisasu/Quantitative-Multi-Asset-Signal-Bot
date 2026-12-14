@@ -60,7 +60,7 @@ except Exception:
 # ==============================================================================
 # CENTRAL CONFIG
 # ==============================================================================
-BOT_VERSION = "v4.9.7"
+BOT_VERSION = "v4.9.8"
 # v4.9.1: jurnal OP Pribadi (Revo Analyst) — dibaca audit utk laporan untung/rugi gabungan
 ANALYST_JOURNAL_PATH = Path(__file__).resolve().parent / "analyst_journal.jsonl"
 
@@ -439,7 +439,7 @@ def weekend_gap_blackout(inst: str, now: Optional[datetime] = None) -> bool:
 # ==============================================================================
 def _fetch_kraken_quote(pair: str) -> Optional[Tuple[float, float, float]]:
     try:
-        r = requests.get(f"https://api.kraken.com/0/public/Ticker?pair={pair}", timeout=5)
+        r = _http_get(f"https://api.kraken.com/0/public/Ticker?pair={pair}", timeout=5)
         if not r.ok:
             return None
         res = r.json().get("result", {})
@@ -457,7 +457,7 @@ def _fetch_kraken_quote(pair: str) -> Optional[Tuple[float, float, float]]:
 
 def _fetch_okx_quote(inst_id: str) -> Optional[Tuple[float, float, float]]:
     try:
-        r = requests.get(f"https://www.okx.com/api/v5/market/ticker?instId={inst_id}-USDT", timeout=5)
+        r = _http_get(f"https://www.okx.com/api/v5/market/ticker?instId={inst_id}-USDT", timeout=5)
         if not r.ok:
             return None
         data = r.json().get("data", [])
@@ -475,13 +475,60 @@ def _fetch_okx_quote(inst_id: str) -> Optional[Tuple[float, float, float]]:
 # v4.9.7 (audit #6 #4a): runner GitHub Actions berlokasi US — api.binance.com
 # membalas HTTP 451 (geo-block). data-api.binance.vision = endpoint public market
 # data Binance yang sama API-nya dan TIDAK kena blokir geo.
-_BINANCE_HOSTS = ("https://api.binance.com", "https://data-api.binance.vision")
+# v4.9.8 (adopsi v5.0.0-XAU): vision DIURUTKAN PERTAMA — runner US pasti gagal
+# di api.binance.com, jadi jangan buang 1 request gagal tiap panggilan.
+_BINANCE_HOSTS = ("https://data-api.binance.vision", "https://api.binance.com")
+
+
+# v4.9.8 (adopsi v5.0.0-XAU "host circuit breaker"): host yang membalas 403/451
+# diistirahatkan 30 menit sepanjang run — bot tidak menghantam server yang
+# memblokirnya (hemat waktu & menghindari ban IP). 429 TIDAK diblokir di sini
+# (pemanggil punya backoff + Retry-After masing-masing).
+_HOST_BLOCKED_UNTIL: Dict[str, float] = {}
+
+
+def _host_of(url: str) -> str:
+    try:
+        return url.split("://", 1)[-1].split("/", 1)[0].lower()
+    except Exception:
+        return "unknown"
+
+
+def _http_get(url: str, params: Optional[Dict[str, Any]] = None, timeout: int = 10,
+              headers: Optional[Dict[str, str]] = None) -> Optional[Any]:
+    host = _host_of(url)
+    now_s = time.time()
+    if now_s < float(_HOST_BLOCKED_UNTIL.get(host, 0.0)):
+        return None
+    try:
+        r = requests.get(url, params=params, timeout=timeout, headers=headers)
+    except Exception:
+        return None
+    # getattr: respons non-standar (mock uji / edge lib) lolos tanpa crash
+    if getattr(r, "status_code", 0) in (403, 451):
+        _HOST_BLOCKED_UNTIL[host] = now_s + 1800.0
+        logging.info(f"[http] {host} HTTP {r.status_code} -> host cooldown 30 menit")
+        return None
+    return r
+
+
+# v4.9.8 (adopsi v5.0.0-XAU anti-spam): pesan error identik tidak dikirim ulang
+# ke Telegram dalam 60 menit (cukup dicatat di log).
+_ERROR_NOTIF_TS: Dict[str, float] = {"msg": "", "ts": 0.0}
+
+
+def _should_notify_error(msg: str) -> bool:
+    now_s = time.time()
+    if msg == _ERROR_NOTIF_TS["msg"] and (now_s - float(_ERROR_NOTIF_TS["ts"])) < 3600.0:
+        return False
+    _ERROR_NOTIF_TS["msg"], _ERROR_NOTIF_TS["ts"] = msg, now_s
+    return True
 
 
 def _fetch_binance_quote(symbol: str) -> Optional[Tuple[float, float, float]]:
     for _host in _BINANCE_HOSTS:
         try:
-            r = requests.get(f"{_host}/api/v3/bookTicker?symbol={symbol}", timeout=5)
+            r = _http_get(f"{_host}/api/v3/bookTicker?symbol={symbol}", timeout=5)
             if not r.ok:
                 continue
             bd = r.json()
@@ -533,7 +580,7 @@ def _fetch_spot_xau(timeout: int = 8) -> Optional[Dict[str, float]]:
     if _SPOT_XAU_CACHE["data"] is not None and (now_s - float(_SPOT_XAU_CACHE["ts"])) < 15.0:
         return dict(_SPOT_XAU_CACHE["data"])
     try:
-        r = requests.get(
+        r = _http_get(
             "https://forex-data-feed.swissquote.com/public-quotes/bboquotes/instrument/XAU/USD",
             timeout=timeout, headers={"User-Agent": f"signal-bot/{BOT_VERSION}"},
         )
@@ -545,7 +592,7 @@ def _fetch_spot_xau(timeout: int = 8) -> Optional[Dict[str, float]]:
     except Exception:
         pass
     try:
-        r = requests.get(
+        r = _http_get(
             "https://api.gold-api.com/price/XAU",
             timeout=timeout, headers={"User-Agent": f"signal-bot/{BOT_VERSION}"},
         )
@@ -578,7 +625,7 @@ def fetch_live_microstructure(inst: str, use_cache: bool = True) -> Dict[str, An
             bn_sym = "BTCUSDT" if inst == "BTCUSD" else "ETHUSDT"
 
             try:
-                r_cb = requests.get(
+                r_cb = _http_get(
                     f"https://api.exchange.coinbase.com/products/{cb_sym}/ticker",
                     timeout=6, headers={"User-Agent": f"signal-bot/{BOT_VERSION}"},
                 )
@@ -627,13 +674,13 @@ def fetch_live_microstructure(inst: str, use_cache: bool = True) -> Dict[str, An
                 out["source"] = spot["source"]
                 try:
                     if spot["source"] == "swissquote_bbo":
-                        rr = requests.get(
+                        rr = _http_get(
                             "https://api.gold-api.com/price/XAU",
                             timeout=6, headers={"User-Agent": f"signal-bot/{BOT_VERSION}"},
                         )
                         other = _goldapi_parse(rr.json()) if rr.ok else None
                     else:
-                        rr = requests.get(
+                        rr = _http_get(
                             "https://forex-data-feed.swissquote.com/public-quotes/bboquotes/instrument/XAU/USD",
                             timeout=6, headers={"User-Agent": f"signal-bot/{BOT_VERSION}"},
                         )
@@ -655,7 +702,7 @@ def fetch_live_microstructure(inst: str, use_cache: bool = True) -> Dict[str, An
                     except Exception:
                         pass
                 if out["price"] is None:
-                    r = requests.get(
+                    r = _http_get(
                         "https://query1.finance.yahoo.com/v8/finance/chart/GC=F?range=1d&interval=1m",
                         timeout=6, headers={"User-Agent": "Mozilla/5.0"},
                     )
@@ -677,7 +724,7 @@ def fetch_live_microstructure(inst: str, use_cache: bool = True) -> Dict[str, An
                 except Exception:
                     pass
             if out["price"] is None:
-                r = requests.get(
+                r = _http_get(
                     f"https://query1.finance.yahoo.com/v8/finance/chart/{yf_sym}?range=1d&interval=1m",
                     timeout=6, headers={"User-Agent": "Mozilla/5.0"},
                 )
@@ -699,11 +746,11 @@ def _fred_series(series_id: str, ttl_sec: float = 1800.0) -> List[Tuple[str, flo
     cached = _FRED_CACHE.get(series_id)
     if cached and (now_s - cached[0]) < ttl_sec:
         return cached[1]
-    r = requests.get(
+    r = _http_get(
         f"https://fred.stlouisfed.org/graph/fredgraph.csv?id={series_id}",
         timeout=10,
     )
-    if not r.ok:
+    if r is None or not r.ok:
         return cached[1] if cached else []
     out: List[Tuple[str, float]] = []
     for ln in r.text.strip().splitlines()[1:]:
@@ -790,7 +837,7 @@ def fetch_twelvedata(symbol: str, interval: str, outputsize: int, min_bars: int)
                 params["end_date"] = end_date_str
             payload = None
             for attempt in range(2):
-                r = requests.get("https://api.twelvedata.com/time_series", params=params, timeout=18)
+                r = _http_get("https://api.twelvedata.com/time_series", params=params, timeout=18)
                 if r.status_code == 429:
                     time.sleep(2.5 if attempt == 0 else 0.2)
                     continue
@@ -862,7 +909,7 @@ def fetch_paxg(symbol: str, min_bars: int, max_batches: int = 6) -> Optional[Any
             for _host in _BINANCE_HOSTS:
                 for _ in range(2):
                     try:
-                        r = requests.get(
+                        r = _http_get(
                             f"{_host}/api/v3/klines", params=params, timeout=20,
                             headers={"User-Agent": f"signal-bot/{BOT_VERSION}"},
                         )
@@ -901,7 +948,7 @@ def fetch_kraken_paxg(min_bars: int, interval_min: int = 60) -> Optional[Any]:
     if not HAS_DATA_LIBS:
         return None
     try:
-        r = requests.get(
+        r = _http_get(
             "https://api.kraken.com/0/public/OHLC",
             params={"pair": "PAXGUSD", "interval": interval_min}, timeout=20,
             headers={"User-Agent": f"signal-bot/{BOT_VERSION}"},
@@ -947,7 +994,7 @@ def fetch_coinbase(product: str, granularity: int, min_bars: int, max_batches: i
             delay = 0.6
             for _ in range(3):
                 try:
-                    r = requests.get(url, timeout=20, headers={"User-Agent": f"signal-bot/{BOT_VERSION}"})
+                    r = _http_get(url, timeout=20, headers={"User-Agent": f"signal-bot/{BOT_VERSION}"})
                     if r.status_code == 429:
                         time.sleep(delay)
                         delay = min(delay * 2, 5.0)
@@ -1858,7 +1905,7 @@ def fetch_news_events() -> List[Tuple[str, str]]:
         return _NEWS_CACHE["events"]
     events: Optional[List[Tuple[str, str]]] = None
     try:
-        r = requests.get(NEWS_FEED_URL, timeout=8, headers={"User-Agent": f"signal-bot/{BOT_VERSION}"})
+        r = _http_get(NEWS_FEED_URL, timeout=8, headers={"User-Agent": f"signal-bot/{BOT_VERSION}"})
     except Exception as _e:
         logging.warning(f"[news-gate] fetch error: {type(_e).__name__}: {_e}")
         r = None
@@ -4822,7 +4869,9 @@ def main() -> None:
                 run_calibration("SCALPING", plot_chart=False)
     except Exception as e:
         logging.error(f"[fatal] {e}\n{traceback.format_exc()}")
-        send_telegram(f"⚠️ <b>Bot {BOT_VERSION} Error</b>\n<code>{_esc(str(e)[:300])}</code>")
+        # v4.9.8: anti-spam — error identik dalam 60 menit tak dikirim ulang
+        if _should_notify_error(str(e)[:300]):
+            send_telegram(f"⚠️ <b>Bot {BOT_VERSION} Error</b>\n<code>{_esc(str(e)[:300])}</code>")
         sys.exit(1)
     finally:
         try:
