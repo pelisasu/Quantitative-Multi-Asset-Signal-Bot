@@ -1,6 +1,8 @@
+import json
 import math
 import os
 import sys
+import time
 from contextlib import contextmanager
 import types
 import sqlite3
@@ -11,7 +13,7 @@ try:
     import pandas as pd  # noqa: F401
 except ImportError:
     pd = None
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 ROOT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if ROOT_DIR not in sys.path:
@@ -1214,6 +1216,95 @@ class V490dOwnerBalanceTests(unittest.TestCase):
         self.assertEqual(lot, 0.01)
         self.assertTrue(reject)
         self.assertGreater(risk_usd, 1500.0 * 0.0075 * bot.ACCOUNT["max_risk_overshoot"])
+
+
+class V490eInternalDoctorTests(unittest.TestCase):
+    """v4.9.0e: Dokter Internal — diagnosis mandiri + obat otomatis yang aman."""
+
+    def _fresh_db(self):
+        conn = sqlite3.connect(
+            os.path.join(tempfile.mkdtemp(), "doc.db")
+        )
+        bot.db_init(conn)
+        return conn
+
+    def test_healthy_db_reports_sehat(self):
+        conn = self._fresh_db()
+        bot.state_set(conn, "last_shadow_ts", bot.now_utc_iso())
+        bot.state_set(conn, "last_cal_ts", bot.now_utc_iso())
+        bot.state_set(conn, "news_cache", json.dumps({"ts": time.time(), "events": []}))
+        bot.state_set(conn, "tg_fail_streak", "0")
+        out = bot.run_internal_doctor(conn)
+        self.assertEqual(len(out), 1)
+        self.assertIn("SEHAT", out[0])
+        conn.close()
+
+    def test_stale_news_cache_purged(self):
+        conn = self._fresh_db()
+        old = time.time() - 50 * 3600.0
+        bot.state_set(conn, "news_cache", json.dumps({"ts": old, "events": [{"ts": "x", "title": "y"}]}))
+        out = bot.run_internal_doctor(conn)
+        self.assertTrue(any("berita" in l for l in out))
+        self.assertEqual(bot.state_get(conn, "news_cache"), "")  # obat diterapkan
+        conn.close()
+
+    def test_stalled_shadow_ts_reset(self):
+        conn = self._fresh_db()
+        old_iso = (bot.now_utc() - timedelta(hours=30)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        bot.state_set(conn, "last_shadow_ts", old_iso)
+        out = bot.run_internal_doctor(conn)
+        self.assertTrue(any("shadow" in l for l in out))
+        self.assertEqual(bot.state_get(conn, "last_shadow_ts"), "")  # obat diterapkan
+        conn.close()
+
+    def test_overdue_calibration_reset(self):
+        conn = self._fresh_db()
+        old_iso = (bot.now_utc() - timedelta(hours=40)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        bot.state_set(conn, "last_cal_ts", old_iso)
+        out = bot.run_internal_doctor(conn)
+        self.assertTrue(any("kalibrasi" in l for l in out))
+        self.assertEqual(bot.state_get(conn, "last_cal_ts"), "")  # obat diterapkan
+        conn.close()
+
+    def test_telegram_blind_is_critical_no_autofix(self):
+        conn = self._fresh_db()
+        bot.state_set(conn, "tg_fail_streak", "3")
+        out = bot.run_internal_doctor(conn)
+        self.assertTrue(any("KRITIS" in l and "Telegram" in l for l in out))
+        self.assertEqual(bot.state_get(conn, "tg_fail_streak"), "3")  # tidak ada obat otomatis
+        conn.close()
+
+    def test_zombie_open_trade_reported(self):
+        conn = self._fresh_db()
+        old_iso = (bot.now_utc() - timedelta(days=10)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        conn.execute(
+            "INSERT INTO open_trades(opened_ts,instrument,mode,direction,entry,initial_sl,sl,tp1,tp2,tp3,lot,risk_usd,status) "
+            "VALUES(?,'XAUUSD','SWING','BUY',2000,1990,1990,2020,2030,2040,0.01,7.5,'OPEN')",
+            (old_iso,),
+        )
+        conn.commit()
+        out = bot.run_internal_doctor(conn)
+        self.assertTrue(any("OPEN >7 hari" in l for l in out))
+        conn.close()
+
+    def test_tg_note_result_streak(self):
+        conn = self._fresh_db()
+        old = dict(bot._state_conn_ref)
+        bot._state_conn_ref["conn"] = conn
+        try:
+            bot._tg_note_result(False)
+            bot._tg_note_result(False)
+            self.assertEqual(bot.state_get(conn, "tg_fail_streak"), "2")
+            bot._tg_note_result(True)
+            self.assertEqual(bot.state_get(conn, "tg_fail_streak"), "0")
+        finally:
+            bot._state_conn_ref.clear()
+            bot._state_conn_ref.update(old)
+        conn.close()
+
+    def test_doctor_mode_in_cli_choices(self):
+        src = open(bot.__file__, encoding="utf-8").read()
+        self.assertIn('"doctor"', src)
 
 
 if __name__ == "__main__":

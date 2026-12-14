@@ -3060,7 +3060,7 @@ def _esc(val: Any) -> str:
     return html.escape(str(val), quote=False)
 
 
-def send_telegram(text: str, chat_id: Optional[str] = None, retries: int = 4) -> bool:
+def _send_telegram_core(text: str, chat_id: Optional[str] = None, retries: int = 4) -> bool:
     cid = (chat_id or TELEGRAM_CHAT_ID or "").strip()
     if not TELEGRAM_BOT_TOKEN or not cid:
         logging.warning("[telegram] skip kirim: TELEGRAM_BOT_TOKEN atau TELEGRAM_CHAT_ID kosong")
@@ -3099,6 +3099,14 @@ def send_telegram(text: str, chat_id: Optional[str] = None, retries: int = 4) ->
         time.sleep(delay)
         delay = min(delay * 2, 20.0)
     return False
+
+
+def send_telegram(text: str, chat_id: Optional[str] = None, retries: int = 4) -> bool:
+    """v4.9.0e: pembungkus dgn pencatatan hasil utk Dokter Internal
+    (kegagalan beruntun terdeteksi mandiri di audit berikutnya)."""
+    ok = _send_telegram_core(text, chat_id=chat_id, retries=retries)
+    _tg_note_result(ok)
+    return ok
 
 
 def send_discord(text: str) -> bool:
@@ -3942,6 +3950,113 @@ def run_shadow_evaluation(conn: sqlite3.Connection, preloaded_data: Optional[Dic
     return report
 
 
+def _tg_note_result(ok: bool) -> None:
+    """v4.9.0e (Dokter Internal): catat hasil kirim Telegram ke state DB (bila
+    koneksi state tersedia) agar kegagalan beruntun terdeteksi mandiri."""
+    try:
+        conn = _state_conn_ref.get("conn")
+        if conn is None:
+            return
+        if ok:
+            state_set(conn, "tg_fail_streak", "0")
+        else:
+            streak = int(state_get(conn, "tg_fail_streak") or 0) + 1
+            state_set(conn, "tg_fail_streak", str(streak))
+    except Exception:
+        pass
+
+
+def _state_age_h(conn: sqlite3.Connection, key: str) -> Optional[float]:
+    """Usia (jam) sebuah penanda waktu ISO di state; None bila kosong/tak valid."""
+    v = state_get(conn, key)
+    if not v:
+        return None
+    try:
+        return (now_utc() - _parse_ts(v)).total_seconds() / 3600.0
+    except Exception:
+        return None
+
+
+def run_internal_doctor(conn: sqlite3.Connection) -> List[str]:
+    """v4.9.0e (Dokter Internal): pemeriksaan gejala mandiri + obat otomatis yang aman.
+    Filosofi: bot memeriksa dirinya tiap audit; gejala yang obatnya AMAN dan
+    IDEMPOTEN diberikan langsung (self-heal pada run berikutnya), sisanya
+    dilaporkan jujur untuk eskalasi. TIDAK menyentuh mesin scoring/risiko."""
+    findings: List[str] = []
+    n_checks = 0
+
+    def _find(sev: str, symptom: str, remedy: str, applied: bool) -> None:
+        tag = {"CRIT": "🔴 KRITIS", "WARN": "🟡 OBAT DIBERIKAN", "INFO": "⚪ INFO"}.get(sev, sev)
+        act = "sudah diterapkan, pantau run berikutnya" if applied else "BUTUH TINDAKAN MANUAL"
+        findings.append(f"🩺 {tag}: {symptom} → obat: {remedy} ({act})")
+
+    # 1. Integritas database state
+    n_checks += 1
+    try:
+        qc = conn.execute("PRAGMA quick_check").fetchone()[0]
+        if str(qc).lower() != "ok":
+            _find("CRIT", f"integritas DB state bermasalah: {qc}", "hentikan penulisan state & laporkan — JANGAN menimpa", False)
+    except Exception as e:
+        _find("CRIT", f"quick_check gagal dijalankan: {e}", "periksa disk runner", False)
+
+    # 2. Kalender berita usang (cache > 48 jam = fetch FF gagal beruntun)
+    n_checks += 1
+    try:
+        raw = state_get(conn, "news_cache")
+        if raw:
+            age_h = (now_utc().timestamp() - float(json.loads(raw).get("ts", 0))) / 3600.0
+            if age_h > 48.0:
+                state_set(conn, "news_cache", "")
+                _find("WARN", f"cache kalender berita usang ({age_h:.0f}j — fetch kemungkinan gagal beruntun)",
+                      "cache dibersihkan agar fetch segar dicoba di run berikutnya", True)
+    except Exception:
+        pass
+
+    # 3. Evaluasi shadow macet
+    n_checks += 1
+    sh_age = _state_age_h(conn, "last_shadow_ts")
+    if sh_age is not None and sh_age > 26.0:
+        state_set(conn, "last_shadow_ts", "")
+        _find("WARN", f"evaluasi shadow macet {sh_age:.0f}j",
+              "penanda waktu direset supaya evaluasi berikutnya berjalan penuh", True)
+
+    # 4. Kalibrasi lewat jadwal berlebih (audit seharusnya sudah menjalankannya;
+    #    terlambat = kemungkinan kalibrasi gagal berulang)
+    n_checks += 1
+    cal_age = _state_age_h(conn, "last_cal_ts")
+    if cal_age is not None and cal_age > float(CALIBRATE_INTERVAL_H) + 12.0:
+        state_set(conn, "last_cal_ts", "")
+        _find("WARN", f"kalibrasi terakhir {cal_age:.0f}j lalu (jadwal {CALIBRATE_INTERVAL_H:g}j) — kemungkinan gagal berulang",
+              "penanda direset agar kalibrasi dicoba ulang di run berikutnya", True)
+
+    # 5. Telegram buta (gagal kirim beruntun) — pemilik bisa kehilangan sinyal!
+    n_checks += 1
+    try:
+        streak = int(state_get(conn, "tg_fail_streak") or 0)
+        if streak >= 3:
+            _find("CRIT", f"Telegram gagal kirim {streak}× beruntun — risiko prof TIDAK menerima sinyal",
+                  "cek secret TELEGRAM_BOT_TOKEN/TELEGRAM_CHAT_ID di GitHub & kuota bot", False)
+    except Exception:
+        pass
+
+    # 6. Posisi manual zombie (jurnal eksekusi manual tak pernah ditutup)
+    n_checks += 1
+    try:
+        week_ago = (now_utc() - timedelta(days=7)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        zomb = conn.execute(
+            "SELECT COUNT(*) FROM open_trades WHERE status='OPEN' AND opened_ts < ?", (week_ago,)
+        ).fetchone()[0]
+        if int(zomb or 0) > 0:
+            _find("INFO", f"{zomb} posisi manual berstatus OPEN >7 hari (kemungkinan lupa dicatat tutup)",
+                  "perbarui jurnal eksekusi manual agar statistik akun akurat", False)
+    except Exception:
+        pass
+
+    if not findings:
+        return [f"🩺 Dokter Internal: ✅ SEHAT ({n_checks} pemeriksaan, 0 temuan)"]
+    return [f"🩺 <b>Dokter Internal</b>: {len(findings)} temuan dari {n_checks} pemeriksaan:"] + findings
+
+
 def run_audit(conn: sqlite3.Connection) -> None:
     logging.info("[audit] forensic audit start")
     check_circuit_breaker(conn)
@@ -4071,6 +4186,10 @@ def run_audit(conn: sqlite3.Connection) -> None:
     scale = float(state_get(conn, "risk_scale", "1.0") or 1.0)
     if scale < 1.0:
         lines.append("⚠️ Risiko per trade diturunkan 50% (mode WASPADA aktif).")
+    try:
+        lines.extend(run_internal_doctor(conn))
+    except Exception as e:
+        logging.warning(f"[doctor] gagal: {e}")
     send_telegram("\n".join(lines))
     state_set(conn, "last_audit_ts", now_utc_iso())
     logging.info("[audit] done")
@@ -4200,7 +4319,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=f"Auto Trading Signal Bot ({BOT_VERSION})")
     parser.add_argument(
         "--mode",
-        choices=["live", "backtest", "both", "check", "audit", "committee", "xau-brief", "self-test"],
+        choices=["live", "backtest", "both", "check", "audit", "committee", "xau-brief", "doctor", "self-test"],
         default="live",
     )
     args = parser.parse_args()
@@ -4237,6 +4356,11 @@ def main() -> None:
         if args.mode in ("live", "both"):
             run_live(conn)
             export_machine_signals(conn)
+        if args.mode == "doctor":
+            doc_lines = run_internal_doctor(conn)
+            for _ln in doc_lines:
+                logging.info(_ln)
+            send_telegram("\n".join(doc_lines))
         if args.mode == "audit":
             run_audit(conn)
         if args.mode == "committee":
