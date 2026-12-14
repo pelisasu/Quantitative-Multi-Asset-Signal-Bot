@@ -268,3 +268,35 @@ def test_analyst_cron_moved_to_closed_bar_minutes():
     src = open(p, encoding="utf-8").read()
     assert '"2,32 * * * *"' in src and '"13,43 * * * *"' not in src
     assert "latest_signals.json" in src  # fetch utk peringatan double-exposure
+
+# ---------------- 8. ra1.2.1: gerbang TUNGGU tidak memblokir OP sah berikutnya ----------------
+def test_gated_wait_does_not_block_later_op_same_bucket():
+    """Audit eksternal sanity check: OP yang diturunkan ke TUNGGU oleh gerbang
+    (news/rollover) mencatat key dgn action=WAIT; OP sah di cron berikutnya
+    (bucket 4 jam sama) punya key dgn action=OP -> BEDA key -> tetap terkirim."""
+    now1 = datetime(2026, 3, 4, 14, 2, tzinfo=timezone.utc)   # cron :02, gerbang aktif
+    now2 = datetime(2026, 3, 4, 14, 32, tzinfo=timezone.utc)  # cron :32, gerbang buka
+    assert pd.Timestamp(now1).floor("4h") == pd.Timestamp(now2).floor("4h")  # satu bucket 4 jam
+
+    gated = ra.apply_protection_gates(_res_op(), now1, gates={"news": lambda n: True})
+    assert gated["action"] == "WAIT"
+    ok1, key_wait = ra.should_send(gated, now1, {})
+    assert ok1 and key_wait
+    state = {"last_key": key_wait}
+
+    op_valid = _res_op()  # setup sama, gerbang sudah buka -> action tetap OP
+    ok2, key_op = ra.should_send(op_valid, now2, state)
+    assert ok2, "OP sah harus tetap terkirim setelah TUNGGU akibat gerbang"
+    assert key_op != key_wait
+
+    # anti-spam tetap bekerja: TUNGGU akibat gerbang berulang di bucket sama -> blokir
+    ok3, _ = ra.should_send(gated, now2, state)
+    assert not ok3
+
+
+def test_gate_downgrade_never_journaled_as_op():
+    """Hasil turunan gerbang (WAIT) tidak boleh dicatat ke jurnal sebagai OP —
+    jurnal hanya mengukur action=OP murni (disiplin jujur pembanding)."""
+    gated = ra.apply_protection_gates(_res_op(), datetime(2026, 3, 4, 14, 2, tzinfo=timezone.utc),
+                                      gates={"weekend": lambda n: True})
+    assert gated["action"] != "OP"  # main() hanya journal_append bila action == "OP"

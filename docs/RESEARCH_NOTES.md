@@ -102,3 +102,23 @@ mengalahkan baseline di shadow >=2 minggu" bila belum ada.
    Proteksi overshoot 1.5x diperketat justru sebagai pelindung akun kecil.
 6. "Naikkan risiko 1.25% utk kompensasi" — DITOLAK (melonggarkan rem di akun riil;
    disiplin risiko tidak dinegosiasikan lewat audit eksternal).
+
+### R-8. Distribusi volume/rasio: PAXG (24/7, volume bursa kripto) vs TwelveData (tick volume spot) (P2 — usulan audit eksternal ra1.2.0)
+Klaim: meski array tidak pernah lintas sumber (single-source-per-array, terverifikasi),
+distribusi Volume Ratio >=1.25x dan VWAP(24) bisa BERBEDA antara feed PAXG dan feed
+TwelveData — artinya skor +5 volume dan syarat konfirmasi breakout punya kalibrasi
+implisit yang bergantung sumber aktif.
+Rencana: studi riset murni (tanpa ubah kode produksi): hitung distribusi volume-ratio
+per sumber pada histori masing-masing (persentil 75/90, mean, ekor), bandingkan; jika
+beda signifikan -> normalisasi rasio per sumber atau matikan komponen +5 pada feed
+non-tick-volume. Dieksekusi bersama R-4 (filter kalender PAXG weekend).
+
+### Catatan ra1.2.1 — verifikasi sanity check audit eksternal (2026-12-14)
+1. Interaksi gerbang -> TUNGGU vs anti-duplikat: AMAN by design. dedup_key memakai
+   `arah-ACTION-bucket-4jam`; TUNGGU akibat gerbang mencatat key action=WAIT, OP sah
+   di cron berikutnya (bucket sama) = key action=OP -> BEDA key -> tetap dievaluasi
+   & terkirim. Anti-spam TUNGGU berulang di bucket sama tetap bekerja.
+   Dikunci 2 tes regresi (test_gated_wait_does_not_block_later_op_same_bucket,
+   test_gate_downgrade_never_journaled_as_op).
+2. Sifat turunan gerbang (WAIT) tidak pernah masuk jurnal OP (jurnal hanya mengukur
+   action=OP murni) — dijaga tes.
