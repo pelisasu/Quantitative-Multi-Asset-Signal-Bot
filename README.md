@@ -279,6 +279,19 @@ jauh lebih buruk (slippage, eksekusi telat), angka audit akan menunjukkannya.
 - Uji live 2026-12-14 (data asli): bias BEARISH + momentum BEAR, skor 55, tanpa
   trigger → keputusan "diam". 101 tes total hijau (12 tes baru khusus analyst).
 
+## ra1.2.0 — Tindak Lanjut Audit Eksternal (AI Studio): Gerbang Perlindungan Analyst + Cron Bar
+
+- Audit eksternal dari AI Studio diverifikasi klaim-per-klaim ke kode asli. Yang terbukti & langsung diperbaiki:
+  1. **Hard gate perlindungan di OP Pribadi** (audit P0): OP kini DIBLOKIR (turun ke TUNGGU) saat rollover 16:55–18:05 NY, weekend gap, atau berita USD dampak tinggi — aturan dipinjam dari bot agar identik; gagal import → fail-open jujur.
+  2. **Peringatan double-exposure** (audit P0): analyst membaca `latest_signals.json` (sinyal aktif bot utama) → bila ada sinyal XAUUSD <24 jam, pesan memuat peringatan eksplisit "JANGAN buka 2 posisi searah".
+  3. **Peran H4 nyata** (audit P2): H4 kini konfirmasi (+5 searah) / penalti (−10 melawan bias D1) — sebelumnya data menganggur.
+  4. **Drift guard** (audit P2): bila harga live sudah geser >0.35×ATR dari bar tertutup → setup dianggap basi, OP turun ke TUNGGU.
+  5. **Cron analyst digeser ke menit :02/:32** (audit P2) — sebelumnya :13/:43 membuat bar H1 basi 13–43 menit saat dieksekusi.
+  6. **Retry push state-data di analyst** (audit P3) — anti-race dengan pipeline bot (bot pipelines sudah punya retry 3×).
+- Klaim audit yang DIBANTAH dengan bukti kode: exit-parity backtest↔manual (sudah sejak v4.8.7), max entry drift (sudah sejak v4.8.6), cross-source stitching (arsitektur sudah satu-sumber-per-array), pindah DB eksternal (ditolak pemilik — "Tetap di github"), risiko 1.25% (ditolak — melonggarkan rem).
+- Item riset lanjutan dicatat di `docs/RESEARCH_NOTES.md` RN-002 (ablasi Hurst, toleransi EQH/EQL berbasis ATR, gerbang promosi n≥40, filter kalender PAXG weekend, model lot-floor di backtest, buffer spread jurnal).
+- 119 tes hijau (8 tes baru).
+
 ## v4.9.2 — Saldo Riil Terverifikasi dari Screenshot MT5 + Spesifikasi Kontrak Cocok
 
 - Pemilik mengirim screenshot MT5 Headway (XAUUSD, posisi SELL terbuka): **Saldo $1.853.10**, Equity $1.875.03, Margin $140.41, Margin Level 1335.40%. Dua fakta penting:

@@ -36,7 +36,7 @@ import requests
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from multi_feed_loader import fetch_ohlcv_with_failover, fetch_spot_xau_swissquote  # noqa: E402
 
-ANALYST_VERSION = "ra1.1.0"
+ANALYST_VERSION = "ra1.2.0"
 STATE_FILE = Path(__file__).resolve().parent / "analyst_state.json"
 JOURNAL_FILE = Path(__file__).resolve().parent / "analyst_journal.jsonl"
 JOURNAL_TIMEOUT_H = 48.0   # panggilan OP tanpa hasil 48 jam -> CLOSED_TIMEOUT (jujur)
@@ -46,6 +46,8 @@ MIN_RR = 1.5
 MIN_TP_SPREAD_X = 3.0
 SPREAD_DEFAULT = 0.35          # XAUUSD spot, konservatif
 DEDUP_HOURS = 4.0
+GATE_DRIFT_ATR = 0.35         # ra1.2.0: setup basi bila harga live geser >0.35xATR dari bar tertutup
+LATEST_SIGNALS_PATH = Path(__file__).resolve().parent / "latest_signals.json"
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
 log = logging.getLogger("revo-analyst")
@@ -200,6 +202,23 @@ def analyze(d1: pd.DataFrame, h4: pd.DataFrame, h1: pd.DataFrame,
     if bias != "NETRAL":
         score += 30
 
+    # -- 1b. konfirmasi struktur H4 (ra1.2.0: H4 kini punya peran nyata, bukan data menganggur) --
+    c4 = h4["close"].to_numpy(float)
+    h4e50 = ema(c4, 50)[-1]
+    h4_px = float(c4[-1])
+    if bias == "BULLISH" and h4_px >= h4e50:
+        score += 5
+        reasons.append("H4 konfirmasi (close ≥ EMA50 H4) +5")
+    elif bias == "BEARISH" and h4_px <= h4e50:
+        score += 5
+        reasons.append("H4 konfirmasi (close ≤ EMA50 H4) +5")
+    elif bias == "BULLISH" and h4_px < h4e50:
+        score -= 10
+        reasons.append("H4 melawan bias D1 (close < EMA50 H4) −10")
+    elif bias == "BEARISH" and h4_px > h4e50:
+        score -= 10
+        reasons.append("H4 melawan bias D1 (close > EMA50 H4) −10")
+
     # -- 2. momentum 1h --
     c = h1["close"].to_numpy(float)
     r = rsi(c)[-1]
@@ -279,6 +298,86 @@ def analyze(d1: pd.DataFrame, h4: pd.DataFrame, h1: pd.DataFrame,
         "trigger": trigger, "price": last_px, "bias": bias, "mom": mom_dir,
         "atr": a if math.isfinite(a) else None,
     }
+
+
+# ---------------------------------------------------------------------------
+# Gerbang perlindungan (ra1.2.0 — tindak lanjut audit eksternal P0-2)
+# ---------------------------------------------------------------------------
+def apply_protection_gates(res: Dict[str, Any], now: datetime,
+                           gates: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    """Hard gate: OP diblokir (turun ke TUNGGU) saat rollover 16:55-18:05 NY,
+    weekend gap, atau berita USD dampak tinggi. Dipinjam dari bot.py agar
+    aturan identik. Gagal import -> fail-open dgn log jujur (TIDAK palsu).
+    Parameter `gates` utk injeksi di unit test."""
+    if res.get("action") != "OP":
+        return res
+    if gates is None:
+        try:
+            import bot as _bot  # lazy: bot.py aman di-import (main() di-guard)
+            gates = {
+                "rollover": lambda n: _bot.rollover_blackout("XAUUSD", n),
+                "weekend": lambda n: _bot.weekend_gap_blackout("XAUUSD", n),
+                "news": lambda n: _bot.news_blackout("XAUUSD", n),
+            }
+        except Exception as e:
+            log.warning("[gate] modul bot tak tersedia (%s) — gate fail-open", e)
+            gates = {}
+    blocked: List[str] = []
+    for name, fn in (gates or {}).items():
+        try:
+            if fn(now):
+                blocked.append(name)
+        except Exception as e:
+            log.warning("[gate] %s error (%s) — fail-open", name, e)
+    if blocked:
+        res = dict(res)
+        res["action"] = "WAIT"
+        res["reasons"] = list(res.get("reasons", [])) + [
+            "🛡️ GERBANG PERLINDUNGAN aktif (" + ", ".join(blocked) +
+            ") — OP diblokir jujur, turun ke TUNGGU (wick berita/spread rollover = jebakan sweep palsu)"]
+    return res
+
+
+def drift_stale(entry_px: float, ref_px: float, atr: float) -> bool:
+    """ra1.2.0: True bila harga live sudah geser >0.35xATR dari close bar tertutup
+    — setup (sweep/zona fib) dianggap basi."""
+    if not (math.isfinite(atr) and atr > 0 and math.isfinite(entry_px) and math.isfinite(ref_px)):
+        return False
+    return abs(entry_px - ref_px) > GATE_DRIFT_ATR * atr
+
+
+def bot_active_warning(path: Any = None, now: Optional[datetime] = None,
+                       max_age_h: float = 24.0) -> Optional[str]:
+    """ra1.2.0 (audit P0-2b): peringatan double-exposure — baca latest_signals.json
+    (hasil pipeline bot utama). Ada sinyal XAUUSD <24 jam -> peringatan eksplisit
+    supaya pemilik TIDAK membuka 2 posisi searah (total risiko = jumlah keduanya)."""
+    try:
+        p = Path(path) if path is not None else LATEST_SIGNALS_PATH
+        if not p.exists():
+            return None
+        data = json.loads(p.read_text())
+        sigs = [s for s in data.get("signals", [])
+                if str(s.get("instrument", "")).upper() == "XAUUSD"]
+        if not sigs:
+            return None
+        now = now or datetime.now(timezone.utc)
+
+        def _age(s: Dict[str, Any]) -> float:
+            try:
+                return (pd.Timestamp(now) - pd.Timestamp(s.get("ts", ""))).total_seconds() / 3600.0
+            except Exception:
+                return float("inf")
+
+        fresh = sorted((s for s in sigs if _age(s) <= max_age_h), key=_age)
+        if not fresh:
+            return None
+        s = fresh[0]
+        return (f"⚠️ Bot utama punya sinyal XAUUSD aktif ({s.get('direction', '?')} "
+                f"@ {s.get('entry', '?')}, {_age(s):.1f} jam lalu) — JANGAN buka 2 posisi "
+                f"searah; total risiko = jumlah keduanya.")
+    except Exception as e:
+        log.warning("[warn] latest_signals gagal dibaca: %s", e)
+        return None
 
 
 def dedup_key(res: Dict[str, Any], now: datetime) -> str:
@@ -397,7 +496,8 @@ def stats_line(st: Dict[str, Any]) -> str:
 # Format & kirim
 # ---------------------------------------------------------------------------
 def format_message(res: Dict[str, Any], source: str, now: datetime,
-                   st: Optional[Dict[str, Any]] = None) -> str:
+                   st: Optional[Dict[str, Any]] = None,
+                   extra_warn: Optional[str] = None) -> str:
     wib = pd.Timestamp(now).tz_convert("Asia/Jakarta").strftime("%H:%M WIB")
     if res["action"] == "NONE":
         return (f"🧠 <b>OP PRIBADI — Briefing {res['session']}</b> | {wib}\n"
@@ -415,6 +515,8 @@ def format_message(res: Dict[str, Any], source: str, now: datetime,
         body += f"• {rz}\n"
     if st is not None:
         body += stats_line(st) + "\n"
+    if extra_warn:
+        body += extra_warn + "\n"
     body += (f"⚠️ Batal bila SL tertembus. Analisa independen saya — <b>BUKAN sinyal kalibrasi bot</b>. "
              f"Eksekusi manual, risiko Prof sendiri. Sumber: {source}")
     return body
@@ -475,12 +577,20 @@ def main() -> None:
 
     res = analyze(feeds["1d"][0], feeds["4h"][0], feeds["1h"][0], now)
     res["entry"] = entry_px
+    # ra1.2.0: drift guard — setup basi bila harga live sudah geser jauh dari bar tertutup
+    if res["action"] == "OP" and drift_stale(res["entry"], res["price"], float(res.get("atr") or 0.0)):
+        res["action"] = "WAIT"
+        res["reasons"].append(
+            f"Harga live geser {abs(res['entry'] - res['price']):.2f} (>0.35×ATR) dari bar tertutup — setup basi, turun ke TUNGGU")
     if res["sl"] is not None:
         # geser SL/TP konsisten dgn harga entry live (jarak tetap sama)
         d_sl = res["entry"] - res["price"]
         res["sl"] += d_sl
         res["tp"] += d_sl
         res["rr"] = rr_of(res["entry"], res["sl"], res["tp"])
+    # ra1.2.0: hard gate perlindungan (rollover/weekend/berita USD) — OP diblokir
+    res = apply_protection_gates(res, now)
+    warn = bot_active_warning(now=now)
     log.info("[analisa] action=%s dir=%s score=%s rr=%.2f sesi=%s",
              res["action"], res["direction"], res["score"], res.get("rr", 0.0), res["session"])
 
@@ -488,7 +598,7 @@ def main() -> None:
     if not ok:
         log.info("[kirim] dilewati (dedup / NONE di luar jam briefing)")
     else:
-        msg = format_message(res, source, now, st)
+        msg = format_message(res, source, now, st, extra_warn=warn)
         sent = send_telegram(msg)
         log.info("[kirim] %s -> %s", key or "brief", "OK" if sent else "GAGAL")
         if sent:

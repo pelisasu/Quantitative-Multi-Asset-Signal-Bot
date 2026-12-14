@@ -33,3 +33,72 @@ makin banyak pergerakan yang benar-benar berjalan (bukan bolak-balik).
 **Langkah lanjut:** bandingkan statistik sinyal bot (shadow) per jam UTC; jika penolakan
 "choppy" memang menumpuk di 13:00–15:00 UTC, temuan ini hanya konfirmasi (DITOLAK utk
 kode baru). Jika tidak, buat filter jam kandidat + tes + shadow.
+
+---
+
+## RN-002 — Tindak Lanjut Audit Eksternal (AI Studio) — ANTRIAN RISET (2026-12-14)
+
+Sumber: audit independen dari AI Studio atas bot.py v4.9.2 + revo_analyst ra1.1.0.
+Setiap klaim diverifikasi ke kode asli. Yang terbukti & murah SUDAH diperbaiki di
+ra1.2.0 (hard gate rollover/weekend/berita di analyst, peran H4, drift guard,
+cron :02/:32, peringatan double-exposure, retry push state-data). Sisanya masuk
+lantai riset di bawah ini — TIDAK diubah dari observasi tunggal.
+
+### R-1. Ablasi filter Hurst 300 bar (P1/P2 — valid)
+Klaim: gerbang mutlak Hurst<0.44 pada sampel 300 bar varians tinggi, memperkecil n OOS.
+Rencana: uji OOS dengan/ tanpa filter Hurst (dan jendela 600-1000 bar); jika PF tidak
+membaik signifikan -> lepaskan atau perpanjang. Metode DFA dipertimbangkan.
+
+### R-2. Toleransi EQH/EQL statis 0.15% -> berbasis ATR (P2 — valid)
+Klaim: 0.15% relatif harga, tidak adaptif thd volatilitas.
+Rencana: toleransi = 0.25-0.30 x ATR(H1) di analyst; uji via jurnal OP sebelum aktif
+(jurnal harus cukup n dulu, jangan reset pembanding tanpa bukti).
+
+### R-3. Gerbang promosi statistik (P1 — valid sebagian)
+Klaim: n>=20 OOS terlalu kecil + multiple testing 7 kandidat shadow.
+Kebijakan saat ini: n>=20 = syarat MESIN menyala (bukan klaim terbukti); label jujur
+sudah memisahkan PRELIMINER (<40) vs TERVERIFIKASI (>=100).
+Rencana: syarat promosi shadow->produksi dinaikkan ke n>=40 + MC prob >=0.60 + MC DD95
+< kill-switch. Dievaluasi saat ada kandidat mendekati ambang (jangan meniup funnel mati).
+
+### R-4. Filter kalender XAUUSD utk bar PAXG weekend (P1 — valid, hati-hati)
+Klaim: bar Sabtu-Minggu PAXG (24/7) bisa merusak EMA/ATR/VWAP saat evaluasi Senin pagi.
+Fakta: arsitektur failover SUDAH satu-sumber-per-array (tidak ada stitching lintas
+sumber - terverifikasi fetch_pair_locked), TAPI bar weekend PAXG belum disaring dgn
+kalender spot.
+Rencana: buang bar PAXG di luar jam spot (Jumat 17:00 NY - Minggu 18:00 NY) utk
+instrumen session_filter=True; WAJIB regresi penuh + catat dampak ke statistik shadow
+sebelum aktif (mengubah input seluruh indikator).
+
+### R-5. Backtest memodelkan floor lot 0.01 + overshoot (P1 — valid)
+Klaim: expectancy historis belum menghitung transaksi yang ditolak overshoot min-lot.
+Rencana: tambahkan mode simulasi lot-floor (saldo $1.853.10, reject overshoot) di
+backtest engine; bandingkan expectancy dgn/tanpa model sebelum dipakai keputusan.
+
+### R-6. Jurnal analyst: buffer spread + timeout ganda (P2 — valid)
+Klaim: evaluasi jurnal belum memasukkan spread dinamis; 48 jam bisa memotong pemenang.
+Rencana: (a) hit SL/TP dgn spread buffer konservatif; (b) catat 2 metrik timeout:
+hasil di 48 jam vs "dibiarkan sampai TP/SL murni (96 jam)". Butuh n jurnal cukup.
+
+### R-7. Kalibrasi rolling 90 hari: regime lag (P2 — sebagian dibantah)
+Klaim: adaptasi otomatis bisa telat mengikuti pergantian rezim.
+Fakta: kalibrasi bot membandingkan kandidat baru vs baseline lama (tidak blind-tuning
+semua threshold tiap 90 hari). Rencana: dokumentasikan syarat "kandidat baru harus
+mengalahkan baseline di shadow >=2 minggu" bila belum ada.
+
+### DIBANTAH DGN BUKTI KODE (tidak diperlukan tindakan)
+1. "Backtest TP1-3 vs eksekusi manual 1 SL+1 TP2" — SUDAH diperbaiki sejak v4.8.7:
+   EXIT_STYLE default "manual" (bot.py:99); backtest_mtf_fast memakai manual_exit
+   (1 posisi penuh, 1 SL + 1 TP2, tanpa partial/trail) di seluruh WF/OOS/MC.
+2. "Max Entry Drift tidak ada" — SUDAH ada sejak v4.8.6: MAX_ENTRY_DRIFT_FRAC=0.30
+   (env-configurable) + batas umur sinyal 90 menit + baris "Berlaku s/d" di notifikasi.
+3. "Cross-source stitching merusak volume" — TIDAK TERJADI: fetch_pair_locked
+   mengembalikan histori PENUH dari SATU sumber saja (loop source_groups, return
+   pada keberhasilan pertama); tidak pernah mencampur candle dua sumber dlm satu array.
+4. "Race condition state-data" — pipeline bot SUDAH punya retry loop 3x dgn re-fetch
+   (bot_audit.yml:202, signal_bot.yml:184); analyst kini ditambahkan juga (ra1.2.0).
+   Saran pindah DB eksternal (Supabase/Redis) DITOLAK pemilik ("Tetap di github").
+5. "Broker mikro-lot 0.001 / akun cent" — DITOLAK pemilik (tetap Headway, di GitHub).
+   Proteksi overshoot 1.5x diperketat justru sebagai pelindung akun kecil.
+6. "Naikkan risiko 1.25% utk kompensasi" — DITOLAK (melonggarkan rem di akun riil;
+   disiplin risiko tidak dinegosiasikan lewat audit eksternal).

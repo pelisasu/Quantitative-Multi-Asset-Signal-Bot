@@ -1,6 +1,8 @@
 """Tes Revo Analyst — indikator kausal, struktur likuiditas, skor, dedup, format."""
 from __future__ import annotations
 
+import json
+import os
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
@@ -183,3 +185,86 @@ def test_journal_roundtrip_and_stats_line():
 
 def test_stats_line_empty_honest():
     assert "masih kosong" in ra.stats_line({"n": 0, "n_open": 0, "tp": 0, "sl": 0, "timeout": 0, "sum_r": 0, "avg_r": 0})
+
+# ---------------- 7. ra1.2.0: gerbang perlindungan, H4, drift, double-exposure ----------------
+def _res_op():
+    return {"action": "OP", "direction": "SELL", "entry": 3700.0, "sl": 3720.0,
+            "tp": 3670.0, "rr": 2.0, "score": 70.0, "session": "London",
+            "reasons": ["Bias D1 BEARISH"], "trigger": "SWEEP", "price": 3700.0,
+            "bias": "BEARISH", "mom": "BEAR", "atr": 5.0}
+
+
+def test_protection_gate_blocks_op_on_rollover():
+    res = ra.apply_protection_gates(_res_op(), datetime(2026, 3, 4, 13, 0, tzinfo=timezone.utc),
+                                    gates={"rollover": lambda n: True, "news": lambda n: False})
+    assert res["action"] == "WAIT"
+    assert any("GERBANG" in r for r in res["reasons"])
+
+
+def test_protection_gate_pass_keeps_op_and_failopen():
+    now = datetime(2026, 3, 4, 13, 0, tzinfo=timezone.utc)
+    ok = ra.apply_protection_gates(_res_op(), now, gates={"rollover": lambda n: False,
+                                                          "weekend": lambda n: False,
+                                                          "news": lambda n: False})
+    assert ok["action"] == "OP"
+    def _boom(n):
+        raise RuntimeError("jaringan mati")
+    fo = ra.apply_protection_gates(_res_op(), now, gates={"news": _boom})
+    assert fo["action"] == "OP"  # fail-open jujur, tidak palsu
+
+
+def test_protection_gate_ignores_non_op():
+    res = dict(_res_op(), action="NONE")
+    assert ra.apply_protection_gates(res, None, gates={"rollover": lambda n: True})["action"] == "NONE"
+
+
+def test_h4_gate_aligned_vs_opposing():
+    d1, h4, h1 = _inputs()
+    now = datetime(2026, 3, 4, 13, 0, tzinfo=timezone.utc)
+    s_aligned = ra.analyze(d1, h4, h1, now)["score"]
+    # h4 dibalik 180 derajat: struktur berlawanan dgn bias D1 -> harus terkena penalti
+    h4_bad = h4.iloc[::-1].reset_index(drop=True)
+    s_bad = ra.analyze(d1, h4_bad, h1, now)["score"]
+    reasons = ra.analyze(d1, h4_bad, h1, now)["reasons"]
+    assert s_bad < s_aligned or any("H4" in r for r in reasons)
+
+
+def test_drift_stale_threshold():
+    # 0.35 x ATR 5.0 = 1.75 -> ambang stale
+    assert ra.drift_stale(3701.0, 3700.0, 5.0) is False   # 1.0 <= 1.75 -> masih segar
+    assert ra.drift_stale(3704.0, 3700.0, 5.0) is True    # 4.0 > 1.75 -> basi
+    assert ra.drift_stale(3700.0, 3700.0, 0.0) is False   # ATR tidak valid -> tidak stale
+
+
+def test_bot_active_warning_fresh_and_stale(tmp_path):
+    now = datetime(2026, 12, 14, 10, 0, tzinfo=timezone.utc)
+    f = tmp_path / "latest_signals.json"
+    f.write_text(json.dumps({"schema": "bot-signals-v1", "signals": [
+        {"instrument": "XAUUSD", "direction": "SELL", "entry": 3695.0,
+         "ts": "2026-12-14T08:00:00Z"}]}))
+    w = ra.bot_active_warning(path=f, now=now)
+    assert w and "XAUUSD" in w and "SELL" in w and "JANGAN" in w
+    f2 = tmp_path / "old.json"
+    f2.write_text(json.dumps({"signals": [{"instrument": "XAUUSD", "direction": "BUY",
+                                           "entry": 1.0, "ts": "2026-12-10T08:00:00Z"}]}))
+    assert ra.bot_active_warning(path=f2, now=now) is None
+    assert ra.bot_active_warning(path=tmp_path / "none.json", now=now) is None
+    f3 = tmp_path / "other.json"
+    f3.write_text(json.dumps({"signals": [{"instrument": "BTCUSD", "direction": "SELL",
+                                           "entry": 1.0, "ts": "2026-12-14T09:00:00Z"}]}))
+    assert ra.bot_active_warning(path=f3, now=now) is None
+
+
+def test_format_message_accepts_extra_warn():
+    res = _res_op()
+    msg = ra.format_message(res, "binance_paxg", datetime(2026, 3, 4, 13, 0, tzinfo=timezone.utc),
+                            extra_warn="⚠️ Bot utama punya sinyal XAUUSD aktif")
+    assert "BUKAN sinyal kalibrasi bot" in msg and "JANGAN buka" not in msg
+    assert "Bot utama punya sinyal" in msg
+
+
+def test_analyst_cron_moved_to_closed_bar_minutes():
+    p = os.path.join(os.path.dirname(ra.__file__), ".github", "workflows", "revo_analyst.yml")
+    src = open(p, encoding="utf-8").read()
+    assert '"2,32 * * * *"' in src and '"13,43 * * * *"' not in src
+    assert "latest_signals.json" in src  # fetch utk peringatan double-exposure

@@ -1,9 +1,11 @@
 name: Revo Analyst (OP Pribadi)
 # Analisa independen kedua (bukan jalur kalibrasi bot utama).
-# Cron sengaja digeser (menit 13/43) agar tidak bertabrakan dgn slot bot (8/23/35/44/53).
+# ra1.2.0: cron digeser ke menit 2/32 — tepat setelah bar H1 tutup (menit :00),
+# sebelumnya :13/:43 membuat bar H1 sudah basi 13-43 menit saat dieksekusi
+# (audit eksternal P2). Juga tidak bertabrakan dgn slot bot (8/23/35/44/53).
 on:
   schedule:
-    - cron: "13,43 * * * *"
+    - cron: "2,32 * * * *"
   workflow_dispatch:
 
 permissions:
@@ -34,6 +36,8 @@ jobs:
           git fetch --depth=1 origin state-data || echo "state-data belum ada (pertama kali)"
           git show origin/state-data:analyst_state.json > analyst_state.json 2>/dev/null || echo '{}' > analyst_state.json
           git show origin/state-data:analyst_journal.jsonl > analyst_journal.jsonl 2>/dev/null || true
+          # ra1.2.0: ambil sinyal aktif bot utama utk peringatan double-exposure
+          git show origin/state-data:latest_signals.json > latest_signals.json 2>/dev/null || true
 
       - name: Run Revo Analyst
         env:
@@ -50,4 +54,5 @@ jobs:
           git checkout -f -B state-data origin/state-data 2>/dev/null || git checkout -f -B state-data
           git add analyst_state.json analyst_journal.jsonl
           git -c commit.gpgsign=false commit -m "analyst-state: $(date -u +%Y-%m-%dT%H:%M:%SZ)" || echo "tidak ada perubahan state"
-          git push origin state-data
+          # ra1.2.0: retry anti-race — bila push kena tabrakan dgn pipeline bot, rebase lalu coba lagi
+          git push origin state-data || (sleep 10 && git fetch --depth=1 --force origin "+state-data:refs/remotes/origin/state-data" && git rebase origin/state-data && git push origin state-data)
