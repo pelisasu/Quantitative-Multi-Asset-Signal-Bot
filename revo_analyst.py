@@ -36,8 +36,10 @@ import requests
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from multi_feed_loader import fetch_ohlcv_with_failover, fetch_spot_xau_swissquote  # noqa: E402
 
-ANALYST_VERSION = "ra1.0.0"
+ANALYST_VERSION = "ra1.1.0"
 STATE_FILE = Path(__file__).resolve().parent / "analyst_state.json"
+JOURNAL_FILE = Path(__file__).resolve().parent / "analyst_journal.jsonl"
+JOURNAL_TIMEOUT_H = 48.0   # panggilan OP tanpa hasil 48 jam -> CLOSED_TIMEOUT (jujur)
 SCORE_OP = 65.0
 SCORE_WAIT = 45.0
 MIN_RR = 1.5
@@ -297,9 +299,105 @@ def should_send(res: Dict[str, Any], now: datetime, state: Dict[str, Any]) -> Tu
 
 
 # ---------------------------------------------------------------------------
+# JURNAL OP PRIBADI — setiap panggilan diukur hasilnya (TP/SL/timeout).
+# Tujuan: menjawab "mana yang jitu, bot atau analyst?" dengan angka, bukan klaim.
+# ---------------------------------------------------------------------------
+def journal_load() -> List[Dict[str, Any]]:
+    if not JOURNAL_FILE.exists():
+        return []
+    out = []
+    for line in JOURNAL_FILE.read_text().splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            out.append(json.loads(line))
+        except Exception:
+            log.warning("jurnal: baris rusak dilewati: %s", line[:80])
+    return out
+
+
+def journal_append(entries: List[Dict[str, Any]], rec: Dict[str, Any]) -> None:
+    entries.append(rec)
+    with JOURNAL_FILE.open("a") as f:
+        f.write(json.dumps(rec) + "\n")
+
+
+def journal_save(entries: List[Dict[str, Any]]) -> None:
+    JOURNAL_FILE.write_text("\n".join(json.dumps(e) for e in entries) + ("\n" if entries else ""))
+
+
+def evaluate_journal(entries: List[Dict[str, Any]], h1: pd.DataFrame,
+                     now: datetime) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
+    """Tutup panggilan OPEN yang TP/SL-nya tersentuh bar tertutup setelah sinyal.
+    KONSERVATIF: satu bar menyentuh SL & TP -> SL dinyatakan kena lebih dulu.
+    Return (semua_entri, daftar_entri_yang_baru_selesai)."""
+    resolved = []
+    ts_arr = pd.DatetimeIndex(pd.to_datetime(h1["timestamp"]))
+    hi, lo, cl = h1["high"].to_numpy(float), h1["low"].to_numpy(float), h1["close"].to_numpy(float)
+    for e in entries:
+        if e.get("status") != "OPEN":
+            continue
+        try:
+            t0 = pd.Timestamp(e["opened_utc"])
+        except Exception:
+            e["status"] = "CLOSED_TIMEOUT"; e["outcome_r"] = 0.0
+            resolved.append(e); continue
+        mask = ts_arr > t0
+        idxs = np.where(mask)[0]
+        risk = abs(e["entry"] - e["sl"])
+        if risk <= 1e-9:
+            e["status"], e["outcome_r"] = "CLOSED_TIMEOUT", 0.0
+            resolved.append(e); continue
+        done = False
+        for i in idxs:
+            if e["direction"] == "BUY":
+                hit_sl, hit_tp = lo[i] <= e["sl"], hi[i] >= e["tp"]
+            else:
+                hit_sl, hit_tp = hi[i] >= e["sl"], lo[i] <= e["tp"]
+            if hit_sl:                                   # konservatif: SL menang
+                e.update(status="CLOSED_SL", closed_utc=ts_arr[i].isoformat(),
+                         exit_price=e["sl"], outcome_r=-1.0)
+                resolved.append(e); done = True; break
+            if hit_tp:
+                e.update(status="CLOSED_TP", closed_utc=ts_arr[i].isoformat(),
+                         exit_price=e["tp"], outcome_r=round(e.get("rr", 0.0), 2))
+                resolved.append(e); done = True; break
+        if done:
+            continue
+        age_h = (pd.Timestamp(now) - t0).total_seconds() / 3600.0
+        if age_h >= JOURNAL_TIMEOUT_H and len(idxs):
+            last_close = float(cl[idxs[-1]])
+            r = (last_close - e["entry"]) / risk * (1 if e["direction"] == "BUY" else -1)
+            e.update(status="CLOSED_TIMEOUT", closed_utc=ts_arr[idxs[-1]].isoformat(),
+                     exit_price=last_close, outcome_r=round(r, 2))
+            resolved.append(e)
+    return entries, resolved
+
+
+def journal_stats(entries: List[Dict[str, Any]]) -> Dict[str, Any]:
+    closed = [e for e in entries if e.get("status") != "OPEN"]
+    tp = sum(1 for e in closed if e["status"] == "CLOSED_TP")
+    sl = sum(1 for e in closed if e["status"] == "CLOSED_SL")
+    to = sum(1 for e in closed if e["status"] == "CLOSED_TIMEOUT")
+    total_r = sum(float(e.get("outcome_r", 0.0)) for e in closed)
+    return {"n_open": len(entries) - len(closed), "n": len(closed), "tp": tp, "sl": sl,
+            "timeout": to, "sum_r": round(total_r, 2),
+            "avg_r": round(total_r / len(closed), 2) if closed else 0.0}
+
+
+def stats_line(st: Dict[str, Any]) -> str:
+    if st["n"] == 0 and st["n_open"] == 0:
+        return "🧾 Jurnal: masih kosong — panggilan pertama sedang diukur"
+    return (f"🧾 Jurnal OP: n={st['n']} (TP {st['tp']} / SL {st['sl']} / TO {st['timeout']}) "
+            f"| ΣR {st['sum_r']:+.2f} | rata² {st['avg_r']:+.2f}R | terbuka {st['n_open']}")
+
+
+# ---------------------------------------------------------------------------
 # Format & kirim
 # ---------------------------------------------------------------------------
-def format_message(res: Dict[str, Any], source: str, now: datetime) -> str:
+def format_message(res: Dict[str, Any], source: str, now: datetime,
+                   st: Optional[Dict[str, Any]] = None) -> str:
     wib = pd.Timestamp(now).tz_convert("Asia/Jakarta").strftime("%H:%M WIB")
     if res["action"] == "NONE":
         return (f"🧠 <b>OP PRIBADI — Briefing {res['session']}</b> | {wib}\n"
@@ -315,6 +413,8 @@ def format_message(res: Dict[str, Any], source: str, now: datetime) -> str:
             f"📌 {res['trigger']}\n")
     for rz in res["reasons"][:5]:
         body += f"• {rz}\n"
+    if st is not None:
+        body += stats_line(st) + "\n"
     body += (f"⚠️ Batal bila SL tertembus. Analisa independen saya — <b>BUKAN sinyal kalibrasi bot</b>. "
              f"Eksekusi manual, risiko Prof sendiri. Sumber: {source}")
     return body
@@ -368,6 +468,11 @@ def main() -> None:
     source = feeds["1h"][1]["source_name"] + (" + Swissquote spot" if spot else "")
     entry_px = float(spot["mid"]) if spot else float(feeds["1h"][0]["close"].iloc[-1])
 
+    # ---- jurnal: tutup panggilan lama yang TP/SL-nya sudah tersentuh ----
+    entries = journal_load()
+    entries, newly_resolved = evaluate_journal(entries, feeds["1h"][0], now)
+    st = journal_stats(entries)
+
     res = analyze(feeds["1d"][0], feeds["4h"][0], feeds["1h"][0], now)
     res["entry"] = entry_px
     if res["sl"] is not None:
@@ -383,16 +488,35 @@ def main() -> None:
     if not ok:
         log.info("[kirim] dilewati (dedup / NONE di luar jam briefing)")
     else:
-        msg = format_message(res, source, now)
+        msg = format_message(res, source, now, st)
         sent = send_telegram(msg)
         log.info("[kirim] %s -> %s", key or "brief", "OK" if sent else "GAGAL")
         if sent:
             state["last_key"] = key or state.get("last_key", "")
             state["last_brief"] = now.strftime("%Y%m%d%H")
             state["last_sent_utc"] = now.isoformat()
+            # catat panggilan OP ke jurnal (hanya action=OP yang diukur)
+            if res["action"] == "OP":
+                journal_append(entries, {
+                    "opened_utc": now.isoformat(), "action": "OP",
+                    "direction": res["direction"], "entry": round(float(res["entry"]), 2),
+                    "sl": round(float(res["sl"]), 2), "tp": round(float(res["tp"]), 2),
+                    "rr": round(float(res["rr"]), 2), "score": res["score"],
+                    "session": res["session"], "source": source, "status": "OPEN",
+                })
 
+    # ---- notif hasil panggilan yang baru selesai (dua arah) ----
+    for e in newly_resolved:
+        emoji = {"CLOSED_TP": "🎯", "CLOSED_SL": "🛑", "CLOSED_TIMEOUT": "⏳"}.get(e["status"], "▪️")
+        msg_r = (f"{emoji} <b>OP PRIBADI selesai</b> — {e['direction']} XAUUSD @ <code>{e['entry']:.2f}</code>\n"
+                 f"Hasil: {e['status']} ({e.get('outcome_r', 0.0):+.2f}R)\n" + stats_line(journal_stats(entries)))
+        if send_telegram(msg_r):
+            log.info("[jurnal] hasil terkirim: %s %+.2fR", e["status"], e.get("outcome_r", 0.0))
+
+    journal_save(entries)
     STATE_FILE.write_text(json.dumps(state, indent=1))
-    log.info("[selesai] state -> %s", STATE_FILE)
+    log.info("[selesai] state -> %s | jurnal: %s entri (%d terbuka)",
+             STATE_FILE, len(entries), st["n_open"])
 
 
 if __name__ == "__main__":

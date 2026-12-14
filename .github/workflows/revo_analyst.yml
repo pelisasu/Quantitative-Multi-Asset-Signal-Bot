@@ -29,10 +29,11 @@ jobs:
       - name: Install deps
         run: pip install -q numpy pandas requests yfinance websocket-client
 
-      - name: Fetch state (analyst_state.json dari branch state-data)
+      - name: Fetch state (analyst_state.json + jurnal dari branch state-data)
         run: |
           git fetch --depth=1 origin state-data || echo "state-data belum ada (pertama kali)"
           git show origin/state-data:analyst_state.json > analyst_state.json 2>/dev/null || echo '{}' > analyst_state.json
+          git show origin/state-data:analyst_journal.jsonl > analyst_journal.jsonl 2>/dev/null || true
 
       - name: Run Revo Analyst
         env:
@@ -47,6 +48,6 @@ jobs:
           git config user.email "actions@github.com"
           git fetch --depth=1 --force origin "+state-data:refs/remotes/origin/state-data" || true
           git checkout -f -B state-data origin/state-data 2>/dev/null || git checkout -f -B state-data
-          git add analyst_state.json
+          git add analyst_state.json analyst_journal.jsonl
           git -c commit.gpgsign=false commit -m "analyst-state: $(date -u +%Y-%m-%dT%H:%M:%SZ)" || echo "tidak ada perubahan state"
           git push origin state-data

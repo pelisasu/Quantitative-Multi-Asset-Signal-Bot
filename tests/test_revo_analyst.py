@@ -128,3 +128,58 @@ def test_none_message_is_honest_diam():
            "score": 20.0, "session": "Asia/Off-Peak"}
     msg = ra.format_message(res, "x", datetime(2026, 3, 4, 12, 0, tzinfo=timezone.utc))
     assert "TIDAK ADA SETUP" in msg
+
+
+# ---------------- 6. JURNAL OP PRIBADI (ra1.1.0) ----------------
+def _mk_h1(rows):
+    ts = pd.date_range("2026-03-04 13:00", periods=len(rows), freq="1h", tz="UTC")
+    return pd.DataFrame(rows, columns=["open", "high", "low", "close"]).assign(timestamp=ts)
+
+
+def test_journal_tp_then_stats():
+    e = {"opened_utc": "2026-03-04T13:00:00+00:00", "direction": "BUY", "entry": 100.0,
+         "sl": 98.0, "tp": 104.0, "rr": 2.0, "status": "OPEN"}
+    # bar naik tanpa menyentuh SL, lalu sentuh TP
+    h1 = _mk_h1([(100, 101.5, 99.5, 101.0), (101, 104.2, 100.8, 104.0)])
+    _, res = ra.evaluate_journal([e], h1, datetime(2026, 3, 4, 15, 0, tzinfo=timezone.utc))
+    assert res[0]["status"] == "CLOSED_TP" and res[0]["outcome_r"] == 2.0
+    st = ra.journal_stats(res)
+    assert st["n"] == 1 and st["tp"] == 1 and st["sum_r"] == 2.0
+
+
+def test_journal_sl_and_conservative_both_touch():
+    e = {"opened_utc": "2026-03-04T13:00:00+00:00", "direction": "SELL", "entry": 100.0,
+         "sl": 102.0, "tp": 96.0, "rr": 2.0, "status": "OPEN"}
+    # satu bar menyentuh SL dan TP bersamaan -> WAJIB SL (konservatif)
+    e["opened_utc"] = "2026-03-04T12:00:00+00:00"  # sinyal jam 12; bar 13:00 adalah bar SETELAH entry
+    h1 = _mk_h1([(100, 102.5, 95.5, 97.0)])
+    _, res = ra.evaluate_journal([e], h1, datetime(2026, 3, 4, 14, 0, tzinfo=timezone.utc))
+    assert res[0]["status"] == "CLOSED_SL" and res[0]["outcome_r"] == -1.0
+
+
+def test_journal_timeout_48h():
+    e = {"opened_utc": "2026-03-01T13:00:00+00:00", "direction": "BUY", "entry": 100.0,
+         "sl": 98.0, "tp": 104.0, "rr": 2.0, "status": "OPEN"}
+    h1 = _mk_h1([(100, 101.0, 99.0, 101.5)])
+    ts = pd.date_range("2026-03-03 13:00", periods=1, freq="1h", tz="UTC")
+    h1["timestamp"] = ts
+    _, res = ra.evaluate_journal([e], h1, datetime(2026, 3, 3, 14, 0, tzinfo=timezone.utc))
+    assert res[0]["status"] == "CLOSED_TIMEOUT"
+    assert res[0]["outcome_r"] == pytest.approx((101.5 - 100.0) / 2.0, abs=0.01)
+
+
+def test_journal_roundtrip_and_stats_line():
+    ra.JOURNAL_FILE.write_text("")
+    rec = {"opened_utc": "2026-03-04T13:00:00+00:00", "direction": "SELL", "entry": 100.0,
+           "sl": 102.0, "tp": 96.0, "rr": 2.0, "status": "OPEN"}
+    ents = []
+    ra.journal_append(ents, rec)
+    back = ra.journal_load()
+    assert len(back) == 1 and back[0]["direction"] == "SELL"
+    line = ra.stats_line(ra.journal_stats(back))
+    assert "Jurnal OP" in line and "terbuka 1" in line
+    ra.JOURNAL_FILE.unlink(missing_ok=True)
+
+
+def test_stats_line_empty_honest():
+    assert "masih kosong" in ra.stats_line({"n": 0, "n_open": 0, "tp": 0, "sl": 0, "timeout": 0, "sum_r": 0, "avg_r": 0})
