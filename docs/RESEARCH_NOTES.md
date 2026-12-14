@@ -122,3 +122,50 @@ non-tick-volume. Dieksekusi bersama R-4 (filter kalender PAXG weekend).
    test_gate_downgrade_never_journaled_as_op).
 2. Sifat turunan gerbang (WAIT) tidak pernah masuk jurnal OP (jurnal hanya mengukur
    action=OP murni) — dijaga tes.
+
+---
+
+## RN-003 — Tindak Lanjut Audit Baris-Per-Baris Kedua (2026-12-14, bot.py v4.9.2)
+
+### SUDAH DIPERBAIKI di v4.9.3 (semua terverifikasi bug nyata, dikunci 15 tes baru)
+A1 usia cache berita selalu 0.0j (epoch float dibaca fromisoformat) · A2 offset
+spot-calibrate memakai close bar tertutup berumur (kini bar berjalan ≈ live) ·
+A3 `weekday() >= 5` menutup seluruh Minggu (pasar buka Minggu 18:00+ NY salah
+diblokir) · A4 fallback spread gold_api 0.05 palsu (kini default per instrumen) ·
+A5 replay shadow memakai biaya XAUUSD utk semua instrumen + tanpa max_hold_bars ·
+A6 D1 briefing GC=F (futures, basis $10-40+) tidak terkalibrasi + label TF tidak
+cocok dgn data nyata · A7 latest_signals.json tanpa status open_trades (skema
+open_trades ditambah kolom signal_id + migrasi) · B2 jalur lolos `n<4` di
+sparse_positive DIHAPUS (OOS semua-rugi tak bisa meloloskan PRELIMINER) ·
+C2 median volume menyertakan bar nol · C3 shadow di audit skip diam-diam saat
+data preloaded < 400 bar (kini tarik histori penuh).
+
+### R-9. Celah paritas backtest vs live: 5 filter live tidak ada di kalibrasi (B1 — VALID, riset besar)
+Filter live yang tidak dimodelkan backtest: (1) gerbang 5-lapis XAU (CHOPPY/LEWATI/
+ruang<0.75), (2) modifikasi SL dari sl_ref hingga 1.30x (tp2 tetap ATR awal -> R:R
+menyusut), (3) filter DXY 1h, (4) FRED DFII10, (5) BTC impulse utk ETH.
+Rencana: dimodelkan bertahap di precompute_signals_for_threshold (mulai dgn #2 yang
+mengubah R:R; sisanya sbg mask bar), lalu kalibrasi dijalankan ulang penuh + statistik
+shadow direset dengan catatan eksplisit. BESAR — jangan setengah jalan.
+
+### R-10. Basis harga lintas pasar (B4 — VALID)
+NAS100: sinyal dari NDX (cash index) vs microstructure NQ=F (futures, basis bisa
+ratusan poin) -> drift guard rawan salah tolak. XAUUSD via yahoo_gcf: GC=F tidak
+diset spot_calibrate -> basis futures vs micro spot.
+Rencana: kalibrasi basis per instrumen saat membandingkan micro_now vs entry
+(mirip A2/A6), atau samakan sumber. Prioritas di bawah XAUUSD (fokus pemilik).
+
+### R-11. Cabang SCALPING di _fetch_from_src belum menangani paxg/kraken + filter CME (A7b — VALID, dampak nol saat ini)
+SCALPING saat ini DISABLED; sumber tak tertangani hanya gagal -> failover ke sumber
+berikutnya (tidak ada error). Rencana: samakan penanganan saat scalping diaktifkan.
+
+### C1 (dicatat, bukan bug): reseed shadow saat reset versi
+Reset pertama setelah perubahan mesin mengosongkan shadow_signals -> eff_since=0 ->
+bar historis masuk sebagai "hasil shadow" (backfill, bukan forward). Sudah ada catatan
+baseline di _ensure_shadow_engine_continuity; riset R-3 (gerbang promosi n>=40) akan
+menuntut n FORWARD murni sebelum promosi.
+
+### R-5 (dinaikkan prioritas): model lot-floor 0.01 + saldo $1.853.10 + overshoot 1.5x di backtest
+Audit kedua mengonfirmasi: SL swing 2.2xATR pada emas ~$3.700+ sering > $20.85
+(batas overshoot) -> banyak sinyal live tertolak calc_lot sementara backtest mencatatnya.
+Menjadi bagian dari R-9 (paritas) — dieksekusi bersama.

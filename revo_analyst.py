@@ -36,7 +36,7 @@ import requests
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from multi_feed_loader import fetch_ohlcv_with_failover, fetch_spot_xau_swissquote  # noqa: E402
 
-ANALYST_VERSION = "ra1.2.0"
+ANALYST_VERSION = "ra1.2.2"
 STATE_FILE = Path(__file__).resolve().parent / "analyst_state.json"
 JOURNAL_FILE = Path(__file__).resolve().parent / "analyst_journal.jsonl"
 JOURNAL_TIMEOUT_H = 48.0   # panggilan OP tanpa hasil 48 jam -> CLOSED_TIMEOUT (jujur)
@@ -356,8 +356,12 @@ def bot_active_warning(path: Any = None, now: Optional[datetime] = None,
         if not p.exists():
             return None
         data = json.loads(p.read_text())
+        # ra1.2.2 (audit A7): sinyal bot yang SUDAH CLOSED (status dari LEFT JOIN
+        # open_trades sejak bot v4.9.3) tidak memicu peringatan double-exposure;
+        # sinyal tanpa status (file lama) tetap dianggap aktif (konservatif).
         sigs = [s for s in data.get("signals", [])
-                if str(s.get("instrument", "")).upper() == "XAUUSD"]
+                if str(s.get("instrument", "")).upper() == "XAUUSD"
+                and not str(s.get("status") or "").startswith("CLOSED")]
         if not sigs:
             return None
         now = now or datetime.now(timezone.utc)

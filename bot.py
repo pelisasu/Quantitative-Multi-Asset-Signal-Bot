@@ -60,7 +60,7 @@ except Exception:
 # ==============================================================================
 # CENTRAL CONFIG
 # ==============================================================================
-BOT_VERSION = "v4.9.2"
+BOT_VERSION = "v4.9.3"
 # v4.9.1: jurnal OP Pribadi (Revo Analyst) — dibaca audit utk laporan untung/rugi gabungan
 ANALYST_JOURNAL_PATH = Path(__file__).resolve().parent / "analyst_journal.jsonl"
 
@@ -317,6 +317,29 @@ def _parse_ts(ts: Optional[str]) -> datetime:
         return now_utc()
 
 
+def news_cache_age_h(stale_json: str) -> Optional[float]:
+    """v4.9.3 (audit A1): usia cache berita dari state DB — TANPA bug usia-selalu-0.0j.
+    `ts` disimpan sebagai epoch float (time.time()) oleh fetch_news_events(); fallback
+    ISO utk kompatibilitas. None = tidak terbaca (dilaporkan jujur, bukan 0.0 palsu:
+    _parse_ts mengembalikan now_utc() saat gagal parse -> usia palsu 0.0j)."""
+    try:
+        ts = json.loads(stale_json).get("ts")
+        if ts is None:
+            return None
+        try:
+            return (time.time() - float(ts)) / 3600.0
+        except (TypeError, ValueError):
+            try:
+                dt = datetime.fromisoformat(str(ts).replace("Z", "+00:00"))
+                if not dt.tzinfo:
+                    dt = dt.replace(tzinfo=timezone.utc)
+                return (now_utc() - dt).total_seconds() / 3600.0
+            except Exception:
+                return None
+    except Exception:
+        return None
+
+
 def note_reject(category: str) -> None:
     _REJECTS[category] = _REJECTS.get(category, 0) + 1
 
@@ -563,7 +586,9 @@ def fetch_live_microstructure(inst: str, use_cache: bool = True) -> Dict[str, An
             spot = _fetch_spot_xau()
             if spot:
                 out["price"], out["bid"], out["ask"] = spot["mid"], spot["bid"], spot["ask"]
-                out["spread_pts"] = max(spot["spread"], 0.05)
+                # v4.9.3 (audit A4): sumber tanpa BBO (gold_api: spread=0.0) TIDAK boleh
+                # jatuh ke 0.05 palsu (7x lebih murah dari nyata) — pakai default per instrumen.
+                out["spread_pts"] = max(spot["spread"], default_sp)
                 out["source"] = spot["source"]
                 try:
                     if spot["source"] == "swissquote_bbo":
@@ -990,12 +1015,17 @@ def _fetch_from_src(
             df_ent = df_ent.loc[_cme_ok]
             if df_ent.empty:
                 df_ent = None
+        # v4.9.3 (audit A2): tangkap harga bar BERJALAN (≈ live) SEBELUM bar jalan dibuang —
+        # offset basis harus dihitung terhadap harga live feed, BUKAN close bar tertutup
+        # yang bisa berumur 15-59 menit (menyeret pergerakan pasar masuk ke offset dan
+        # membuat drift guard mengira pergeseran = 0).
+        _raw_last_close = float(df_ent["Close"].iloc[-1]) if (df_ent is not None and len(df_ent)) else None
         df_ent = sanitize_and_drop_unclosed(df_ent, tf["entry"], tf["entry_sec"], min_ent, instrument, check_stale)
         # FIX #3a: kalibrasi basis PAXG->Spot hanya untuk eksekusi live (tidak menggeser bar backtest historis)
         if df_ent is not None and not history and src.get("spot_calibrate") and instrument == "XAUUSD":
             spot = _fetch_spot_xau()
-            if spot and spot.get("mid"):
-                off = round(float(spot["mid"]) - float(df_ent["Close"].iloc[-1]), 2)
+            if spot and spot.get("mid") and _raw_last_close is not None:
+                off = round(float(spot["mid"]) - _raw_last_close, 2)
                 cap = 0.005 * float(spot["mid"])
                 if off != 0.0 and abs(off) <= cap:
                     for _c in ("Open", "High", "Low", "Close"):
@@ -1129,7 +1159,9 @@ def compute_indicators(df: Any, vwap_win: int = 24) -> Any:
     df["mad_zscore20"] = (close - med20) / (mad20 * 1.4826 + 1e-9)
     df["slope20"] = df["ema20"].diff(5) / 5.0
 
-    vol_med = raw_vol.shift(1).rolling(20, min_periods=10).median()
+    # v4.9.3 (audit C2): median volume mengecualikan bar volume-0 (bar nol menurunkan
+    # median & membuat vol_ratio melonjak semu).
+    vol_med = raw_vol.where(raw_vol > 0, np.nan).shift(1).rolling(20, min_periods=10).median()
     df["vol_ratio"] = np.where((raw_vol > 0) & (vol_med > 0), raw_vol / (vol_med + 1e-9), 1.0)
 
     tp = (high + low + close) / 3.0
@@ -1941,9 +1973,11 @@ def early_warning_update(conn: sqlite3.Connection) -> float:
 # XAUUSD 5-LAYER OP MANUAL ANALYZER (TERINTEGRASI KE TELEGRAM)
 # ==============================================================================
 XAU_5LAYER_STYLES: Dict[str, Dict[str, str]] = {
-    "SCALPING": {"htf": "M15/M5", "ltf": "M5/M1"},
-    "INTRADAY": {"htf": "H4/H1", "ltf": "M15/M5"},
-    "SWING": {"htf": "D1/H4", "ltf": "H1/M15"},
+    # v4.9.3 (audit A6): label JUJUR = data yang benar-benar dipakai briefing:
+    # SCALPING = H1→M15, INTRADAY = H4→M15, SWING = D1→H1 (dari fetch_pair_locked).
+    "SCALPING": {"htf": "H1", "ltf": "M15"},
+    "INTRADAY": {"htf": "H4", "ltf": "M15"},
+    "SWING": {"htf": "D1", "ltf": "H1"},
 }
 
 
@@ -2021,7 +2055,10 @@ def analyze_xau_5layer_df(
 
     ny = now_utc().astimezone(NY_TZ)
     ldn = now_utc().astimezone(LDN_TZ)
-    if ny.weekday() >= 5 or (ny.weekday() == 4 and ny.hour >= 17) or (ny.weekday() == 6 and ny.hour < 18):
+    # v4.9.3 (audit A3): Python weekday() -> Sabtu=5, Minggu=6. Kondisi lama `>= 5`
+    # menutup SELURUH hari Minggu (klausa Minggu<18:00 jadi dead code) sehingga pasar
+    # yang sudah buka Minggu 18:00+ NY salah dilabeli tutup dan memblokir sinyal.
+    if ny.weekday() == 5 or (ny.weekday() == 4 and ny.hour >= 17) or (ny.weekday() == 6 and ny.hour < 18):
         sesi = "Market Tutup (Akhir Pekan)"
     elif 8 <= ldn.hour < 17 and 8 <= ny.hour < 12:
         sesi = "London/NY Overlap"
@@ -2888,7 +2925,11 @@ def run_calibration(mode: str = "SWING", plot_chart: bool = True) -> None:
             and (full_r["trades"] >= 2)
             and (full_r["profit_factor"] >= 1.15)
             and (stress_pf >= 1.0)
-            and (len(stitched_oos_r) < 4 or stitched_oos_pf >= 1.10)
+            # v4.9.3 (audit B2): jalur lolos `n<4` DIHAPUS — OOS 0-3 trade SEMUA RUGI
+            # (oos_pf=0.00) tidak boleh meloloskan ENABLED(PRELIMINER); wajib OOS PF>=1.10
+            # DAN Monte Carlo >= ambang, apa pun n-nya.
+            and (stitched_oos_pf >= 1.10)
+            and (mc_prob >= float(GLOBAL["mc_min_prob_profit"]))
         )
         enabled = strict_pass or sparse_positive
         if strict_pass:
@@ -3009,7 +3050,8 @@ CANONICAL_DDL = {
             tp1_hit INTEGER DEFAULT 0, tp2_hit INTEGER DEFAULT 0,
             max_fav REAL, status TEXT DEFAULT 'OPEN', closed_ts TEXT,
             exit_price REAL, r_result REAL, trail_dist REAL DEFAULT 0,
-            last_bar_ts TEXT, bars_held INTEGER DEFAULT 0, source TEXT
+            last_bar_ts TEXT, bars_held INTEGER DEFAULT 0, source TEXT,
+            signal_id TEXT
         )
     """,
     "cooldown": """
@@ -3037,6 +3079,11 @@ def db_init(conn: sqlite3.Connection) -> None:
     for tbl, ddl in CANONICAL_DDL.items():
         conn.execute(ddl.format(tbl=f"IF NOT EXISTS {tbl}"))
     scol = {r[1] for r in conn.execute("PRAGMA table_info(signals)").fetchall()}
+    # v4.9.3 (audit A7): open_trades perlu signal_id agar latest_signals.json bisa
+    # membawa status posisi (CLOSED_xxx) utk konsumen eksternal (analyst).
+    ocol = {r[1] for r in conn.execute("PRAGMA table_info(open_trades)").fetchall()}
+    if "signal_id" not in ocol:
+        conn.execute("ALTER TABLE open_trades ADD COLUMN signal_id TEXT")
     if "signal_id" not in scol:
         conn.execute("ALTER TABLE signals ADD COLUMN signal_id TEXT")
     cols = {r[1] for r in conn.execute("PRAGMA table_info(open_trades)").fetchall()}
@@ -3236,11 +3283,14 @@ def format_signal_message(sig: Dict[str, Any]) -> str:
 def export_machine_signals(conn: sqlite3.Connection) -> None:
     try:
         cutoff = (now_utc() - timedelta(hours=24)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        # v4.9.3 (audit A7): sertakan status open_trades agar konsumen latest_signals.json
+        # (peringatan double-exposure analyst) tahu sinyal yang SUDAH CLOSED.
         rows = conn.execute(
-            "SELECT signal_id, ts, bar_ts, instrument, mode, direction, entry, sl, "
-            "tp1, tp2, tp3, lot, risk_usd, score, setup, regime, source FROM signals "
-            "WHERE ts >= ? AND entry IS NOT NULL AND sl IS NOT NULL AND tp2 IS NOT NULL "
-            "ORDER BY id DESC LIMIT 50",
+            "SELECT s.signal_id, s.ts, s.bar_ts, s.instrument, s.mode, s.direction, s.entry, s.sl, "
+            "s.tp1, s.tp2, s.tp3, s.lot, s.risk_usd, s.score, s.setup, s.regime, s.source, o.status "
+            "FROM signals s LEFT JOIN open_trades o ON o.signal_id = s.signal_id "
+            "WHERE s.ts >= ? AND s.entry IS NOT NULL AND s.sl IS NOT NULL AND s.tp2 IS NOT NULL "
+            "ORDER BY s.id DESC LIMIT 50",
             (cutoff,),
         ).fetchall()
         payload = {
@@ -3255,7 +3305,7 @@ def export_machine_signals(conn: sqlite3.Connection) -> None:
                     "mode": r[4], "direction": r[5], "entry": r[6], "sl": r[7],
                     "tp1": r[8], "tp2": r[9], "tp3": r[10], "lot": r[11],
                     "risk_usd": r[12], "score": r[13], "setup": r[14], "regime": r[15],
-                    "source": r[16],
+                    "source": r[16], "status": r[17],
                 }
                 for r in rows
             ],
@@ -3618,12 +3668,12 @@ def run_live(conn: sqlite3.Connection) -> None:
             )
             sig_id = cur.lastrowid
             conn.execute(
-                "INSERT INTO open_trades(opened_ts,instrument,mode,direction,entry,initial_sl,sl,tp1,tp2,tp3,lot,risk_usd,max_fav,trail_dist,last_bar_ts,bars_held,source) "
-                "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                "INSERT INTO open_trades(opened_ts,instrument,mode,direction,entry,initial_sl,sl,tp1,tp2,tp3,lot,risk_usd,max_fav,trail_dist,last_bar_ts,bars_held,source,signal_id) "
+                "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 (
                     sig["ts"], inst, mode, sig["direction"], sig["entry"], sig["sl"], sig["sl"],
                     sig["tp1"], sig["tp2"], sig["tp3"], sig["lot"], sig["risk_usd"], sig["entry"],
-                    sig["trail_dist"], monitor_bar_ts, 0, sig["source"],
+                    sig["trail_dist"], monitor_bar_ts, 0, sig["source"], signal_id,
                 ),
             )
             conn.execute(
@@ -3648,8 +3698,12 @@ def _replay_signal_manual(
     sl: float,
     tp: float,
     instrument: str = "XAUUSD",
+    max_hold_bars: Optional[int] = None,
 ) -> Optional[float]:
     # FIX #5: paritas penuh replay dengan monitor_open_trades (spread/2 + slippage + gap open + fee_bps)
+    # v4.9.3 (audit A5): max_hold_bars — posisi replay yang tak pernah kena SL/TP
+    # ditutup di close bar ke-N (paritas dgn backtest_mtf_fast & monitor_open_trades),
+    # tidak menggantung OPEN selamanya.
     try:
         sec = _to_epoch_sec(df_ent.index)
         start = _parse_ts(bar_ts).timestamp() + 1.0
@@ -3660,11 +3714,19 @@ def _replay_signal_manual(
         slip = float(GLOBAL["slippage_pts"].get(instrument, 0.15))
         fee_bps = float(GLOBAL["taker_fee_bps"].get(instrument, 0.0))
         half_sp = spread / 2.0
+        _bars_seen = 0
         for i in range(len(df_ent)):
             if sec[i] <= start:
                 continue
+            _bars_seen += 1
             bar = df_ent.iloc[i]
             op, hi, lo = float(bar["Open"]), float(bar["High"]), float(bar["Low"])
+            if max_hold_bars is not None and _bars_seen > int(max_hold_bars):
+                cl = float(bar["Close"])
+                ex = (cl - half_sp) if direction == "BUY" else (cl + half_sp)
+                gross_r = ((ex - entry) / risk) if direction == "BUY" else ((entry - ex) / risk)
+                fee_r = (entry + max(0.0, ex)) * (fee_bps / 10000.0) / risk
+                return round(gross_r - fee_r, 4)
             if direction == "BUY":
                 bo, bl, bh = op - half_sp, lo - half_sp, hi - half_sp
                 if bo <= sl:
@@ -3766,7 +3828,10 @@ def _shadow_eval_cache(
         else:
             fill = float(ent_a["Open"][i + 1]) - spr / 2.0 - slp
             sl_p, tp_p = fill + sl_dist, fill - tp_mult * atr
-        r = _replay_signal_manual(df_ent, bar_ts, direction, fill, sl_p, tp_p)
+        # v4.9.3 (audit A5): biaya replay PER INSTRUMEN (bukan XAUUSD utk semua) +
+        # timeout maksimal-hold paritas dgn backtest/monitor.
+        r = _replay_signal_manual(df_ent, bar_ts, direction, fill, sl_p, tp_p,
+                                  instrument=inst, max_hold_bars=int(TIMEFRAMES[mode]["max_hold_bars"]))
         outcome = "OPEN" if r is None else ("WIN" if r > 0 else "LOSS")
         conn.execute(
             "INSERT OR IGNORE INTO shadow_signals(ts,instrument,mode,strategy,direction,bar_ts,entry,sl,tp,outcome,r_result) "
@@ -3779,7 +3844,8 @@ def _shadow_eval_cache(
         (inst, mode, strat),
     ).fetchall()
     for rid, d, bts, e, s, t in open_rows:
-        r = _replay_signal_manual(df_ent, bts, d, float(e), float(s), float(t))
+        r = _replay_signal_manual(df_ent, bts, d, float(e), float(s), float(t),
+                                  instrument=inst, max_hold_bars=int(TIMEFRAMES[mode]["max_hold_bars"]))
         if r is not None:
             conn.execute("UPDATE shadow_signals SET outcome=?, r_result=? WHERE id=?", ("WIN" if r > 0 else "LOSS", r, rid))
     conn.commit()
@@ -3874,6 +3940,10 @@ def run_shadow_evaluation(conn: sqlite3.Connection, preloaded_data: Optional[Dic
         try:
             if preloaded_data and (inst, mode) in preloaded_data:
                 df_htf, df_ent = preloaded_data[(inst, mode)]
+                # v4.9.3 (audit C3): data preloaded dari audit (min_bars_override=10) bisa
+                # < 400 bar -> jangan SKIP diam-diam; tarik histori penuh utk shadow.
+                if df_htf is None or df_ent is None or len(df_ent) < 400:
+                    df_htf, df_ent, _ = fetch_pair_locked(inst, mode, history=True)
             else:
                 df_htf, df_ent, _ = fetch_pair_locked(inst, mode, history=True)
             if df_htf is None or df_ent is None or len(df_ent) < 400:
@@ -4086,11 +4156,11 @@ def run_system_status(conn: sqlite3.Connection) -> List[str]:
                      f"produksi terakhir: {last_prod}")
         stale = state_get(conn, "news_cache")
         if stale:
-            try:
-                age_h = (now_utc() - _parse_ts(json.loads(stale).get("ts"))).total_seconds() / 3600.0
+            age_h = news_cache_age_h(stale)
+            if age_h is not None:
                 lines.append(f"• Cache kalender berita: ada (usia {age_h:.1f}j)")
-            except Exception:
-                lines.append("• Cache kalender berita: ada (format lama)")
+            else:
+                lines.append("• Cache kalender berita: ada (usia TIDAK TERBACA — format tak dikenal)")
         else:
             lines.append("• Cache kalender berita: BELUM terisi (fetch berita belum sukses)")
     except Exception as e:
@@ -4325,6 +4395,22 @@ def run_xau_brief() -> None:
         df_d1_xau = fetch_twelvedata("XAU/USD", "1d", 140, 40)
     if df_d1_xau is None or df_d1_xau.empty:
         df_d1_xau = df_htf_sw
+    # v4.9.3 (audit A6): GC=F = futures dgn basis $10-40+ vs Spot — TIDAK boleh
+    # dibandingkan mentah dgn zona fib/SL/TP berbasis data spot. Kalibrasi offset
+    # thd harga spot live (cap longgar 2% khusus D1; di luar cap dibiarkan + dilog jujur).
+    try:
+        _spot_d1 = _fetch_spot_xau()
+        if _spot_d1 and _spot_d1.get("mid") and df_d1_xau is not None and len(df_d1_xau):
+            _off = round(float(_spot_d1["mid"]) - float(df_d1_xau["Close"].iloc[-1]), 2)
+            _cap = 0.02 * float(_spot_d1["mid"])
+            if _off != 0.0 and abs(_off) <= _cap:
+                for _c in ("Open", "High", "Low", "Close"):
+                    df_d1_xau[_c] = (df_d1_xau[_c] + _off).round(2)
+                logging.info(f"[brief-d1cal] GC=F basis offset={_off:+.2f} vs spot ({_spot_d1['source']})")
+            elif abs(_off) > _cap:
+                logging.warning(f"[brief-d1cal] offset GC=F {_off:+.2f} > cap ±{_cap:.2f} — D1 TIDAK terkalibrasi (label jujur)")
+    except Exception as _e:
+        logging.warning(f"[brief-d1cal] kalibrasi D1 gagal: {_e}")
     pairs = [
         ("SCALPING", df_htf_sc, df_ent_sc),
         ("INTRADAY", df_htf_sw, df_ent_sc),

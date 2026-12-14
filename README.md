@@ -279,6 +279,21 @@ jauh lebih buruk (slippage, eksekusi telat), angka audit akan menunjukkannya.
 - Uji live 2026-12-14 (data asli): bias BEARISH + momentum BEAR, skor 55, tanpa
   trigger → keputusan "diam". 101 tes total hijau (12 tes baru khusus analyst).
 
+## v4.9.3 — Audit Baris-Per-Baris Kedua: 9 Bug Nyata Diperbaiki (semua terverifikasi ke kode)
+
+- Audit eksternal kedua (membaca bot.py baris demi baris) diverifikasi klaim-per-klaim. **9 bug terbukti & diperbaiki** (15 tes baru mengunci masing-masing):
+  1. **A1** — usia cache berita di Status Sistem selalu 0.0j (epoch float dibaca `fromisoformat` → gagal diam-diam). Kini helper `news_cache_age_h()` (epoch dulu, fallback ISO, gagal = “TIDAK TERBACA” jujur).
+  2. **A2** — offset `spot_calibrate` dihitung dari close bar TERTUTUP (berumur 15–59 menit) vs harga live → pergeseran pasar ikut masuk ke offset. Kini dihitung dari harga bar BERJALAN (≈ live) sebelum bar jalan dibuang.
+  3. **A3** — `weekday() >= 5` salah menutup SELURUH hari Minggu (Python: Sabtu=5, Minggu=6) → pasar yang sudah buka Minggu 18:00+ NY salah dilabel “Market Tutup” dan memblokir briefing. Kini `== 5`.
+  4. **A4** — fallback spread tanpa BBO (gold_api) turun palsu ke 0.05 (7× lebih murah dari nyata). Kini default per instrumen (XAU 0.35).
+  5. **A5** — replay shadow memakai biaya XAUUSD untuk semua instrumen + tanpa batas hold. Kini `instrument=inst` + `max_hold_bars` (paritas backtest/monitor).
+  6. **A6** — D1 briefing memakai GC=F (futures, basis $10–40+) tanpa kalibrasi vs data spot; label TF juga tidak cocok dengan data nyata. Kini offset terkalibrasi (cap 2%) + label jujur (SCALPING H1→M15, INTRADAY H4→M15, SWING D1→H1).
+  7. **A7** — `latest_signals.json` tidak membawa status posisi. Kini skema `open_trades` + kolom `signal_id` (dgn migrasi) → LEFT JOIN → status CLOSED ikut terekspor; analyst tidak lagi memperingatkan double-exposure untuk sinyal yang sudah selesai.
+  8. **B2** — jalur lolos `n<4` di `sparse_positive` DIHAPUS: OOS 0–3 trade SEMUA RUGI tidak bisa lagi meloloskan status PRELIMINER (wajib OOS PF≥1.10 + MC≥55%).
+  9. **C2/C3** — median volume mengecualikan bar volume-0 (vol_ratio tak melonjak semu); shadow di audit tidak lagi skip diam-diam saat data preloaded <400 bar (tarik histori penuh).
+- **Diakui valid tapi masuk riset (RN-003 R-9/R-10/R-11/C1)**: 5 filter live yang belum dimodelkan backtest (gerbang 5-lapis, modifikasi SL 1.30×, DXY, FRED, BTC impulse) + model lot-floor di backtest (R-5 dinaikkan prioritas) — perubahan besar, wajib lewat lantai riset penuh, bukan tambal sulam.
+- **136 tes hijau + self-test PASS.**
+
 ## ra1.2.0 — Tindak Lanjut Audit Eksternal (AI Studio): Gerbang Perlindungan Analyst + Cron Bar
 
 - Audit eksternal dari AI Studio diverifikasi klaim-per-klaim ke kode asli. Yang terbukti & langsung diperbaiki:
