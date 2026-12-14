@@ -299,3 +299,15 @@ Verifikasi klaim-per-klaim terhadap kode asli + data state bot sendiri:
 ### Status
 - 178 tes hijau + self-test PASS. CI push harus hijau sebelum laporan.
 - Catatan Edit B: 2 panggilan calc_lot pada jalur floor (tiered → base).
+
+### Lampiran RN-006 — Data Broker Headway (dari screenshot pemilik, 2026-12-14)
+Sumber: layar Specification XAUUSD MT5 Headway (pemilik kirim).
+- Volume: min 0,01 / maks 100 / step 0,01. Margin Hedge 100. Eksekusi pasar.
+- Komisi: tidak ada baris komisi pada layar → biaya transaksi = spread saja.
+- Swap (tipe "dalam Poin"): **LONG = -41,8 poin; SHORT = 0**.
+  Konversi (0,01 lot = 1 oz, 1 poin = $0,01): SELL gratis per malam;
+  BUY ≈ -$0,42/malam per 0,01 lot (≈ 3% dari budget swing $13,90/malam).
+- Implikasi R-5: simulator live_sizing harus memasukkan swap BUY harian
+  sebagai biaya carry utk posisi multi-hari; sisi SELL tidak terbebani.
+- Implikasi strategi: di fase BEARISH (kondisi sekarang), gaya swing SELL
+  tidak menanggung biaya tidur — satu keuntungan struktural kecil.
