@@ -184,4 +184,4 @@ def test_shadow_forward_only_on_reset():
 
 # ---------------- versi ----------------
 def test_version_v495():
-    assert bot.BOT_VERSION == "v4.9.5"
+    assert bot.BOT_VERSION == "v4.9.6"

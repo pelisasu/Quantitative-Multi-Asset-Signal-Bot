@@ -254,3 +254,48 @@ yang mengubah kalkulasi produksi masuk antrian di bawah.
 ### Status setelah v4.9.5
 - 171 tes hijau + self-test PASS. CI push hijau.
 - Antrian aktif: R-9a + R-5 (bersama), R-9b, R-10, R-11, R-1..R-4, R-6..R-8.
+
+## RN-006 — Tindak Lanjut Audit Kelima (2026-12-14, bot.py v4.9.5 → v4.9.6)
+
+### Pertanyaan audit: "kenapa belum ada sinyal?" + 4 solusi
+Verifikasi klaim-per-klaim terhadap kode asli + data state bot sendiri:
+
+### Vonis klaim
+1. **Jadwal & blackout — COCOK.** weekend_gap_blackout(): Minggu 18:00–20:00 NY
+   (06:00–08:00 WIB) & Senin < 02:00 NY (12:00–14:00 WIB). NAS100 SWING buka
+   09:30 NY (21:30 WIB). Sesuai klaim.
+2. **"Penyebab paling besar = lot-floor/overshoot" — TERBANTAHKAN oleh data.**
+   reject_counts aktual dari trading_signals_v4_2.db (branch state-data):
+   scalping_off=552, disabled=209, score=68, choppy=67, gate=3, **risk=0**.
+   calc_lot BELUM PERNAH menolak. Penyebab sebenarnya: SCALPING OFF via flag
+   (BOT_ENABLE_SCALPING default "0"), semua SWING disabled oleh kalibrasi WF
+   (XAUUSD SWING failed_wf 3/4, oos_pf=0.99 — disiplin: tidak dipaksa nyala),
+   plus skor/choppy. Matematika klaim benar (0.75%×$1853.10=$13.90; 1.5×=$20.85;
+   Tier A ×0.85=$11.81/$17.72) tapi bukan penyebab saat ini. Tetap relevan
+   sebagai risiko masa depan → tetap di R-5.
+3. **Kondisi choppy/konsolidasi pra-PPI — didukung data** (choppy=67, score=68).
+4. **Kondisi kalibrasi — COCOK dan justru alasan utama** kosongnya sinyal.
+
+### Keputusan per solusi
+- **Solusi #2A DITERIMA (Edit A):** pelebaran SL via sl_ref DIHAPUS dari
+  evaluate_signal (display-only). Paritas 100% dengan kalibrasi. Menutup sisi
+  penggeseran R-9a lebih awal — sudah 2× di-flag, perubahannya satu arah
+  (mengembalikan perilaku = hasil kalibrasi), aman tanpa uji calibrasi penuh.
+  Sisa R-9a (apakah sl_ref perlu masuk kalibrasi) tetap di antrian.
+- **Solusi #2B DITERIMA (Edit B):** tier_mult di floor min-lot. Bila lot = min_lot
+  (tier_mult tak bisa memperkecil lot), uji tolak diulang dengan budget DASAR
+  (0.75%/0.50% × live_risk_scale). Envelope keras TIDAK berubah: reject tetap
+  >1.5× budget DASAR. Latent fix — baru berdampak saat SWING enabled.
+- **Solusi #2C DITOLAK:** risiko swing 1.00%. Keputusan pemilik 0.5%/0.75%
+  tidak dinegosiasikan. BOT_RISK_SWING env tersedia untuk keputusan pemilik.
+- **Cent account:** sudah ditolak pemilik sebelumnya (tetap Headway Standard).
+- **Solusi #3 (diversifikasi instrumen):** sebagian tercakup R-10/R-11; buka
+  riset strategi komite untuk NAS100/ETH di RN-002 (sudah tercatat).
+- **Solusi #4 → R-12 (BARU):** gaya INTRADAY M30 (HTF 4H/1H → entry 30m),
+  SL 1.8–2.0×ATR30m (≈$9–16 di emas ~$3.700 — pas utk floor 0.01 di $1.853,10).
+  Syarat mutlak: WF 4-fold + OOS n≥40 + Monte Carlo + Stress 2× pada OOS
+  stitched. Lantai penuh docs → tests → shadow → produksi.
+
+### Status
+- 178 tes hijau + self-test PASS. CI push harus hijau sebelum laporan.
+- Catatan Edit B: 2 panggilan calc_lot pada jalur floor (tiered → base).

@@ -279,6 +279,26 @@ jauh lebih buruk (slippage, eksekusi telat), angka audit akan menunjukkannya.
 - Uji live 2026-12-14 (data asli): bias BEARISH + momentum BEAR, skor 55, tanpa
   trigger → keputusan "diam". 101 tes total hijau (12 tes baru khusus analyst).
 
+## v4.9.6 — Audit Kelima: "Kenapa Belum Ada Sinyal?" — Vonis Berbasis Data + 2 Perbaikan Terukur
+
+- **Bantahan besar dengan bukti data bot sendiri** — analisa eksternal mengklaim "penyebab paling besar = penolakan lot-floor/overshoot". Data aktual `trading_signals_v4_2.db` (branch `state-data`) membantahnya:
+
+  | Alasan tolak | Jumlah |
+  |---|---|
+  | scalping_off (flag mati) | 552 |
+  | disabled (kalibrasi WF) | 209 |
+  | score (< ambang) | 68 |
+  | choppy (regime) | 67 |
+  | **risk (overshoot lot)** | **0** |
+
+  Matematika klaim COCOK (swing 0.75% = $13.90, cap 1.5× = $20.85; Tier A ×0.85 = $11.81 / $17.72) — tapi `risk=0` berarti `calc_lot()` BELUM PERNAH menolak. Penyebab sebenarnya: SCALPING OFF via flag + semua SWING disabled oleh kalibrasi walk-forward (XAUUSD SWING failed_wf 3/4, oos_pf=0.99) + skor/choppy. Klaim lot-floor tetap relevan sebagai risiko masa depan (R-5).
+- **Diterima A (paritas sl_ref)** — pelebaran SL hingga 1.30× via `sl_ref` DIHAPUS dari `evaluate_signal()`. `sl_ref` kini display-only (tetap tampil di Telegram sebagai informasi). R:R live = persis hasil kalibrasi. Ditutup lebih awal dari RN-005 R-9a karena sudah 2× di-flag audit dan aman (tidak mengubah kalkulasi kalibrasi).
+- **Diterima B (tier_mult tak membunuh sinyal di floor min-lot)** — pada lot minimum 0.01, tier_mult 0.85 tidak mampu memperkecil lot; kini bila tiered budget tertolak di floor, uji ulang dengan budget DASAR (0.75%/0.50%). Rem keras TIDAK berubah: penolakan tetap pada overshoot > 1.5× budget DASAR (envelope $20.85/$13.90). Risiko per trade maksimum efektif tetap ≤ ~1.13%.
+- **Ditolak C (naik risiko swing ke 1.00%)** — keputusan pemilik: 0.5% scalp / 0.75% swing TIDAK DINEGOSIASIKAN. Env `BOT_RISK_SWING` tersedia bila suatu saat pemilik memutuskan sendiri.
+- **Cent account** — sudah pernah ditolak pemilik sebelumnya (tetap di Headway Standard).
+- **Solusi #3 (diversifikasi) & #4 (gaya M30 INTRADAY)** — masuk antrian riset sebagai **R-12**: gaya INTRADAY M30 (4H/1H → 30m, SL 1.8–2.0×ATR30m ≈ $9–16) dengan syarat mutlak WF 4-fold + OOS n≥40 + Monte Carlo + Stress 2×.
+- **Status:** 178 tes hijau + self-test PASS.
+
 ## v4.9.5 — Audit Keempat: 3 Edge-Case Operasional + 3 Penguatan Statistik (semua klaim terverifikasi)
 
 - Audit eksternal keempat atas v4.9.4 diverifikasi klaim-per-klaim. **Semua klaim TERKONFIRMASI**; yang aman diperbaiki langsung, yang mengubah kalkulasi produksi masuk antrian riset (RN-005):

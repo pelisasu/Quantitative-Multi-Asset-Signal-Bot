@@ -60,7 +60,7 @@ except Exception:
 # ==============================================================================
 # CENTRAL CONFIG
 # ==============================================================================
-BOT_VERSION = "v4.9.5"
+BOT_VERSION = "v4.9.6"
 # v4.9.1: jurnal OP Pribadi (Revo Analyst) — dibaca audit utk laporan untung/rugi gabungan
 ANALYST_JOURNAL_PATH = Path(__file__).resolve().parent / "analyst_journal.jsonl"
 
@@ -2380,18 +2380,21 @@ def evaluate_signal(
                 logging.info(f"[eval] {instrument} {mode} | skip: ruang HTF sempit ({xau_5layer.get('ruang_atr')}xATR)")
                 note_reject("gate")
                 return None
-            sl_ref = xau_5layer.get("sl_ref")
-            if isinstance(sl_ref, (int, float)) and math.isfinite(float(sl_ref)):
-                base_sl_dist = abs(entry - sl)
-                ref_dist = (entry - float(sl_ref)) if direction == "BUY" else (float(sl_ref) - entry)
-                if base_sl_dist < ref_dist <= 1.30 * base_sl_dist:
-                    sl = float(sl_ref)
+            # v4.9.6 (audit #5 A / R-9a): pelebaran SL via sl_ref DIHAPUS.
+            # Kalibrasi/WF/MC/stress memvalidasi SL ATR MURNI (sl_mult) — live diam-diam
+            # melebarkan SL hingga 1.30x TANPA menggeser TP (R:R live menyusut vs hasil
+            # validasi), dan di modal $1.853,10 pelebaran itu mendorong risiko min-lot
+            # melampaui batas overshoot sehingga sinyal dibunuh calc_lot. sl_ref tetap
+            # dihitung & ditampilkan di Telegram sbg informasi struktur, tapi TIDAK
+            # lagi mengubah geometri risiko sinyal — paritas 100% dgn backtest.
+            pass
         except Exception:
             pass
 
     tier = "A+" if (score >= 82 and regime == "TREND" and (xau_5layer is None or xau_5layer.get("verdict") == "EKSEKUSI")) else "A"
     tier_mult = 1.0 if tier == "A+" else 0.85
-    risk_pct = (ACCOUNT["risk_pct_scalp"] if mode == "SCALPING" else ACCOUNT["risk_pct_swing"]) * tier_mult
+    base_risk_pct = (ACCOUNT["risk_pct_scalp"] if mode == "SCALPING" else ACCOUNT["risk_pct_swing"])
+    risk_pct = base_risk_pct * tier_mult
     risk_pct *= float(GLOBAL.get("live_risk_scale", 1.0))
     bal_use = float(bal_override if bal_override is not None else ACCOUNT["balance"])
     lot, risk_usd, risk_warn, risk_reject = calc_lot(
@@ -2399,7 +2402,17 @@ def evaluate_signal(
         INSTRUMENTS[instrument]["contract"],
     )
     if risk_reject:
-        logging.warning(f"[eval] {instrument} {mode} | skip: min_lot risk overshoot (${risk_usd:.2f} > {ACCOUNT['max_risk_overshoot']}x budget)")
+        # v4.9.6 (audit #5 B): pada FLOOR min-lot, tier_mult 0.85 TIDAK bisa
+        # memperkecil lot (0.01 sudah minimum) — ia hanya mengetatkan batas tolak
+        # tanpa efek sizing sama sekali (lot tetap 0.01). Uji ulang dgn budget
+        # DASAR (tanpa tier): rem keras TETAP 1.5x budget dasar — identik dgn
+        # envelope yang sudah dinikmati Tier A+. Risiko per trade tetap <= 1.13%.
+        lot, risk_usd, risk_warn, risk_reject = calc_lot(
+            bal_use, base_risk_pct * float(GLOBAL.get("live_risk_scale", 1.0)),
+            abs(entry - sl), INSTRUMENTS[instrument]["contract"],
+        )
+    if risk_reject:
+        logging.warning(f"[eval] {instrument} {mode} | skip: min_lot risk overshoot (${risk_usd:.2f} > {ACCOUNT['max_risk_overshoot']}x budget dasar)")
         note_reject("risk")
         return None
 
