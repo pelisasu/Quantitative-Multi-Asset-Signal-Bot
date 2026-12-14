@@ -297,7 +297,9 @@ jauh lebih buruk (slippage, eksekusi telat), angka audit akan menunjukkannya.
 - **Ditolak C (naik risiko swing ke 1.00%)** — keputusan pemilik: 0.5% scalp / 0.75% swing TIDAK DINEGOSIASIKAN. Env `BOT_RISK_SWING` tersedia bila suatu saat pemilik memutuskan sendiri.
 - **Cent account** — sudah pernah ditolak pemilik sebelumnya (tetap di Headway Standard).
 - **Solusi #3 (diversifikasi) & #4 (gaya M30 INTRADAY)** — masuk antrian riset sebagai **R-12**: gaya INTRADAY M30 (4H/1H → 30m, SL 1.8–2.0×ATR30m ≈ $9–16) dengan syarat mutlak WF 4-fold + OOS n≥40 + Monte Carlo + Stress 2×.
-- **Status:** 178 tes hijau + self-test PASS.
+- **HOTFIX v4.9.6b (laporan pemilik 12:05Z):** briefing 5 lapis crash `KeyError: 'INTRADAY'` —
+  regresi v4.9.5 #4 (blok sesi memakai `TIMEFRAMES[mode]` padahal label 5-lapis = SCALPING/INTRADAY/SWING).
+  Kini interval bar diinfer dari data (tahan gap akhir pekan); tes regresi 3 buah ditambahkan. **181 tes hijau + self-test PASS.**
 
 ## v4.9.5 — Audit Keempat: 3 Edge-Case Operasional + 3 Penguatan Statistik (semua klaim terverifikasi)
 

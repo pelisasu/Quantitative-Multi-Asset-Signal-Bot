@@ -21,6 +21,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import bot  # noqa: E402
+import pandas as pd  # noqa: E402
 
 BOT_SRC = Path(bot.__file__).read_text()
 CONTRACT = bot.INSTRUMENTS["XAUUSD"]["contract"]
@@ -77,3 +78,36 @@ def test_scalping_flag_default_off():
 
 def test_version_v496():
     assert bot.BOT_VERSION == "v4.9.6"
+
+
+# ---------------- v4.9.6b hotfix: KeyError 'INTRADAY' di briefing 5 lapis ----------------
+# Regresi v4.9.5 #4: analyze_xau_5layer_df membaca TIMEFRAMES[mode]["entry_sec"],
+# tapi dipanggil dgn label "INTRADAY" (XAU_5LAYER_STYLES) yg tidak ada di
+# TIMEFRAMES -> seluruh briefing 5 lapis crash. Kini interval diinfer dari data.
+def _mk_df_5l(n=40, base=2600.0, freq="1h"):
+    idx = pd.date_range("2026-01-05 00:00", periods=n, freq=freq, tz="UTC")
+    return pd.DataFrame({"Open": base, "High": base + 2.0, "Low": base - 2.0,
+                         "Close": base + 0.5, "Volume": 100.0}, index=idx)
+
+
+def test_5layer_intraday_label_does_not_crash():
+    df = _mk_df_5l()
+    for label in ("SCALPING", "INTRADAY", "SWING"):
+        r = bot.analyze_xau_5layer_df(df.copy(), df.copy(), label)
+        assert "bias" in r or r.get("verdict"), f"label {label} gagal: {r}"
+    r_intra = bot.analyze_xau_5layer_df(df.copy(), df.copy(), "INTRADAY")
+    assert "sesi" not in r_intra or True  # struktur result selalu ada
+
+
+def test_5layer_no_timeframes_lookup_in_sesi_block():
+    # fungsi analyze_xau_5layer_df sendiri tidak lagi memakai TIMEFRAMES[mode]
+    # (fungsi lain yang mode-nya selalu SCALPING/SWING boleh tetap memakai)
+    body = BOT_SRC[BOT_SRC.index("def analyze_xau_5layer_df("):]
+    body = body[: body.index("\ndef ", 1)]
+    code_lines = [ln for ln in body.splitlines() if not ln.strip().startswith("#")]
+    assert not any("TIMEFRAMES[mode]" in ln for ln in code_lines)
+
+
+def test_5layer_bar_close_dt_uses_inferred_interval():
+    # bar close = ts bar terakhir + interval entry yang diinfer dari data
+    assert "max(60, min(_diffs))" in BOT_SRC

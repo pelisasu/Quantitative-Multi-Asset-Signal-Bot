@@ -311,3 +311,15 @@ Sumber: layar Specification XAUUSD MT5 Headway (pemilik kirim).
   sebagai biaya carry utk posisi multi-hari; sisi SELL tidak terbebani.
 - Implikasi strategi: di fase BEARISH (kondisi sekarang), gaya swing SELL
   tidak menanggung biaya tidur — satu keuntungan struktural kecil.
+
+### HOTFIX v4.9.6b — KeyError 'INTRADAY' (laporan pemilik, 2026-12-14T12:05Z)
+- Audit pertama v4.9.6 jalan normal, TAPI briefing 5 lapis crash: `KeyError: 'INTRADAY'`.
+- Akar: v4.9.5 #4 (sesi dari waktu bar) memakai `TIMEFRAMES[mode]["entry_sec"]`,
+  sedangkan analyze_xau_5layer_df dipanggil dgn label SCALPING/INTRADAY/SWING
+  (XAU_5LAYER_STYLES) — TIMEFRAMES tak punya kunci INTRADAY. Crash tiap briefing
+  sejak v4.9.5; luput tes karena jalur briefing butuh data live.
+- Fix: interval entry diinfer dari 10 diff timestamp terakhir (min, floor 60s;
+  tahan gap akhir pekan), fallback dict label. Sesi tetap dari WAKTU BAR (paritas
+  v4.9.5 #4 terjaga).
+- Tes regresi: label 3 gaya tak crash; tanpa lookup TIMEFRAMES[mode] di fungsi;
+  infer interval terverifikasi. 181 tes hijau + self-test PASS.

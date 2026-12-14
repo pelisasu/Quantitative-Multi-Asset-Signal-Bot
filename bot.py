@@ -2111,7 +2111,19 @@ def analyze_xau_5layer_df(
     # v4.9.5 (audit #4): sesi menggambarkan WAKTU BAR yang dianalisa (close bar
     # terakhir), bukan jam sistem — label jujur utk bar yang baru ditutup dan
     # tetap benar saat audit/replay.
-    _bar_close_dt = pd.Timestamp(df_ent.index[-1]) + pd.Timedelta(seconds=int(TIMEFRAMES[mode]["entry_sec"]))
+    # v4.9.6b (hotfix): JANGAN pakai TIMEFRAMES[mode] — fungsi 5-lapis dipanggil
+    # dgn label SCALPING/INTRADAY/SWING (XAU_5LAYER_STYLES) sedangkan TIMEFRAMES
+    # hanya punya SCALPING/SWING -> KeyError 'INTRADAY' (regresi v4.9.5 #4).
+    # Infer interval bar dari data terakhir (median aman utk gap akhir pekan);
+    # bar close = ts bar terakhir + interval entry.
+    try:
+        _idx = df_ent.index
+        _diffs = [(_idx[i] - _idx[i - 1]).total_seconds() for i in range(max(1, len(_idx) - 10), len(_idx))]
+        _diffs = [d for d in _diffs if d > 0]
+        _ent_sec = int(max(60, min(_diffs))) if _diffs else 3600
+    except Exception:
+        _ent_sec = {"SCALPING": 900, "INTRADAY": 900, "SWING": 3600}.get(mode, 3600)
+    _bar_close_dt = pd.Timestamp(df_ent.index[-1]) + pd.Timedelta(seconds=_ent_sec)
     ny = _bar_close_dt.tz_convert(NY_TZ)
     ldn = _bar_close_dt.tz_convert(LDN_TZ)
     # v4.9.3 (audit A3): Python weekday() -> Sabtu=5, Minggu=6. Kondisi lama `>= 5`
