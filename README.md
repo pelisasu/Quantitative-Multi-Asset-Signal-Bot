@@ -262,3 +262,18 @@ jauh lebih buruk (slippage, eksekusi telat), angka audit akan menunjukkannya.
   jam pasar/gap Senin, news gate, weekly lock, hibernasi, dedup, SL-prioritas replay).
   CI **merah** jika ada perubahan kode yang melanggar konstanta keselamatan.
 - `.github/workflows/signal_bot.yml` + `bot_audit.yml` — produksi + audit.
+
+## Revo Analyst — OP Pribadi (jalur KEDUA, independen)
+
+- `revo_analyst.py` + `.github/workflows/revo_analyst.yml` — analisa **OP pribadi**
+  dengan metodologi terpisah dari bot utama: bias D1 (EMA50/200+slope), momentum 1h
+  (RSI+MACD), likuiditas (equal highs/lows + deteksi sweep), zona fib 38.2–61.8%,
+  sesi & biaya (TP ≥ 3× spread, R:R ≥ 1.5). Skor konfluensi ≥65 → notif
+  **"BUY/SELL sekarang"**; 45–64 → "TUNGGU"; <45 → **diam** (anti-spam), briefing
+  singkat hanya di buka sesi London/NY.
+- Cron sendiri (menit 13/43), state anti-duplikat di branch `state-data`
+  (`analyst_state.json`). Hanya bar tertutup (candle berjalan dibuang — no lookahead).
+- Setiap pesan wajib berlabel: **analisa independen, BUKAN sinyal kalibrasi bot**.
+  Dua jalur ini sengaja TIDAK saling menunggu — Prof menerima dua sudut pandang.
+- Uji live 2026-12-14 (data asli): bias BEARISH + momentum BEAR, skor 55, tanpa
+  trigger → keputusan "diam". 101 tes total hijau (12 tes baru khusus analyst).

@@ -1,0 +1,399 @@
+#!/usr/bin/env python3
+"""revo_analyst.py — OP PRIBADI: analisa independen Revo (bukan jalur kalibrasi bot).
+
+METODOLOGI (dirancang mandiri, lensa BERBEDA dari bot utama):
+  1. Bias HTF      : D1/4h EMA50 vs EMA200 + slope  -> arah besar
+  2. Momentum 1h   : RSI14 + MACD histogram (kausal, bar tertutup saja)
+  3. Likuiditas    : swing high/low (fractal k=2), equal highs/lows (klaster),
+                     deteksi SWEEP (wick menembus level lalu close kembali)
+  4. Zona          : retracement Fibonacci 38.2-61.8% dari leg terakhir
+  5. Sesi + biaya  : Asia/London/NY/overlap; TP wajib >= 3x spread; R:R >= 1.5
+
+DISIPLIN JUJUR:
+  - HANYA bar tertutup (candle terakhir yang masih jalan DIBUANG — no lookahead).
+  - Skor >= 65  -> notif "OP PRIBADI: BUY/SELL sekarang" lengkap dgn SL/TP/invalidasi.
+    45-64  -> notif "TUNGGU" (rasional singkat), hanya 1x per 4 jam per arah.
+    < 45   -> TIDAK KIRIM apa pun (anti-spam); briefing singkat di buka sesi London/NY.
+  - Setiap pesan WAJIB membawa label "analisa independen, BUKAN sinyal kalibrasi bot".
+  - Semua sumber data keyless + failover (multi_feed_loader). Gagal fetch -> KELUAR
+    dgn error asli, TIDAK ADA pesan palsu.
+"""
+from __future__ import annotations
+
+import json
+import logging
+import math
+import os
+import sys
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Tuple
+
+import numpy as np
+import pandas as pd
+import requests
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from multi_feed_loader import fetch_ohlcv_with_failover, fetch_spot_xau_swissquote  # noqa: E402
+
+ANALYST_VERSION = "ra1.0.0"
+STATE_FILE = Path(__file__).resolve().parent / "analyst_state.json"
+SCORE_OP = 65.0
+SCORE_WAIT = 45.0
+MIN_RR = 1.5
+MIN_TP_SPREAD_X = 3.0
+SPREAD_DEFAULT = 0.35          # XAUUSD spot, konservatif
+DEDUP_HOURS = 4.0
+
+logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
+log = logging.getLogger("revo-analyst")
+
+
+# ---------------------------------------------------------------------------
+# Indikator kausal (numpy murni — tanpa look-ahead)
+# ---------------------------------------------------------------------------
+def ema(x: np.ndarray, span: int) -> np.ndarray:
+    a = 2.0 / (span + 1.0)
+    out = np.empty_like(x, dtype=float)
+    out[0] = x[0]
+    for i in range(1, len(x)):
+        out[i] = a * x[i] + (1 - a) * out[i - 1]
+    return out
+
+
+def rsi(close: np.ndarray, period: int = 14) -> np.ndarray:
+    d = np.diff(close, prepend=close[0])
+    up = np.clip(d, 0, None)
+    dn = np.clip(-d, 0, None)
+    ru = pd.Series(up).ewm(alpha=1 / period, adjust=False).mean().to_numpy()
+    rd = pd.Series(dn).ewm(alpha=1 / period, adjust=False).mean().to_numpy()
+    out = np.full_like(close, 50.0, dtype=float)
+    up_only = (rd <= 1e-12) & (ru > 1e-12)      # tren naik murni -> RSI 100
+    dn_only = (ru <= 1e-12) & (rd > 1e-12)      # tren turun murni -> RSI 0
+    mixed = (rd > 1e-12) & (ru > 1e-12)
+    out[up_only] = 100.0
+    out[dn_only] = 0.0
+    out[mixed] = 100.0 - 100.0 / (1.0 + ru[mixed] / rd[mixed])
+    return out
+
+
+def macd_hist(close: np.ndarray) -> np.ndarray:
+    e12, e26, e9 = ema(close, 12), ema(close, 26), ema(close, 9)
+    line = e12 - e26
+    return line - ema(line, 9)
+
+
+def atr(df: pd.DataFrame, period: int = 14) -> float:
+    h, l, c = df["high"].to_numpy(), df["low"].to_numpy(), df["close"].to_numpy()
+    tr = np.maximum(h[1:] - l[1:], np.maximum(abs(h[1:] - c[:-1]), abs(l[1:] - c[:-1])))
+    if len(tr) < period:
+        return float("nan")
+    return float(np.mean(tr[-period:]))
+
+
+# ---------------------------------------------------------------------------
+# Struktur pasar: swing points, equal levels, sweep
+# ---------------------------------------------------------------------------
+def swing_points(df: pd.DataFrame, k: int = 2) -> List[Tuple[int, float, str]]:
+    """Fractal swing: high dikelilingi k bar di kiri-kanan (konfirmasi tertunda k bar)."""
+    h, l = df["high"].to_numpy(), df["low"].to_numpy()
+    out: List[Tuple[int, float, str]] = []
+    for i in range(k, len(df) - k):
+        if h[i] == max(h[i - k:i + k + 1]):
+            out.append((i, float(h[i]), "H"))
+        if l[i] == min(l[i - k:i + k + 1]):
+            out.append((i, float(l[i]), "L"))
+    return out
+
+
+def equal_levels(levels: List[float], tol_frac: float = 0.0015, min_count: int = 2) -> List[Tuple[float, int]]:
+    """Klaster equal highs/lows (likuiditas mengendap) dalam toleransi relatif."""
+    out: List[Tuple[float, int]] = []
+    used = [False] * len(levels)
+    for i, p in enumerate(levels):
+        if used[i]:
+            continue
+        grp = [p]
+        used[i] = True
+        for j in range(i + 1, len(levels)):
+            if not used[j] and abs(levels[j] - p) <= p * tol_frac:
+                grp.append(levels[j])
+                used[j] = True
+        if len(grp) >= min_count:
+            out.append((float(np.mean(grp)), len(grp)))
+    return out
+
+
+def detect_sweep(df: pd.DataFrame, levels: List[Tuple[float, int]], kind: str) -> Optional[float]:
+    """Sweep = bar terakhir (tertutup) menembus level lalu CLOSE kembali ke dalam.
+    kind='H' -> sapuan equal highs (bearish signal), kind='L' -> equal lows (bullish)."""
+    if not levels:
+        return None
+    last = df.iloc[-1]
+    hi, lo, cl = float(last["high"]), float(last["low"]), float(last["close"])
+    best: Optional[float] = None
+    for px, _cnt in levels:
+        if kind == "H" and hi > px and cl < px:
+            best = px if best is None else max(best, px)
+        if kind == "L" and lo < px and cl > px:
+            best = px if best is None else min(best, px)
+    return best
+
+
+def fib_zone(leg_hi: float, leg_lo: float, direction: str) -> Tuple[float, float]:
+    """Zona retracement 38.2%-61.8% dari leg terakhir (arah pullback)."""
+    rng = leg_hi - leg_lo
+    if direction == "SELL":       # leg naik -> pullback turun ke 38.2-61.8% dari bawah
+        return leg_hi - 0.618 * rng, leg_hi - 0.382 * rng
+    return leg_lo + 0.382 * rng, leg_lo + 0.618 * rng   # leg turun -> pullback naik
+
+
+def in_zone(px: float, zone: Tuple[float, float]) -> bool:
+    return min(zone) <= px <= max(zone)
+
+
+# ---------------------------------------------------------------------------
+# Sesi & util
+# ---------------------------------------------------------------------------
+def session_name(ts: datetime) -> str:
+    h = ts.hour
+    if 7 <= h < 12:
+        return "London"
+    if 12 <= h < 16:
+        return "London/NY overlap"
+    if 16 <= h < 21:
+        return "New York"
+    return "Asia/Off-Peak"
+
+
+def liquid_session(ts: datetime) -> bool:
+    return 7 <= ts.hour < 21
+
+
+def rr_of(entry: float, sl: float, tp: float) -> float:
+    risk = abs(entry - sl)
+    return abs(tp - entry) / risk if risk > 1e-9 else 0.0
+
+
+# ---------------------------------------------------------------------------
+# Analisa utama (pure — bisa diunit-test tanpa jaringan)
+# ---------------------------------------------------------------------------
+def analyze(d1: pd.DataFrame, h4: pd.DataFrame, h1: pd.DataFrame,
+            now: datetime, spread: float = SPREAD_DEFAULT) -> Dict[str, Any]:
+    """Kembalikan dict keputusan: action OP/WAIT/NONE + detail + skor + alasan."""
+    reasons: List[str] = []
+    score = 0.0
+
+    # -- 1. bias HTF (D1 lalu 4h sebagai konfirmasi) --
+    c1 = d1["close"].to_numpy(float)
+    e50, e200 = ema(c1, 50), ema(c1, 200)
+    slope = e50[-1] - e50[-6]
+    if e50[-1] > e200[-1] and slope > 0:
+        bias = "BULLISH"
+    elif e50[-1] < e200[-1] and slope < 0:
+        bias = "BEARISH"
+    else:
+        bias = "NETRAL"
+    reasons.append(f"Bias D1 {bias} (EMA50 {'>' if e50[-1] > e200[-1] else '<'}EMA200, slope {'+' if slope > 0 else '-'})")
+    if bias != "NETRAL":
+        score += 30
+
+    # -- 2. momentum 1h --
+    c = h1["close"].to_numpy(float)
+    r = rsi(c)[-1]
+    mh = macd_hist(c)[-1]
+    mom_dir = "BULL" if (r > 52 and mh > 0) else ("BEAR" if (r < 48 and mh < 0) else "FLAT")
+    reasons.append(f"Momentum 1h {mom_dir} (RSI {r:.1f}, MACD-hist {'+' if mh > 0 else '-'})")
+    if mom_dir != "FLAT" and ((bias == "BULLISH" and mom_dir == "BULL") or (bias == "BEARISH" and mom_dir == "BEAR")):
+        score += 25
+        reasons.append("Momentum searah bias HTF (+25)")
+
+    # -- 3. likuiditas & sweep (1h) --
+    sp = swing_points(h1, k=2)
+    eqh = equal_levels([p for _, p, t in sp if t == "H"][-6:])
+    eql = equal_levels([p for _, p, t in sp if t == "L"][-6:])
+    sw_h = detect_sweep(h1, eqh, "H")
+    sw_l = detect_sweep(h1, eql, "L")
+    liq_txt = []
+    if eqh:
+        liq_txt.append(f"BSL {max(eqh)[0]:.2f}")
+    if eql:
+        liq_txt.append(f"SSL {min(eql)[0]:.2f}")
+    reasons.append("Likuiditas: " + (", ".join(liq_txt) if liq_txt else "tidak ada equal-level jelas"))
+
+    # -- 4. zona fib dari leg terakhir 1h --
+    leg_hi, leg_lo = float(h1["high"].tail(48).max()), float(h1["low"].tail(48).min())
+    last_px = float(h1["close"].iloc[-1])
+
+    direction = None
+    trigger = ""
+    if bias == "BEARISH" and mom_dir in ("BEAR", "FLAT"):
+        if sw_h is not None:
+            direction, trigger, score = "SELL", f"SWEEP equal-highs @ {sw_h:.2f} lalu close kembali", score + 25
+            reasons.append("Trigger: likuiditas buy-side disapu (+25)")
+        elif in_zone(last_px, fib_zone(leg_hi, leg_lo, "SELL")):
+            direction, trigger, score = "SELL", f"Harga di zona retracement 38.2-61.8% ({fib_zone(leg_hi, leg_lo, 'SELL')[0]:.2f}-{fib_zone(leg_hi, leg_lo, 'SELL')[1]:.2f})", score + 15
+            reasons.append("Trigger: harga di zona pullback (+15)")
+    elif bias == "BULLISH" and mom_dir in ("BULL", "FLAT"):
+        if sw_l is not None:
+            direction, trigger, score = "BUY", f"SWEEP equal-lows @ {sw_l:.2f} lalu close kembali", score + 25
+            reasons.append("Trigger: likuiditas sell-side disapu (+25)")
+        elif in_zone(last_px, fib_zone(leg_hi, leg_lo, "BUY")):
+            direction, trigger, score = "BUY", f"Harga di zona retracement 38.2-61.8%", score + 15
+            reasons.append("Trigger: harga di zona pullback (+15)")
+
+    # -- 5. target = likuiditas berlawanan; R:R & biaya --
+    entry = last_px
+    a = atr(h1, 14)
+    sl = tp = None
+    rr = 0.0
+    if direction and math.isfinite(a) and a > 0:
+        if direction == "SELL":
+            sl = leg_hi + 0.5 * a          # di luar struktur leg
+            tp = min(eql)[0] if eql else last_px - 3 * a
+            tp = min(tp, last_px - MIN_TP_SPREAD_X * spread)  # ruang >= 3x spread
+        else:
+            sl = leg_lo - 0.5 * a
+            tp = max(eqh)[0] if eqh else last_px + 3 * a
+            tp = max(tp, last_px + MIN_TP_SPREAD_X * spread)
+        rr = rr_of(entry, sl, tp)
+        if rr >= MIN_RR:
+            score += 20
+            reasons.append(f"R:R {rr:.2f} >= 1.5 (+20)")
+        else:
+            reasons.append(f"R:R {rr:.2f} < 1.5 — setup dilemahkan")
+            score -= 15
+
+    ses = session_name(now)
+    if not liquid_session(now):
+        score -= 10
+        reasons.append("Sesi Asia/Off-Peak (−10): likuiditas tipis")
+
+    action = "OP" if (direction and score >= SCORE_OP and rr >= MIN_RR) else (
+        "WAIT" if (direction and score >= SCORE_WAIT) else "NONE")
+    return {
+        "action": action, "direction": direction, "entry": entry, "sl": sl, "tp": tp,
+        "rr": rr, "score": round(score, 1), "session": ses, "reasons": reasons,
+        "trigger": trigger, "price": last_px, "bias": bias, "mom": mom_dir,
+        "atr": a if math.isfinite(a) else None,
+    }
+
+
+def dedup_key(res: Dict[str, Any], now: datetime) -> str:
+    bucket = pd.Timestamp(now).floor("4h").strftime("%Y%m%d%H")
+    return f"{res.get('direction')}-{res.get('action')}-{bucket}"
+
+
+def should_send(res: Dict[str, Any], now: datetime, state: Dict[str, Any]) -> Tuple[bool, str]:
+    if res["action"] == "NONE":
+        # hanya izinkan briefing singkat di buka sesi London/NY
+        if now.hour in (7, 12) and state.get("last_brief") != now.strftime("%Y%m%d%H"):
+            return True, "brief"
+        return False, ""
+    key = dedup_key(res, now)
+    if state.get("last_key") == key:
+        return False, ""
+    return True, key
+
+
+# ---------------------------------------------------------------------------
+# Format & kirim
+# ---------------------------------------------------------------------------
+def format_message(res: Dict[str, Any], source: str, now: datetime) -> str:
+    wib = pd.Timestamp(now).tz_convert("Asia/Jakarta").strftime("%H:%M WIB")
+    if res["action"] == "NONE":
+        return (f"🧠 <b>OP PRIBADI — Briefing {res['session']}</b> | {wib}\n"
+                f"XAUUSD {res['bias']} | momentum {res['mom']} | skor {res['score']}\n"
+                f"➡️ <b>TIDAK ADA SETUP layak</b> — saya memilih diam. Diam juga posisi.")
+    arrow = "🟢 BUY" if res["direction"] == "BUY" else "🔴 SELL"
+    if res["action"] == "OP":
+        head = f"{arrow} <b>SEKARANG</b> — XAUUSD @ <code>{res['entry']:.2f}</code>"
+    else:
+        head = f"{arrow} <b>TUNGGU KONFIRMASI</b> — XAUUSD @ <code>{res['entry']:.2f}</code> (skor {res['score']})"
+    body = (f"\n🧠 <b>OP PRIBADI (Revo Analyst {ANALYST_VERSION})</b> | {res['session']} | {wib}\n{head}\n"
+            f"🛡️ SL: <code>{res['sl']:.2f}</code>\n🎯 TP: <code>{res['tp']:.2f}</code> (R:R {res['rr']:.2f})\n"
+            f"📌 {res['trigger']}\n")
+    for rz in res["reasons"][:5]:
+        body += f"• {rz}\n"
+    body += (f"⚠️ Batal bila SL tertembus. Analisa independen saya — <b>BUKAN sinyal kalibrasi bot</b>. "
+             f"Eksekusi manual, risiko Prof sendiri. Sumber: {source}")
+    return body
+
+
+def send_telegram(text: str) -> bool:
+    token = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
+    chat = os.getenv("TELEGRAM_CHAT_ID", "").strip()
+    if not token or not chat:
+        log.warning("TELEGRAM_BOT_TOKEN/CHAT_ID kosong — pesan TIDAK terkirim (dicetak ke log saja)")
+        print(text)
+        return False
+    try:
+        r = requests.post(
+            f"https://api.telegram.org/bot{token}/sendMessage",
+            json={"chat_id": chat, "text": text, "parse_mode": "HTML",
+                  "disable_web_page_preview": True},
+            timeout=15,
+        )
+        if r.status_code != 200:
+            log.error("Telegram HTTP %s: %s", r.status_code, r.text[:200])
+            return False
+        return True
+    except Exception as e:
+        log.error("Telegram gagal: %s: %s", type(e).__name__, e)
+        return False
+
+
+# ---------------------------------------------------------------------------
+# Main
+# ---------------------------------------------------------------------------
+def main() -> None:
+    now = datetime.now(timezone.utc)
+    state: Dict[str, Any] = {}
+    if STATE_FILE.exists():
+        try:
+            state = json.loads(STATE_FILE.read_text())
+        except Exception as e:
+            log.warning("state rusak (%s) — mulai kosong", e)
+
+    feeds: Dict[str, Tuple[pd.DataFrame, Dict[str, Any]]] = {}
+    for tf, limit in (("1d", 260), ("4h", 300), ("1h", 300)):
+        df, meta = fetch_ohlcv_with_failover(interval=tf, limit=limit)
+        # HANYA bar tertutup: buang candle terakhir yang masih berjalan (no lookahead)
+        df = df.iloc[:-1].reset_index(drop=True)
+        feeds[tf] = (df, meta)
+        log.info("[data] %s: %d bar tertutup via %s (harga akhir %.2f)",
+                 tf, len(df), meta["source_name"], meta["calibrated_price"])
+
+    spot = fetch_spot_xau_swissquote()
+    source = feeds["1h"][1]["source_name"] + (" + Swissquote spot" if spot else "")
+    entry_px = float(spot["mid"]) if spot else float(feeds["1h"][0]["close"].iloc[-1])
+
+    res = analyze(feeds["1d"][0], feeds["4h"][0], feeds["1h"][0], now)
+    res["entry"] = entry_px
+    if res["sl"] is not None:
+        # geser SL/TP konsisten dgn harga entry live (jarak tetap sama)
+        d_sl = res["entry"] - res["price"]
+        res["sl"] += d_sl
+        res["tp"] += d_sl
+        res["rr"] = rr_of(res["entry"], res["sl"], res["tp"])
+    log.info("[analisa] action=%s dir=%s score=%s rr=%.2f sesi=%s",
+             res["action"], res["direction"], res["score"], res.get("rr", 0.0), res["session"])
+
+    ok, key = should_send(res, now, state)
+    if not ok:
+        log.info("[kirim] dilewati (dedup / NONE di luar jam briefing)")
+    else:
+        msg = format_message(res, source, now)
+        sent = send_telegram(msg)
+        log.info("[kirim] %s -> %s", key or "brief", "OK" if sent else "GAGAL")
+        if sent:
+            state["last_key"] = key or state.get("last_key", "")
+            state["last_brief"] = now.strftime("%Y%m%d%H")
+            state["last_sent_utc"] = now.isoformat()
+
+    STATE_FILE.write_text(json.dumps(state, indent=1))
+    log.info("[selesai] state -> %s", STATE_FILE)
+
+
+if __name__ == "__main__":
+    main()

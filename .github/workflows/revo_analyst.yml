@@ -1,0 +1,52 @@
+name: Revo Analyst (OP Pribadi)
+# Analisa independen kedua (bukan jalur kalibrasi bot utama).
+# Cron sengaja digeser (menit 13/43) agar tidak bertabrakan dgn slot bot (8/23/35/44/53).
+on:
+  schedule:
+    - cron: "13,43 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: revo-analyst-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  analyst:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install deps
+        run: pip install -q numpy pandas requests yfinance websocket-client
+
+      - name: Fetch state (analyst_state.json dari branch state-data)
+        run: |
+          git fetch --depth=1 origin state-data || echo "state-data belum ada (pertama kali)"
+          git show origin/state-data:analyst_state.json > analyst_state.json 2>/dev/null || echo '{}' > analyst_state.json
+
+      - name: Run Revo Analyst
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+        run: python revo_analyst.py
+
+      - name: Persist state ke branch state-data
+        if: always()
+        run: |
+          git config user.name "revo-analyst-bot"
+          git config user.email "actions@github.com"
+          git fetch --depth=1 --force origin "+state-data:refs/remotes/origin/state-data" || true
+          git checkout -f -B state-data origin/state-data 2>/dev/null || git checkout -f -B state-data
+          git add analyst_state.json
+          git -c commit.gpgsign=false commit -m "analyst-state: $(date -u +%Y-%m-%dT%H:%M:%SZ)" || echo "tidak ada perubahan state"
+          git push origin state-data
