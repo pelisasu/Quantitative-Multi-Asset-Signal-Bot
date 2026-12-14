@@ -169,3 +169,45 @@ menuntut n FORWARD murni sebelum promosi.
 Audit kedua mengonfirmasi: SL swing 2.2xATR pada emas ~$3.700+ sering > $20.85
 (batas overshoot) -> banyak sinyal live tertolak calc_lot sementara backtest mencatatnya.
 Menjadi bagian dari R-9 (paritas) — dieksekusi bersama.
+
+---
+
+## RN-004 — Tindak Lanjut Audit Baris-Per-Baris Ketiga (2026-12-14, bot.py v4.9.3 → v4.9.4)
+
+Audit eksternal ketiga mengklaim 8 bug + 3 celah paritas. **Verifikasi ke baris kode:
+8 dari 8 bug TERKONFIRMASI** dan diperbaiki di v4.9.4 (lihat README v4.9.4 untuk
+detail bukti baris). Catatan keputusan teknis yang tidak terlihat di README:
+
+1. **BUG#1 → audit berbasis `open_trades.closed_ts`, bukan ts sinyal.** Setiap sinyal
+   `notified=1` dijamin punya baris `open_trades` (INSERT dalam transaksi yang sama di
+   run_live), jadi audit posisi tertutup adalah himpunan lengkap. Posisi masih OPEN
+   saat audit → tidak masuk statistik sekarang, otomatis masuk audit berikutnya lewat
+   `closed_ts > since` — akar bug (last_audit_ts maju padahal sinyal belum final)
+   hilang secara struktural. R dari `r_result` monitor (bukan replay) = paritas
+   biaya live penuh. Efek samping positif: fetched_cache replay (min_bars_override=10)
+   dihapus dari run_audit → shadow selalu tarik histori penuh sendiri.
+2. **BUG#3 → kausalitas dua arah.** Doktor menghapus cache di 48j → feed FF gagal →
+   mode `"none"` → `news_blackout()` (yang hanya cek `"cache"`) bypass fail-closed.
+   Perbaikannya harus keduanya; menghapus cache saja akan meninggalkan lubang.
+3. **BUG#4 → definisi timeout diselaraskan ke monitor_open_trades**: SL → TP →
+   timeout di bar yang sama; ex = close ± half_sp ± slip, clamp ke SL. Satu unit tes
+   lama (perilaku N+1) diperbarui; tes baru membuktikan clamp (crash intra-bar tak
+   lagi menghasilkan R < −1R) dan prioritas SL/TP di bar timeout.
+4. **BUG#8c → kebijakan MC jujur**: OOS <5 trade → `mc_prob=0.0` (dua call-site:
+   run_calibration + committee). Efek: `sparse_positive` otomatis tidak bisa lolos
+   dengan OOS <5 trade (mc_prob >= 0.55 tidak terpenuhi) — konsisten dengan B2 v4.9.3.
+
+### Celah paritas audit ketiga → digabung ke antrian yang sudah ada (jangan duplikasi)
+- "5 filter live + modifikasi sl_ref tidak ada di kalibrasi" = **R-9** (RN-003).
+- "simulasi lot-floor 0.01 + $1.853,10 + overshoot 1.5x di backtest" = **R-5** (RN-002/003).
+- "basis NDX vs NQ=F / GC=F tanpa kalibrasi" = **R-10** (RN-003). BUG#5 (monitor
+  skip fallback futures) menutup sisi TERPARAH R-10 untuk monitoring live; sisi
+  evaluasi entry/drift tetap di R-10.
+- Tambahan dari audit ketiga yang VALID dan masuk antrian: evaluasi jurnal analyst
+  dengan spread buffer dinamis + dual-timeout 48j/96j (perluas R-6); C1 (shadow
+  forward-only reseed) diperkuat — reset versi mulai mencatat dari now-2d.
+
+### Status setelah v4.9.4
+- 158 tes hijau + self-test PASS.
+- Antrian riset aktif: R-9 + R-5 (dieksekusi bersama, terbesar), R-10, R-11, C1,
+  R-1..R-4, R-6..R-8.

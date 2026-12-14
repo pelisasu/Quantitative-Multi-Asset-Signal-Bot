@@ -279,6 +279,20 @@ jauh lebih buruk (slippage, eksekusi telat), angka audit akan menunjukkannya.
 - Uji live 2026-12-14 (data asli): bias BEARISH + momentum BEAR, skor 55, tanpa
   trigger → keputusan "diam". 101 tes total hijau (12 tes baru khusus analyst).
 
+## v4.9.4 — Audit Baris-Per-Baris Ketiga: 8 Bug Terverifikasi Diperbaiki
+
+- Audit eksternal ketiga atas v4.9.3 diverifikasi klaim-per-klaim ke baris kode. **8 dari 8 bug terbukti & diperbaiki** (22 tes baru mengunci masing-masing):
+  1. **BUG#1 (KRITIS)** — `run_audit()` melewatkan PERMANEN sinyal SWING yang masih terbuka saat audit berjalan (replay → None → skip, sementara `last_audit_ts` tetap maju) → statistik WR/PF/decay buta terhadap mayoritas trade SWING. Kini audit berbasis **posisi TERTUTUP** (`open_trades WHERE status!='OPEN' AND closed_ts > since`), `monitor_open_trades()` dipanggil dulu agar status segar; posisi yang masih terbuka otomatis teraudit pada run berikutnya setelah ditutup. R memakai `r_result` monitor (paritas live spread/slip/fee) — lebih otoritatif dari replay.
+  2. **BUG#2 (KRITIS)** — `update_weekly_lock()` tanpa pelindung → notifikasi "🔒 Weekly Drawdown Lock" spam 5×/jam selama seminggu penuh setelah lock aktif. Kini `if weekly_drawdown_locked(conn): return True` di baris pertama.
+  3. **BUG#3 (KRITIS)** — dua lubang berita sekaligus: (a) doktor menghapus `news_cache` di usia >48 jam padahal feed ForexFactory adalah kalender MINGGUAN (cache 50j masih memuat jadwal FOMC/NFP/CPI Kamis–Jumat) — kini cache DIPERTAHANKAN, cukup peringatan; (b) `news_blackout()` hanya menahan mode `"cache"` — begitu cache hilang dan mode jatuh ke `"none"`, bot trading TANPA kalender walau `BOT_NEWS_STALE_BLOCK=1` — kini mode `"none"` ikut fail-closed.
+  4. **BUG#4 (KRITIS)** — timeout `_replay_signal_manual()` mengecek di bar ke-N+1 SEBELUM cek SL/TP (SL/TP di bar timeout diabaikan), exit tanpa slippage dan tanpa clamp ke SL (bisa mencatat rugi lebih dalam dari −1R), dan `run_audit` memanggil tanpa `max_hold_bars`. Kini paritas penuh dgn `monitor_open_trades`: SL/TP dicek dulu di bar ke-N, timeout di bar yang sama, exit = close ± half_sp ± slip, di-clamp ke SL.
+  5. **BUG#5 (TINGGI)** — `monitor_open_trades` bisa menutup posisi berbasis SPOT memakai candle FUTURES fallback (GC=F/NQ=F, basis $10–40+/puluhan poin, tanpa kalibrasi) → SL/TP palsu. Kini monitoring DITUNDA (log jujur `[monitor-skip]`) ketika fallback jatuh ke futures padahal sumber terkunci bukan futures.
+  6. **BUG#6 (TINGGI)** — `_raw_last_close` untuk kalibrasi offset bisa berasal dari bar TERTUTUP (API tak menyertakan forming bar / `_cme_ok` membuang bar jam 17/weekend). Kini hanya dipakai bila umur bar terakhir < `entry_sec`; selain itu kalibrasi DILEWATI dengan log jujur.
+  7. **BUG#7 (TINGGI)** — `retry_pending_notifications()` mengirim ulang sinyal hingga usia 30 menit flat (LEBIH TUA dari umur valid SCALPING 18 menit) tanpa cek blackout. Kini batas umur per mode (`MAX_SIGNAL_AGE_MIN`), tahan saat news/rollover blackout, dan sinyal lewat umur ditandai `notified=-1` (expired).
+  8. **BUG#8 (SEDANG)** — (a) histori PAXG 5.000 bar → ~3.400 setelah filter CME = hanya 2 fold; kini 8.500 → ~5.800 bar = 3 fold; (b) dead code `tp_grid` 2.2/2.0 di bawah gerbang R:R 1.35 dihapus (tak pernah teruji, nol perubahan perilaku); (c) Monte Carlo TIDAK LAGI memakai data in-sample saat OOS <5 trade — `mc_prob=0.0` jujur.
+- **3 celah paritas** dari audit yang sama identik dengan antrian riset yang sudah ada → digabung ke RN-004 (R-9/R-5/R-10), tidak diduplikasi.
+- **158 tes hijau + self-test PASS.**
+
 ## v4.9.3 — Audit Baris-Per-Baris Kedua: 9 Bug Nyata Diperbaiki (semua terverifikasi ke kode)
 
 - Audit eksternal kedua (membaca bot.py baris demi baris) diverifikasi klaim-per-klaim. **9 bug terbukti & diperbaiki** (15 tes baru mengunci masing-masing):

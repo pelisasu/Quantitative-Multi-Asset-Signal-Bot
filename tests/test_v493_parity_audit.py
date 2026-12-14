@@ -67,10 +67,12 @@ def test_replay_max_hold_closes_at_market():
     # SL 90 / TP 110 tidak pernah tersentuh (H/L = 100.5/99.5) -> tanpa timeout: None
     assert bot._replay_signal_manual(df, "2026-01-01T00:00:00+00:00", "BUY",
                                      100.0, 90.0, 110.0, instrument="XAUUSD") is None
-    # dgn max_hold_bars=5 -> ditutup di close bar ke-6 (~100.0) => R ~ 0
+    # v4.9.4 (BUG#4): timeout di bar ke-N (bukan N+1), SETELAH cek SL/TP bar itu,
+    # dgn slip + clamp ke SL. Bar ke-5 close ~100.0, ex = max(100.0-0.175-0.15, 90-0.15)
+    # = 99.675 -> R = (99.675-100)/10 = -0.0325
     r = bot._replay_signal_manual(df, "2026-01-01T00:00:00+00:00", "BUY",
                                   100.0, 90.0, 110.0, instrument="XAUUSD", max_hold_bars=5)
-    assert r is not None and abs(r) < 0.05
+    assert r is not None and abs(r - (-0.0325)) < 0.005
 
 
 def test_replay_uses_instrument_costs():

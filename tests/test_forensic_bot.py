@@ -768,7 +768,9 @@ class V485ForensicAuditTests(unittest.TestCase):
         self.assertTrue(st["fail_closed"])
         self.assertTrue(st["blackout"])
 
-    def test_news_gate_status_mode_none_is_not_stale(self):
+    def test_news_gate_status_mode_none_is_stale_v494(self):
+        # v4.9.4 (BUG#3b): mode "none" (tanpa kalender sama sekali) kini dianggap
+        # stale — bot tanpa pelindung berita tidak boleh dianggap sehat.
         bot._NEWS_FALLBACK.update({"mode": "none", "age_h": 999.0})
         bot.NEWS_STALE_BLOCK = False
         orig_fetch = bot.fetch_news_events
@@ -779,7 +781,7 @@ class V485ForensicAuditTests(unittest.TestCase):
             bot.fetch_news_events = orig_fetch
         self.assertEqual(st["mode"], "none")
         self.assertIsNone(st["age_h"])
-        self.assertFalse(st["stale"])
+        self.assertTrue(st["stale"])
 
     def test_signal_message_contains_hard_expiry_line(self):
         sig = {
@@ -896,7 +898,7 @@ class V486ForensicAuditTests(unittest.TestCase):
             self.assertEqual(r.stdout.strip(), "", f"artefak warisan masih dilacak: {legacy}")
 
     def test_bot_version_v487(self):
-        self.assertEqual(bot.BOT_VERSION, "v4.9.3")
+        self.assertEqual(bot.BOT_VERSION, "v4.9.4")
 
     def test_news_cache_write_back_to_state_db(self):
         # v4.8.7 (adopsi hardening): fetch sukses -> kaliber ditulis ke state DB,
@@ -1240,13 +1242,17 @@ class V490eInternalDoctorTests(unittest.TestCase):
         self.assertIn("SEHAT", out[0])
         conn.close()
 
-    def test_stale_news_cache_purged(self):
+    def test_stale_news_cache_retained_v494(self):
+        # v4.9.4 (BUG#3a): doktor TIDAK lagi menghapus news_cache — feed FF adalah
+        # kalender mingguan, cache 50j masih memuat jadwal sisa minggu; menghapusnya
+        # saat feed gagal menjatuhkan gate ke mode "none" (tanpa pelindung berita).
         conn = self._fresh_db()
         old = time.time() - 50 * 3600.0
-        bot.state_set(conn, "news_cache", json.dumps({"ts": old, "events": [{"ts": "x", "title": "y"}]}))
+        raw = json.dumps({"ts": old, "events": [{"ts": "x", "title": "y"}]})
+        bot.state_set(conn, "news_cache", raw)
         out = bot.run_internal_doctor(conn)
-        self.assertTrue(any("berita" in l for l in out))
-        self.assertEqual(bot.state_get(conn, "news_cache"), "")  # obat diterapkan
+        self.assertTrue(any("berita" in l for l in out))  # peringatan tetap muncul
+        self.assertEqual(bot.state_get(conn, "news_cache"), raw)  # cache DIPERTAHANKAN
         conn.close()
 
     def test_stalled_shadow_ts_reset(self):
