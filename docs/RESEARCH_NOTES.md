@@ -211,3 +211,46 @@ detail bukti baris). Catatan keputusan teknis yang tidak terlihat di README:
 - 158 tes hijau + self-test PASS.
 - Antrian riset aktif: R-9 + R-5 (dieksekusi bersama, terbesar), R-10, R-11, C1,
   R-1..R-4, R-6..R-8.
+
+---
+
+## RN-005 — Tindak Lanjut Audit Keempat (2026-12-14, bot.py v4.9.4 → v4.9.5)
+
+Audit keempat: 3 edge-case operasional + 4 celah paritas/statistik. **Semua klaim
+terverifikasi ke baris kode.** Yang diperbaiki langsung di v4.9.5 (lihat README);
+yang mengubah kalkulasi produksi masuk antrian di bawah.
+
+### Diperbaiki langsung (aman, bukan perubahan kalkulasi produksi)
+1. Urutan run_audit: monitor sebelum rem risiko.
+2. Retry: posisi CLOSED → expired; drift live > 0.30×SL → expired (harga
+   tak tersedia → fail-open).
+3. spot_calibrate: fallback live ticker Binance/Kraken saat forming bar belum
+   terbit (awal jam); _fetch_spot_xau cache TTL 15 detik.
+4. Sesi 5-lapis dari waktu bar; eatr dead code dihapus.
+5. Mitigasi OB di analyze_xau_5layer_df = salinan persis aturan mesin backtest
+   (evaluate_bar_pair_arrays) — ini PARITAS, bukan fitur baru: mesin backtest
+   sudah menolak OB termitigasi sejak lama; live yang tertinggal.
+6. Stress 2× pada OOS stitched per fold (committee + run_calibration). Kunci
+   state `stress_pf_2x` TIDAK di-rename (artefak state), hanya maknanya kini
+   OOS-murni. Efek: gate lebih ketat; saat ini tidak ada config ENABLED →
+   dampak operasional nol.
+7. strong_stitched_oos: oos_passes >= max(2, min_passes_req) saat n_folds >= 3.
+8. Shadow forward-only saat reset versi (eff_since = since_ts) — C1 TERTUTUP.
+
+### Antrian riset (mengubah kalkulasi produksi — lantai penuh)
+- **R-9a (diperkuat): modifikasi sl_ref 1.30× di evaluate_signal.** Terkonfirmasi:
+  tp1/tp2/tp3 dihitung SEBELUM sl digeser → R:R live menyusut vs kalibrasi; di
+  saldo $1.853,10 pelebaran SL 30% hampir pasti menembus overshoot 1.5× dan
+  sinyal dibunuh calc_lot. Keputusan (a) hapus sl_ref modification (paritas 100%)
+  atau (b) geser tp2 proporsional + masukkan aturan yang sama ke kalibrasi —
+  diputuskan lewat uji R-9, bukan tambal cepat.
+- **R-5 (terbesar): live_sizing di backtest_mtf_fast** — param `live_sizing`
+  memakai ACCOUNT balance + calc_lot + penolakan overshoot 1.5×; sl_grid 2.6 yang
+  sering ditolak live akan jatuh sendiri di kalibrasi. Dieksekusi bersama R-9.
+- **R-9b: verifikasi historis 5 filter live** (5-layer, DXY, DFII10, BTC impulse):
+  DFII10 sudah ada _fred_series; 5-layer memakai df yang sudah ada — ukur dampak
+  PF empiris sebelum mempertahankan filter, jangan sekadar membuang sinyal.
+
+### Status setelah v4.9.5
+- 171 tes hijau + self-test PASS. CI push hijau.
+- Antrian aktif: R-9a + R-5 (bersama), R-9b, R-10, R-11, R-1..R-4, R-6..R-8.

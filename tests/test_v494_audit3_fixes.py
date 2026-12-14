@@ -191,7 +191,7 @@ def _retry_conn():
     conn = sqlite3.connect(":memory:")
     conn.execute(
         "CREATE TABLE signals (id INTEGER PRIMARY KEY, ts TEXT, instrument TEXT, "
-        "mode TEXT, message TEXT, notified INTEGER DEFAULT 0)"
+        "mode TEXT, message TEXT, signal_id TEXT, entry REAL, sl REAL, notified INTEGER DEFAULT 0)"
     )
     return conn
 
@@ -257,4 +257,4 @@ def test_paxg_history_target_extended():
 
 # ---------------- versi ----------------
 def test_version_v494():
-    assert bot.BOT_VERSION == "v4.9.4"
+    assert bot.BOT_VERSION == "v4.9.5"

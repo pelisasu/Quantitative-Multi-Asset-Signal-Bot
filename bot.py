@@ -60,7 +60,7 @@ except Exception:
 # ==============================================================================
 # CENTRAL CONFIG
 # ==============================================================================
-BOT_VERSION = "v4.9.4"
+BOT_VERSION = "v4.9.5"
 # v4.9.1: jurnal OP Pribadi (Revo Analyst) — dibaca audit utk laporan untung/rugi gabungan
 ANALYST_JOURNAL_PATH = Path(__file__).resolve().parent / "analyst_journal.jsonl"
 
@@ -498,7 +498,16 @@ def _goldapi_parse(data: Any) -> Optional[Dict[str, float]]:
     return None
 
 
+_SPOT_XAU_CACHE: Dict[str, Any] = {"data": None, "ts": 0.0}
+
+
 def _fetch_spot_xau(timeout: int = 8) -> Optional[Dict[str, float]]:
+    # v4.9.5 (audit #4 #3): cache TTL 15 detik — satu siklus evaluate_signal bisa
+    # memanggil ini dari _fetch_from_src (spot_calibrate) DAN fetch_live_microstructure;
+    # tanpa cache, feed Swissquote dipukul dua kali percuma.
+    now_s = time.time()
+    if _SPOT_XAU_CACHE["data"] is not None and (now_s - float(_SPOT_XAU_CACHE["ts"])) < 15.0:
+        return dict(_SPOT_XAU_CACHE["data"])
     try:
         r = requests.get(
             "https://forex-data-feed.swissquote.com/public-quotes/bboquotes/instrument/XAU/USD",
@@ -507,7 +516,8 @@ def _fetch_spot_xau(timeout: int = 8) -> Optional[Dict[str, float]]:
         if r.ok:
             q = _swissquote_parse(r.json())
             if q:
-                return q
+                _SPOT_XAU_CACHE["data"], _SPOT_XAU_CACHE["ts"] = q, now_s
+                return dict(q)
     except Exception:
         pass
     try:
@@ -518,7 +528,8 @@ def _fetch_spot_xau(timeout: int = 8) -> Optional[Dict[str, float]]:
         if r.ok:
             q = _goldapi_parse(r.json())
             if q:
-                return q
+                _SPOT_XAU_CACHE["data"], _SPOT_XAU_CACHE["ts"] = q, now_s
+                return dict(q)
     except Exception:
         pass
     return None
@@ -1037,9 +1048,24 @@ def _fetch_from_src(
         df_ent = sanitize_and_drop_unclosed(df_ent, tf["entry"], tf["entry_sec"], min_ent, instrument, check_stale)
         # FIX #3a: kalibrasi basis PAXG->Spot hanya untuk eksekusi live (tidak menggeser bar backtest historis)
         if df_ent is not None and not history and src.get("spot_calibrate") and instrument == "XAUUSD":
+            # v4.9.5 (audit #4 #3): tepat di awal jam bursa kadang belum menerbitkan
+            # forming bar — jangan buang kalibrasi; pakai live ticker PAXG (mid)
+            # sebagai basis offset agar drift guard tetap akurat.
+            if _raw_last_close is None:
+                try:
+                    _q = None
+                    if src["type"] == "paxg":
+                        _q = _fetch_binance_quote(src["symbol"])
+                    elif src["type"] == "kraken":
+                        _q = _fetch_kraken_quote(src["symbol"])
+                    if _q is not None:
+                        _raw_last_close = float(_q[0])
+                        logging.info(f"[spot-cal] {instrument} {src['name']}: basis dari live ticker (forming bar belum tersedia)")
+                except Exception:
+                    pass
             spot = _fetch_spot_xau()
             if spot and spot.get("mid") and _raw_last_close is None:
-                logging.info(f"[spot-cal] {instrument} {src['name']}: bar berjalan tidak tersedia -> kalibrasi DILEWATI (hindari offset dari bar basi)")
+                logging.info(f"[spot-cal] {instrument} {src['name']}: bar berjalan & ticker tak tersedia -> kalibrasi DILEWATI (hindari offset dari bar basi)")
             if spot and spot.get("mid") and _raw_last_close is not None:
                 off = round(float(spot["mid"]) - _raw_last_close, 2)
                 cap = 0.005 * float(spot["mid"])
@@ -2029,7 +2055,6 @@ def analyze_xau_5layer_df(
     adx = float(htf_a["adx14"][-1]) if math.isfinite(htf_a["adx14"][-1]) else 15.0
     er = float(htf_a["er20"][-1]) if math.isfinite(htf_a["er20"][-1]) else 0.2
     hatr = float(htf_a["atr14"][-1]) if math.isfinite(htf_a["atr14"][-1]) else 5.0
-    eatr = float(ent_a["atr14"][-1]) if math.isfinite(ent_a["atr14"][-1]) else 2.0
     ersi = float(ent_a["rsi14"][-1]) if math.isfinite(ent_a["rsi14"][-1]) else 50.0
     cur_px = float(ent_a["Close"][-1])
 
@@ -2071,15 +2096,24 @@ def analyze_xau_5layer_df(
     for idx in range(max(2, len(df_htf) - 24), len(df_htf) - 2):
         o_i, h_i, l_i, c_i = float(htf_a["Open"][idx]), float(htf_a["High"][idx]), float(htf_a["Low"][idx]), float(htf_a["Close"][idx])
         c_nxt = float(htf_a["Close"][idx + 1])
+        # v4.9.5 (audit #4): cek MITIGASI OB — paritas dgn evaluate_bar_pair_arrays
+        # (mesin backtest sudah menolak OB yang ditembus balik; live belum).
+        # OB yang sudah jebol tidak sah sebagai zona aktif & tidak boleh menarik sl_ref.
         if bias == "BULLISH" and c_i < o_i and (c_nxt - h_i) >= 0.8 * eff_hatr:
-            ob_txt = f"BULL_OB [{l_i:.2f}-{h_i:.2f}]"
-            sl_ref = round(min(sl_ref, l_i - 0.25 * eff_hatr), 2)
+            if float(np.min(htf_a["Close"][idx + 1:])) >= l_i:
+                ob_txt = f"BULL_OB [{l_i:.2f}-{h_i:.2f}]"
+                sl_ref = round(min(sl_ref, l_i - 0.25 * eff_hatr), 2)
         elif bias == "BEARISH" and c_i > o_i and (l_i - c_nxt) >= 0.8 * eff_hatr:
-            ob_txt = f"BEAR_OB [{l_i:.2f}-{h_i:.2f}]"
-            sl_ref = round(max(sl_ref, h_i + 0.25 * eff_hatr), 2)
+            if float(np.max(htf_a["Close"][idx + 1:])) <= h_i:
+                ob_txt = f"BEAR_OB [{l_i:.2f}-{h_i:.2f}]"
+                sl_ref = round(max(sl_ref, h_i + 0.25 * eff_hatr), 2)
 
-    ny = now_utc().astimezone(NY_TZ)
-    ldn = now_utc().astimezone(LDN_TZ)
+    # v4.9.5 (audit #4): sesi menggambarkan WAKTU BAR yang dianalisa (close bar
+    # terakhir), bukan jam sistem — label jujur utk bar yang baru ditutup dan
+    # tetap benar saat audit/replay.
+    _bar_close_dt = pd.Timestamp(df_ent.index[-1]) + pd.Timedelta(seconds=int(TIMEFRAMES[mode]["entry_sec"]))
+    ny = _bar_close_dt.tz_convert(NY_TZ)
+    ldn = _bar_close_dt.tz_convert(LDN_TZ)
     # v4.9.3 (audit A3): Python weekday() -> Sabtu=5, Minggu=6. Kondisi lama `>= 5`
     # menutup SELURUH hari Minggu (klausa Minggu<18:00 jadi dead code) sehingga pasar
     # yang sudah buka Minggu 18:00+ NY salah dilabeli tutup dan memblokir sinyal.
@@ -2778,11 +2812,19 @@ def run_committee_calibration(mode: str = "SWING") -> None:
             try:
                 GLOBAL["spread_pts"][inst] = base_spread_cal * 2.0
                 GLOBAL["slippage_pts"][inst] = base_slip_cal * 2.0
-                stress_r = backtest_mtf_fast(ent_a, ent_open_ts, fam_caches[vname], inst, mode, slm, tpm, min_trades=1, start_idx=80, end_idx=n_ent)
+                # v4.9.5 (audit #4 #3.1): stress 2x kini diukur pada OOS STITCHED per
+                # fold — dulu full range (mayoritas in-sample) menyembunyikan strategi
+                # yang sudah negatif di OOS murni saat biaya digandakan.
+                _stress_oos_r: List[float] = []
+                for _is_end, _oos_end in folds:
+                    _sr = backtest_mtf_fast(ent_a, ent_open_ts, fam_caches[vname], inst, mode, slm, tpm, min_trades=1, start_idx=_is_end, end_idx=_oos_end)
+                    _stress_oos_r.extend(_sr["trades_r"])
             finally:
                 GLOBAL["spread_pts"][inst] = base_spread_cal
                 GLOBAL["slippage_pts"][inst] = base_slip_cal
-            stress_pf = float(stress_r["profit_factor"])
+            _sgw = sum(r for r in _stress_oos_r if r > 0)
+            _sgl = abs(sum(r for r in _stress_oos_r if r < 0))
+            stress_pf = (_sgw / (_sgl + 1e-8)) if _stress_oos_r else 0.0
             # v4.9.4 (audit #3 BUG#8c): MC in-sample DILARANG. OOS <5 trade ->
             # mc_prob=0.0 jujur (tak layak dinilai), bukan angka dari data in-sample.
             if len(stitched_oos_r) >= 5:
@@ -2923,11 +2965,18 @@ def run_calibration(mode: str = "SWING", plot_chart: bool = True) -> None:
         try:
             GLOBAL["spread_pts"][inst] = base_spread_cal * 2.0
             GLOBAL["slippage_pts"][inst] = base_slip_cal * 2.0
-            stress_r = backtest_mtf_fast(ent_a, ent_open_ts, sig_caches[th], inst, mode, slm, tpm, min_trades=1, start_idx=80, end_idx=n_ent)
+            # v4.9.5 (audit #4 #3.1): stress 2x pada OOS STITCHED per fold,
+            # bukan full range yang didominasi in-sample (lihat committee di atas).
+            _stress_oos_r: List[float] = []
+            for _is_end, _oos_end in folds:
+                _sr = backtest_mtf_fast(ent_a, ent_open_ts, sig_caches[th], inst, mode, slm, tpm, min_trades=1, start_idx=_is_end, end_idx=_oos_end)
+                _stress_oos_r.extend(_sr["trades_r"])
         finally:
             GLOBAL["spread_pts"][inst] = base_spread_cal
             GLOBAL["slippage_pts"][inst] = base_slip_cal
-        stress_pf = float(stress_r["profit_factor"])
+        _sgw = sum(r for r in _stress_oos_r if r > 0)
+        _sgl = abs(sum(r for r in _stress_oos_r if r < 0))
+        stress_pf = (_sgw / (_sgl + 1e-8)) if _stress_oos_r else 0.0
         # v4.9.4 (audit #3 BUG#8c): MC in-sample DILARANG. OOS <5 trade ->
         # mc_prob=0.0 jujur (tak layak dinilai), bukan angka dari data in-sample.
         if len(stitched_oos_r) >= 5:
@@ -2941,8 +2990,12 @@ def run_calibration(mode: str = "SWING", plot_chart: bool = True) -> None:
             if (stitched_oos_pf >= 1.35 and mc_prob >= 0.70 and stress_pf >= 1.10)
             else int(GLOBAL["bt_min_oos_trades"])
         )
+        # v4.9.5 (audit #4 #3.2): jalur "strong" tidak lagi cukup 1 fold lulus —
+        # wajib >=2 fold (atau min_passes_req bila lebih ketat) saat folds >=3,
+        # agar satu periode tren ekstrem tidak meloloskan strategi.
+        _oos_pass_req = max(2, min_passes_req) if n_folds >= 3 else min_passes_req
         strong_stitched_oos = (
-            (oos_passes >= 1)
+            (oos_passes >= _oos_pass_req)
             and (len(stitched_oos_r) >= 12)
             and (stitched_oos_pf >= 1.65)
             and (full_r["profit_factor"] >= 1.35)
@@ -3218,10 +3271,11 @@ def retry_pending_notifications(conn: sqlite3.Connection) -> None:
     if not (TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID) and not DISCORD_WEBHOOK_URL:
         return
     rows = conn.execute(
-        "SELECT id, ts, instrument, mode, message FROM signals WHERE notified=0 ORDER BY id DESC LIMIT 10"
+        "SELECT id, ts, instrument, mode, message, signal_id, entry, sl FROM signals "
+        "WHERE notified=0 ORDER BY id DESC LIMIT 10"
     ).fetchall()
     now_dt = now_utc()
-    for sid, ts_str, inst, mode, msg in rows:
+    for sid, ts_str, inst, mode, msg, sig_id, sig_entry, sig_sl in rows:
         # v4.9.4 (audit #3 BUG#7): batas umur retry = umur valid sinyal per mode
         # (sebelumnya 30 menit flat — LEBIH TUA dari umur valid SCALPING 18 menit),
         # plus tahan pengiriman saat news/rollover blackout. Sinyal lewat umur
@@ -3240,6 +3294,32 @@ def retry_pending_notifications(conn: sqlite3.Connection) -> None:
                 continue  # tahan selama blackout; cek umur di atas yang menandai expired
         except Exception:
             pass
+        # v4.9.5 (audit #4 #2): jangan kirim ulang sinyal yang posisinya SUDAH
+        # tertutup (basi), dan cek drift harga live vs entry sebelum mengirim.
+        try:
+            _ot = conn.execute(
+                "SELECT status FROM open_trades WHERE signal_id=? LIMIT 1", (sig_id,)
+            ).fetchone() if sig_id else None
+            if _ot and str(_ot[0]) != "OPEN":
+                conn.execute("UPDATE signals SET notified=-1 WHERE id=?", (sid,))
+                conn.commit()
+                logging.info(f"[retry] sinyal #{sid} posisi sudah {_ot[0]} -> notified=-1")
+                continue
+        except Exception:
+            pass
+        try:
+            _micro = fetch_live_microstructure(str(inst), use_cache=True)
+            _px = float(_micro.get("price") or 0.0)
+            _sl_dist = abs(float(sig_entry) - float(sig_sl)) if (sig_entry is not None and sig_sl is not None) else 0.0
+            if _px > 0 and _sl_dist > 0:
+                _drift = abs(_px - float(sig_entry)) / _sl_dist
+                if _drift > float(MAX_ENTRY_DRIFT_FRAC):
+                    conn.execute("UPDATE signals SET notified=-1 WHERE id=?", (sid,))
+                    conn.commit()
+                    logging.info(f"[retry] sinyal #{sid} drift {_drift*100:.1f}% > {float(MAX_ENTRY_DRIFT_FRAC)*100:.0f}% SL -> expired")
+                    continue
+        except Exception:
+            pass  # harga live tak tersedia -> fail-open (umur & blackout sudah lolos)
         tg_ok, dc_ok = _notify_all(msg)
         if tg_ok or dc_ok:
             conn.execute("UPDATE signals SET notified=1 WHERE id=?", (sid,))
@@ -4076,11 +4156,12 @@ def run_shadow_evaluation(conn: sqlite3.Connection, preloaded_data: Optional[Dic
                 tp_mult = float(cfg.get("tp_override", base_tp))
                 sl_mult = float(cfg.get("sl_override", base_sl))
                 sc = precompute_signals_for_threshold(htf_a, htf_sh, htf_sl, htf_close_ts, ent_a, ent_close_ts, ent_dts, inst, mode, th)
-                has_rows = conn.execute(
-                    "SELECT 1 FROM shadow_signals WHERE instrument=? AND mode=? AND strategy=? LIMIT 1",
-                    (inst, mode, strat),
-                ).fetchone()
-                eff_since = since_ts if has_rows else 0.0
+                # v4.9.5 (audit #4 / C1): reset versi TIDAK lagi menanam histori masa
+                # lalu sbg hasil shadow — sebelumnya eff_since=0.0 saat tabel kosong
+                # membuat ratusan bar historis masuk sbg "hasil shadow" (backfill,
+                # bukan forward). Kini MURNI forward: window since_ts (sejak
+                # last_shadow_ts / 48 jam terakhir) berlaku juga saat tabel kosong.
+                eff_since = since_ts
                 line = _shadow_eval_cache(
                     conn, inst, mode, strat, sc, df_ent, ent_a, ent_dts, ent_open_ts,
                     sl_mult, tp_mult, eff_since, spr, slp, now_iso, base_pf,
@@ -4317,24 +4398,24 @@ def run_pl_report(conn: sqlite3.Connection) -> List[str]:
 
 def run_audit(conn: sqlite3.Connection) -> None:
     logging.info("[audit] forensic audit start")
+    # v4.9.5 (audit #4 #1): monitor HARUS di baris paling atas. Rem risiko
+    # (check_circuit_breaker / update_weekly_lock / early_warning_update) membaca
+    # tabel open_trades — jika posisi baru saja kena SL/TP2, tanpa monitor dulu
+    # mereka membaca status BASI hingga run berikutnya.
+    # v4.9.4 (audit #3 BUG#1 KRITIS): audit berbasis POSISI TERTUTUP sejak audit
+    # terakhir, bukan ts sinyal — sinyal SWING yang masih OPEN saat audit tidak
+    # pernah teraudit selamanya. Kini audit posisi closed_ts > since (r_result
+    # dari monitor = paritas live spread/slip/fee, lebih otoritatif dari replay).
+    try:
+        monitor_open_trades(conn)
+    except Exception as e:
+        logging.warning(f"[audit] monitor_open_trades gagal: {e}")
     check_circuit_breaker(conn)
     update_weekly_lock(conn)
     hibernating = hibernation_active(conn)
 
     run_daily_calibration_if_due(conn)
     early_warning_update(conn)
-
-    # v4.9.4 (audit #3 BUG#1 KRITIS): audit berbasis POSISI TERTUTUP sejak audit
-    # terakhir, bukan ts sinyal. Sebelumnya sinyal SWING yang masih OPEN saat
-    # audit dijalankan selalu replay -> None -> dilewati, sementara last_audit_ts
-    # tetap dimajukan — sinyal itu TIDAK PERNAH teraudit selamanya (WR/PF/decay
-    # buta terhadap mayoritas trade SWING). Kini: monitor_open_trades() dipanggil
-    # dulu agar status segar, lalu audit posisi closed_ts > since (r_result dari
-    # monitor = hasil paritas live spread/slip/fee — lebih otoritatif dari replay).
-    try:
-        monitor_open_trades(conn)
-    except Exception as e:
-        logging.warning(f"[audit] monitor_open_trades gagal: {e}")
     last = state_get(conn, "last_audit_ts")
     since_iso = last or (now_utc() - timedelta(days=7)).strftime("%Y-%m-%dT%H:%M:%SZ")
     rows = conn.execute(

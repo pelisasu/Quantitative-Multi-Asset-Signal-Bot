@@ -279,6 +279,20 @@ jauh lebih buruk (slippage, eksekusi telat), angka audit akan menunjukkannya.
 - Uji live 2026-12-14 (data asli): bias BEARISH + momentum BEAR, skor 55, tanpa
   trigger → keputusan "diam". 101 tes total hijau (12 tes baru khusus analyst).
 
+## v4.9.5 — Audit Keempat: 3 Edge-Case Operasional + 3 Penguatan Statistik (semua klaim terverifikasi)
+
+- Audit eksternal keempat atas v4.9.4 diverifikasi klaim-per-klaim. **Semua klaim TERKONFIRMASI**; yang aman diperbaiki langsung, yang mengubah kalkulasi produksi masuk antrian riset (RN-005):
+  1. **Urutan run_audit()** — `monitor_open_trades()` kini di baris PALING ATAS, sebelum rem risiko (circuit breaker / weekly lock / early warning membaca status posisi yang segar, bukan basi).
+  2. **Retry makin ketat** — sinyal yang posisinya SUDAH tertutup → `notified=-1` (basi); harga live sudah geser > 0.30× SL (`MAX_ENTRY_DRIFT_FRAC`) → expired; harga tak tersedia → fail-open (umur & blackout sudah lolos).
+  3. **Kalibrasi offset PAXG tahan “awal jam”** — saat forming bar belum terbit, offset kini memakai live ticker Binance/Kraken (fungsi sudah ada di kode); `_fetch_spot_xau()` diberi cache TTL 15 detik agar feed Swissquote tidak dipukul dua kali per siklus.
+  4. **Sesi 5-lapis dari waktu BAR** (close bar terakhir), bukan jam sistem — label jujur untuk bar yang dianalisa dan tetap benar saat replay/audit; dead code `eatr` dihapus.
+  5. **Mitigasi OB = paritas penuh dgn mesin backtest** — `analyze_xau_5layer_df()` kini menolak OB yang sudah ditembus balik (close kembali melewati zona), persis aturan `evaluate_bar_pair_arrays()`; OB jebol tidak lagi menarik `sl_ref`.
+  6. **Stress 2× pada OOS STITCHED** — dulu dihitung di full range (mayoritas in-sample) sehingga strategi yang sudah negatif di OOS murni saat biaya 2× bisa lolos; kini per fold lalu digabung (committee + run_calibration).
+  7. **`strong_stitched_oos` wajib ≥2 fold lulus** saat folds ≥3 — satu periode tren ekstrem tidak lagi meloloskan strategi lewat 1 fold.
+  8. **Shadow murni forward** — reset versi tidak lagi menanam histori masa lalu sebagai “hasil shadow” (`eff_since = since_ts` juga saat tabel kosong; menutup C1).
+- **Masuk antrian riset RN-005** (mengubah kalkulasi produksi, wajib lantai docs→uji→shadow→produksi): modifikasi `sl_ref` 1.30× yang menyusutkan R:R live vs kalibrasi (= R-9), model `live_sizing` $1.853,10 + floor 0.01 + overshoot 1.5× di backtest (= R-5), dan verifikasi historis 5 filter live (= R-9).
+- **171 tes hijau + self-test PASS.**
+
 ## v4.9.4 — Audit Baris-Per-Baris Ketiga: 8 Bug Terverifikasi Diperbaiki
 
 - Audit eksternal ketiga atas v4.9.3 diverifikasi klaim-per-klaim ke baris kode. **8 dari 8 bug terbukti & diperbaiki** (22 tes baru mengunci masing-masing):
