@@ -131,8 +131,10 @@ class SafetyInvariantTests(unittest.TestCase):
         self.assertFalse(bot.validate_price_order(bad_buy))
         self.assertFalse(bot.validate_price_order(bad_sell))
 
-    def test_scalping_structurally_disabled_by_default(self):
-        self.assertFalse(bot.ENABLE_SCALPING)
+    def test_scalping_flag_is_kill_switch_default_on(self):
+        # v4.9.7 (audit #6 #8): flag = kill-switch, kelayakan diputuskan kalibrasi
+        # (WF+MC+stress). Default ON; tetap bisa dimatikan via env BOT_ENABLE_SCALPING=0.
+        self.assertTrue(bot.ENABLE_SCALPING)
 
     def test_weekend_gap_blackout_monday_and_sunday(self):
         sun_1900_ny = datetime(2026, 12, 13, 19, 0, tzinfo=bot.NY_TZ).astimezone(timezone.utc)
@@ -795,8 +797,8 @@ class V485ForensicAuditTests(unittest.TestCase):
         msg = bot.format_signal_message(sig)
         # SWING: bar 09:00Z + 90 mnt = 10:30Z = 17:30 WIB
         self.assertIn("Berlaku s/d:", msg)
-        self.assertIn("2026-12-11T10:30:00Z", msg)
-        self.assertIn("17:30 WIB", msg)
+        self.assertIn("2026-12-11T11:30:00Z", msg)  # v4.9.7: expiry dari BAR CLOSE (09:00 + 1h + 90m)
+        self.assertIn("18:30 WIB", msg)  # v4.9.7: 11:30Z = 18:30 WIB
         self.assertIn("batas keras 90 mnt", msg)
 
     def test_signal_message_expiry_survives_bad_bar_ts(self):
@@ -898,7 +900,7 @@ class V486ForensicAuditTests(unittest.TestCase):
             self.assertEqual(r.stdout.strip(), "", f"artefak warisan masih dilacak: {legacy}")
 
     def test_bot_version_v487(self):
-        self.assertEqual(bot.BOT_VERSION, "v4.9.6")
+        self.assertEqual(bot.BOT_VERSION, "v4.9.7")
 
     def test_news_cache_write_back_to_state_db(self):
         # v4.8.7 (adopsi hardening): fetch sukses -> kaliber ditulis ke state DB,

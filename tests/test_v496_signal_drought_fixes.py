@@ -72,12 +72,14 @@ def test_base_risk_unchanged():
 
 
 # ---------------- fakta "kenapa belum ada sinyal" terdokumentasi ----------------
-def test_scalping_flag_default_off():
-    assert bot.ENABLE_SCALPING is False  # scalping_off=552 di reject_counts
+def test_scalping_flag_now_kill_switch_default_on():
+    # v4.9.7: flag = kill-switch (default ON); kelayakan instrumen tetap oleh kalibrasi.
+    # Faktorial lama scalping_off=552 di reject_counts menjadi sejarah.
+    assert bot.ENABLE_SCALPING is True
 
 
 def test_version_v496():
-    assert bot.BOT_VERSION == "v4.9.6"
+    assert bot.BOT_VERSION == "v4.9.7"
 
 
 # ---------------- v4.9.6b hotfix: KeyError 'INTRADAY' di briefing 5 lapis ----------------

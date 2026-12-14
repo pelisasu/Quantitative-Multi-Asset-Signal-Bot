@@ -323,3 +323,42 @@ Sumber: layar Specification XAUUSD MT5 Headway (pemilik kirim).
   v4.9.5 #4 terjaga).
 - Tes regresi: label 3 gaya tak crash; tanpa lookup TIMEFRAMES[mode] di fungsi;
   infer interval terverifikasi. 181 tes hijau + self-test PASS.
+
+
+## RN-007 — Tindak Lanjut Audit Keenam (2026-12-14, bot.py v4.9.6 → v4.9.7)
+
+### Vonis 8 klaim
+1. "lot-floor membunuh ~95% sinyal" — DIBANTAH: reject_counts risk=0 (scalping_off
+   600 / disabled 251 saat verifikasi). Matematikanya benar, penyebabnya salah.
+1b. Kontradiksi correlation_cap_ok — NYATA: cap bucket 1.00% (< per-trade max
+   efektif 1.125%) menolak trade pertama yang sah. FIX: cap 1.15% — paritas dgn
+   envelope pemilik, bukan pelonggaran (2 posisi sebucket tetap mustahil).
+2. ruang_atr=0 pada BREAKOUT — NYATA (latent, XAUUSD SWING disabled saat ini):
+   tp_ref = ekstrem 25-bar; harga breakout = di luar ekstrem → ruang 0 → gate
+   membunuh ~semua BREAKOUT. FIX: proyeksi target 1× leg di luar ekstrem.
+3. Umur sinyal dari bar OPEN — NYATA: cron :32 menilai bar 1h dgn umur-from-open
+   92 mnt > 90 → SWING selalu stale-skip di run kedua; delay Actions 1-10 mnt
+   mematikan SCALPING di batas 18 mnt. FIX: `_signal_age_min` dari BAR CLOSE;
+   display "Berlaku s/d" ikut dikoreksi.
+4. api.binance.com 451 (runner US) — NYATA. FIX: fallback data-api.binance.vision
+   (klines + bookTicker). SCALPING tanpa paxg/kraken/CME/spot-cal — NYATA. FIX:
+   helper `_finalize_xau_entry_df` dipakai kedua cabang (paritas penuh).
+5. Longgarkan kondisi strategi (14 AND pullback, body_ratio 0.42, sq_ratio 0.90,
+   blocked_by_htf_sh) — klaim masuk akal tapi mengubah hasil kalibrasi → ANTRIAN
+   RISET (R-13), bukan patch. Harus lewat lantai penuh.
+6. "Kalibrasi mematikan semua instrumen" — BENAR, BY DESIGN (gerbang WF+MC+stress
+   jujur). Bukan bug.
+7. Paritas 5-filter live vs backtest — SUDAH tercatat RN-005 R-9b.
+8. Flag scalping — kebijakan direvisi: flag = kill-switch default ON; kelayakan
+   instrumen tetap diputuskan kalibrasi. XAUUSD:SCALPING (oos_pf 1.94, n=8) &
+   BTCUSD:SCALPING (oos_pf 3.1, n=19, mc 0.988) enabled=True — status PRELIMINER
+   diumumkan jujur ke pemilik; weekly-lock/hibernasi/heat tetap aktif.
+
+### REJECT TOTAL
+Rewrite v5.0.0 (134 KB) DITOLAK: mengubah rem risiko pemilik (overshoot 2.5×,
+cap 2%/trade, heat 4%, weekly lock 4.5%) dan membuang seluruh riwayat perbaikan
+teraudit. Prinsip: audit boleh menunjuk luka; penggantian tubuh bukan obat.
+
+### Status
+- 194 tes hijau + self-test PASS. CI push wajib hijau.
+- Antrian baru: R-13 (ablasi kondisi strategi #5), NAS100 jam tutup 15:45 NY (minor).

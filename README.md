@@ -279,6 +279,23 @@ jauh lebih buruk (slippage, eksekusi telat), angka audit akan menunjukkannya.
 - Uji live 2026-12-14 (data asli): bias BEARISH + momentum BEAR, skor 55, tanpa
   trigger → keputusan "diam". 101 tes total hijau (12 tes baru khusus analyst).
 
+## v4.9.7 — Audit Keenam: 4 Bug Nyata Diperbaiki, 1 Klaim Dibantah Data, Rewrite v5.0.0 DITOLAK
+
+- Audit eksternal keenam mengirim 8 klaim penyebab "0 sinyal" + **rewrite total bot.py "v5.0.0" (134 KB)**. Vonis klaim-per-klaim (diverifikasi ke kode asli + data state):
+  | # | Klaim | Vonis | Tindakan |
+  |---|---|---|---|
+  | 1 | lot-floor membunuh ~95% sinyal | **DIBANTAH** (risk=0 di reject_counts) | — |
+  | 1b | bucket-cap 1.00% < per-trade overshoot 1.125% → kontradiksi | **NYATA** | cap 1.15% (paritas envelope; 2 posisi sebucket tetap terkunci) |
+  | 2 | ruang_atr=0 membunuh sinyal BREAKOUT | **NYATA** (latent) | proyeksi target 1× leg di luar ekstrem |
+  | 3 | umur sinyal diukur dari bar OPEN → cron telat membunuh sinyal segar | **NYATA** | kini dari BAR CLOSE (`_signal_age_min`) |
+  | 4 | api.binance.com HTTP 451 di runner US; SCALPING tanpa paxg/kraken | **NYATA** | fallback `data-api.binance.vision`; helper `_finalize_xau_entry_df` = paritas penuh SWING/SCALPING (CME + kalibrasi spot) |
+  | 5 | longgarkan 14 kondisi strategi | RISET | masuk antrian (ubah hasil kalibrasi — bukan patch) |
+  | 6 | "kalibrasi mematikan semua instrumen" | BENAR tapi BY DESIGN | gerbang jujur, bukan bug |
+  | 7 | paritas 5-filter vs backtest | SUDAH DIANTRIAN | RN-005 R-9b |
+  | 8 | flag scalping mati | kebijakan direvisi | flag = kill-switch default **ON**; kelayakan tetap oleh kalibrasi (XAUUSD & BTCUSD SCALPING enabled=True, PRELIMINER diumumkan jujur) |
+- **REJECT TOTAL rewrite v5.0.0**: overshoot 2.5×, cap 2%/trade, heat 4%, weekly lock 4.5% = melanggar keputusan pemilik (0.5%/0.75%) dan menghapus puluhan perbaikan teraudit.
+- **Status:** 194 tes hijau + self-test PASS.
+
 ## v4.9.6 — Audit Kelima: "Kenapa Belum Ada Sinyal?" — Vonis Berbasis Data + 2 Perbaikan Terukur
 
 - **Bantahan besar dengan bukti data bot sendiri** — analisa eksternal mengklaim "penyebab paling besar = penolakan lot-floor/overshoot". Data aktual `trading_signals_v4_2.db` (branch `state-data`) membantahnya:

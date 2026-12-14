@@ -60,7 +60,7 @@ except Exception:
 # ==============================================================================
 # CENTRAL CONFIG
 # ==============================================================================
-BOT_VERSION = "v4.9.6"
+BOT_VERSION = "v4.9.7"
 # v4.9.1: jurnal OP Pribadi (Revo Analyst) — dibaca audit utk laporan untung/rugi gabungan
 ANALYST_JOURNAL_PATH = Path(__file__).resolve().parent / "analyst_journal.jsonl"
 
@@ -90,14 +90,18 @@ ACCOUNT = {
     "balance":              float(os.getenv("BOT_BALANCE", "1853.10")),
     "risk_pct_scalp":       float(os.getenv("BOT_RISK_SCALP", "0.50")),
     "risk_pct_swing":       float(os.getenv("BOT_RISK_SWING", "0.75")),
-    "max_corr_bucket_risk": float(os.getenv("BOT_MAX_BUCKET_RISK", "1.00")),
+    "max_corr_bucket_risk": float(os.getenv("BOT_MAX_BUCKET_RISK", "1.15")),
     "max_total_heat_pct":   float(os.getenv("BOT_MAX_HEAT_PCT", "2.50")),
     "max_risk_overshoot":   float(os.getenv("BOT_MAX_RISK_OVERSHOOT", "1.50")),
 }
 
 CALIBRATE_INTERVAL_H = float(os.getenv("BOT_CALIBRATE_INTERVAL_H", "24.0"))
 EXIT_STYLE           = os.getenv("BOT_EXIT_STYLE", "manual").strip().lower()
-ENABLE_SCALPING      = os.getenv("BOT_ENABLE_SCALPING", "0") == "1"
+# v4.9.7 (audit #6 #8): flag = kill-switch, BUKAN gerbang kelayakan. Kelayakan
+# instrumen/mode diputuskan kalibrasi (WF+MC+stress) di calibrated_params.
+# Status: XAUUSD:SCALPING & BTCUSD:SCALPING enabled=True (PRELIMINER, n kecil —
+# diumumkan jujur). Matikan kapan pun via env BOT_ENABLE_SCALPING=0.
+ENABLE_SCALPING      = os.getenv("BOT_ENABLE_SCALPING", "1") == "1"
 TRACK_EQUITY         = os.getenv("BOT_TRACK_EQUITY", "0").strip().lower() in ("1", "true", "yes")
 NEWS_FEED_URL        = os.getenv("BOT_NEWS_FEED_URL", "https://nfs.faireconomy.media/ff_calendar_thisweek.xml")
 NEWS_BLOCK_MIN       = float(os.getenv("BOT_NEWS_BLOCK_MIN", "45"))
@@ -317,6 +321,19 @@ def _parse_ts(ts: Optional[str]) -> datetime:
         return now_utc()
 
 
+def _signal_age_min(bar_ts: str, mode: str, now_dt: Optional[datetime] = None) -> float:
+    """v4.9.7 (audit #6 #3): umur sinyal diukur dari BAR CLOSE, bukan bar open.
+    bar_ts = waktu OPEN bar; candle SCALPING (15m) baru TUTUP 15 menit kemudian,
+    SWING (1h) 60 menit kemudian. Mengukur dari open membuat sinyal segar
+    terbunuh [stale-skip] hanya karena cron telat (delay GitHub Actions rutin
+    1-10 menit) — padahal bar-nya baru saja tutup."""
+    try:
+        close_dt = _parse_ts(bar_ts) + timedelta(seconds=int(TIMEFRAMES.get(mode, TIMEFRAMES["SWING"])["entry_sec"]))
+        return ((now_dt or now_utc()) - close_dt).total_seconds() / 60.0
+    except Exception:
+        return (now_utc() - _parse_ts(bar_ts)).total_seconds() / 60.0
+
+
 def news_cache_age_h(stale_json: str) -> Optional[float]:
     """v4.9.3 (audit A1): usia cache berita dari state DB — TANPA bug usia-selalu-0.0j.
     `ts` disimpan sebagai epoch float (time.time()) oleh fetch_news_events(); fallback
@@ -455,19 +472,26 @@ def _fetch_okx_quote(inst_id: str) -> Optional[Tuple[float, float, float]]:
         return None
 
 
+# v4.9.7 (audit #6 #4a): runner GitHub Actions berlokasi US — api.binance.com
+# membalas HTTP 451 (geo-block). data-api.binance.vision = endpoint public market
+# data Binance yang sama API-nya dan TIDAK kena blokir geo.
+_BINANCE_HOSTS = ("https://api.binance.com", "https://data-api.binance.vision")
+
+
 def _fetch_binance_quote(symbol: str) -> Optional[Tuple[float, float, float]]:
-    try:
-        r = requests.get(f"https://api.binance.com/api/v3/bookTicker?symbol={symbol}", timeout=5)
-        if not r.ok:
-            return None
-        bd = r.json()
-        ask = float(bd.get("askPrice", 0) or 0)
-        bid = float(bd.get("bidPrice", 0) or 0)
-        if ask >= bid > 0:
-            return 0.5 * (ask + bid), bid, ask
-        return None
-    except Exception:
-        return None
+    for _host in _BINANCE_HOSTS:
+        try:
+            r = requests.get(f"{_host}/api/v3/bookTicker?symbol={symbol}", timeout=5)
+            if not r.ok:
+                continue
+            bd = r.json()
+            ask = float(bd.get("askPrice", 0) or 0)
+            bid = float(bd.get("bidPrice", 0) or 0)
+            if ask >= bid > 0:
+                return 0.5 * (ask + bid), bid, ask
+        except Exception:
+            continue
+    return None
 
 
 def _swissquote_parse(payload: Any) -> Optional[Dict[str, float]]:
@@ -835,22 +859,25 @@ def fetch_paxg(symbol: str, min_bars: int, max_batches: int = 6) -> Optional[Any
                 params["endTime"] = end_ms
             data = None
             delay = 0.6
-            for _ in range(3):
-                try:
-                    r = requests.get(
-                        "https://api.binance.com/api/v3/klines", params=params, timeout=20,
-                        headers={"User-Agent": f"signal-bot/{BOT_VERSION}"},
-                    )
-                    if r.status_code == 429:
+            for _host in _BINANCE_HOSTS:
+                for _ in range(2):
+                    try:
+                        r = requests.get(
+                            f"{_host}/api/v3/klines", params=params, timeout=20,
+                            headers={"User-Agent": f"signal-bot/{BOT_VERSION}"},
+                        )
+                        if r.status_code == 429:
+                            time.sleep(delay)
+                            delay = min(delay * 2, 5.0)
+                            continue
+                        r.raise_for_status()
+                        data = r.json()
+                        break
+                    except Exception:
                         time.sleep(delay)
-                        delay = min(delay * 2, 5.0)
-                        continue
-                    r.raise_for_status()
-                    data = r.json()
+                        delay = min(delay * 2, 4.0)
+                if data:
                     break
-                except Exception:
-                    time.sleep(delay)
-                    delay = min(delay * 2, 4.0)
             if not isinstance(data, list) or not data:
                 break
             all_rows = list(data) + all_rows
@@ -989,6 +1016,76 @@ def resample_ohlcv(df: Any, rule_sec: int) -> Optional[Any]:
     return agg if not agg.empty else None
 
 
+def _finalize_xau_entry_df(
+    df_ent: Optional[Any],
+    src: Dict[str, Any],
+    tf: Dict[str, Any],
+    min_ent: int,
+    instrument: str,
+    history: bool,
+    check_stale: bool,
+) -> Optional[Any]:
+    """v4.9.7 (audit #6 #4b): rantai pasca-fetch XAUUSD dari feed PAXG/Kraken/Coinbase
+    kini SATU fungsi untuk mode SWING maupun SCALPING (paritas penuh — dulu filter
+    CME + tangkap bar berjalan + kalibrasi spot HANYA ada di cabang SWING, sehingga
+    SCALPING memakai PAXG tanpa kalibrasi & tanpa filter akhir pekan CME).
+    Urutan: filter CME -> tangkap close bar BERJALAN -> sanitize -> kalibrasi spot."""
+    if df_ent is not None and instrument == "XAUUSD" and src.get("type") in ("paxg", "kraken", "coinbase"):
+        # FIX #3b: buang bar sepi akhir pekan (CME XAU tutup) agar indikator/backtest tidak terdistorsi
+        _ny_idx = df_ent.index.tz_convert(NY_TZ)
+        _wd = _ny_idx.dayofweek
+        _hr = _ny_idx.hour
+        _cme_ok = ~((_wd == 5) | ((_wd == 4) & (_hr >= 17)) | ((_wd == 6) & (_hr < 18)) | (_hr == 17))
+        df_ent = df_ent.loc[_cme_ok]
+        if df_ent.empty:
+            df_ent = None
+    # v4.9.3 (audit A2): tangkap harga bar BERJALAN (≈ live) SEBELUM bar jalan dibuang —
+    # offset basis harus dihitung terhadap harga live feed, BUKAN close bar tertutup
+    # yang bisa berumur 15-59 menit (menyeret pergerakan pasar masuk ke offset dan
+    # membuat drift guard mengira pergeseran = 0).
+    # v4.9.4 (audit #3 BUG#6): _raw_last_close hanya valid bila bar terakhir memang
+    # BAR BERJALAN (umur < entry_sec).
+    _raw_last_close = None
+    if df_ent is not None and len(df_ent):
+        try:
+            _last_idx = df_ent.index[-1]
+            _last_age_s = (pd.Timestamp.now(tz="UTC") - _last_idx.tz_convert("UTC")).total_seconds()
+            if 0.0 <= _last_age_s < float(tf["entry_sec"]):
+                _raw_last_close = float(df_ent["Close"].iloc[-1])
+        except Exception:
+            _raw_last_close = None
+    df_ent = sanitize_and_drop_unclosed(df_ent, tf["entry"], tf["entry_sec"], min_ent, instrument, check_stale)
+    # FIX #3a: kalibrasi basis PAXG->Spot hanya untuk eksekusi live (tidak menggeser bar backtest historis)
+    if df_ent is not None and not history and src.get("spot_calibrate") and instrument == "XAUUSD":
+        # v4.9.5 (audit #4 #3): tepat di awal jam bursa kadang belum menerbitkan
+        # forming bar — pakai live ticker PAXG (mid) sebagai basis offset.
+        if _raw_last_close is None:
+            try:
+                _q = None
+                if src["type"] == "paxg":
+                    _q = _fetch_binance_quote(src["symbol"])
+                elif src["type"] == "kraken":
+                    _q = _fetch_kraken_quote(src["symbol"])
+                if _q is not None:
+                    _raw_last_close = float(_q[0])
+                    logging.info(f"[spot-cal] {instrument} {src['name']}: basis dari live ticker (forming bar belum tersedia)")
+            except Exception:
+                pass
+        spot = _fetch_spot_xau()
+        if spot and spot.get("mid") and _raw_last_close is None:
+            logging.info(f"[spot-cal] {instrument} {src['name']}: bar berjalan & ticker tak tersedia -> kalibrasi DILEWATI (hindari offset dari bar basi)")
+        if spot and spot.get("mid") and _raw_last_close is not None:
+            off = round(float(spot["mid"]) - _raw_last_close, 2)
+            cap = 0.005 * float(spot["mid"])
+            if off != 0.0 and abs(off) <= cap:
+                for _c in ("Open", "High", "Low", "Close"):
+                    df_ent[_c] = (df_ent[_c] + off).round(2)
+                logging.info(f"[spot-cal] {instrument} {src['name']} offset={off:+.2f} (src={spot['source']})")
+            elif abs(off) > cap:
+                logging.warning(f"[spot-cal] {instrument} {src['name']} offset {off:+.2f} > cap ±{cap:.2f} -> ditolak")
+    return df_ent
+
+
 def _fetch_from_src(
     src: Dict[str, Any],
     instrument: str,
@@ -1019,62 +1116,9 @@ def _fetch_from_src(
         elif src["type"] == "kraken":
             df_ent = fetch_kraken_paxg(min_ent, interval_min=int(tf["entry_sec"] // 60))
 
-        if df_ent is not None and instrument == "XAUUSD" and src.get("type") in ("paxg", "kraken", "coinbase"):
-            # FIX #3b: buang bar sepi akhir pekan (CME XAU tutup) agar indikator/backtest tidak terdistorsi
-            _ny_idx = df_ent.index.tz_convert(NY_TZ)
-            _wd = _ny_idx.dayofweek
-            _hr = _ny_idx.hour
-            _cme_ok = ~((_wd == 5) | ((_wd == 4) & (_hr >= 17)) | ((_wd == 6) & (_hr < 18)) | (_hr == 17))
-            df_ent = df_ent.loc[_cme_ok]
-            if df_ent.empty:
-                df_ent = None
-        # v4.9.3 (audit A2): tangkap harga bar BERJALAN (≈ live) SEBELUM bar jalan dibuang —
-        # offset basis harus dihitung terhadap harga live feed, BUKAN close bar tertutup
-        # yang bisa berumur 15-59 menit (menyeret pergerakan pasar masuk ke offset dan
-        # membuat drift guard mengira pergeseran = 0).
-        # v4.9.4 (audit #3 BUG#6): _raw_last_close hanya valid bila bar terakhir memang
-        # BAR BERJALAN (umur < entry_sec). Bila API tak menyertakan forming bar (atau
-        # _cme_ok membuang bar jam 17/weekend), nilai itu adalah close bar BASI —
-        # lebih jujur melewatkan kalibrasi daripada memakai offset distorsi.
-        _raw_last_close = None
-        if df_ent is not None and len(df_ent):
-            try:
-                _last_idx = df_ent.index[-1]
-                _last_age_s = (pd.Timestamp.now(tz="UTC") - _last_idx.tz_convert("UTC")).total_seconds()
-                if 0.0 <= _last_age_s < float(tf["entry_sec"]):
-                    _raw_last_close = float(df_ent["Close"].iloc[-1])
-            except Exception:
-                _raw_last_close = None
-        df_ent = sanitize_and_drop_unclosed(df_ent, tf["entry"], tf["entry_sec"], min_ent, instrument, check_stale)
-        # FIX #3a: kalibrasi basis PAXG->Spot hanya untuk eksekusi live (tidak menggeser bar backtest historis)
-        if df_ent is not None and not history and src.get("spot_calibrate") and instrument == "XAUUSD":
-            # v4.9.5 (audit #4 #3): tepat di awal jam bursa kadang belum menerbitkan
-            # forming bar — jangan buang kalibrasi; pakai live ticker PAXG (mid)
-            # sebagai basis offset agar drift guard tetap akurat.
-            if _raw_last_close is None:
-                try:
-                    _q = None
-                    if src["type"] == "paxg":
-                        _q = _fetch_binance_quote(src["symbol"])
-                    elif src["type"] == "kraken":
-                        _q = _fetch_kraken_quote(src["symbol"])
-                    if _q is not None:
-                        _raw_last_close = float(_q[0])
-                        logging.info(f"[spot-cal] {instrument} {src['name']}: basis dari live ticker (forming bar belum tersedia)")
-                except Exception:
-                    pass
-            spot = _fetch_spot_xau()
-            if spot and spot.get("mid") and _raw_last_close is None:
-                logging.info(f"[spot-cal] {instrument} {src['name']}: bar berjalan & ticker tak tersedia -> kalibrasi DILEWATI (hindari offset dari bar basi)")
-            if spot and spot.get("mid") and _raw_last_close is not None:
-                off = round(float(spot["mid"]) - _raw_last_close, 2)
-                cap = 0.005 * float(spot["mid"])
-                if off != 0.0 and abs(off) <= cap:
-                    for _c in ("Open", "High", "Low", "Close"):
-                        df_ent[_c] = (df_ent[_c] + off).round(2)
-                    logging.info(f"[spot-cal] {instrument} {src['name']} offset={off:+.2f} (src={spot['source']})")
-                elif abs(off) > cap:
-                    logging.warning(f"[spot-cal] {instrument} {src['name']} offset {off:+.2f} > cap ±{cap:.2f} -> ditolak")
+        # v4.9.7 (audit #6 #4b): seluruh rantai pasca-fetch dipindah ke helper bersama
+        # _finalize_xau_entry_df (paritas penuh dgn cabang SCALPING).
+        df_ent = _finalize_xau_entry_df(df_ent, src, tf, min_ent, instrument, history, check_stale)
         if df_ent is not None:
             df_htf = resample_ohlcv(df_ent, tf["htf_sec"])
             df_htf = sanitize_and_drop_unclosed(df_htf, tf["htf"], tf["htf_sec"], min_htf, instrument, check_stale)
@@ -1094,14 +1138,16 @@ def _fetch_from_src(
             p_ent = "59d" if history else tf["period_entry"]
             df_htf = fetch_yf(src["symbol"], tf["htf"], p_htf, min_htf)
             df_ent = fetch_yf(src["symbol"], tf["entry"], p_ent, min_ent)
-        elif src["type"] == "coinbase":
-            g_htf = COINBASE_GRAN.get(tf["htf"])
-            g_ent = COINBASE_GRAN.get(tf["entry"])
-            if g_htf and g_ent:
-                df_htf = fetch_coinbase(src["symbol"], g_htf, min_htf, max_batches=10 if history else (1 if min_bars_override else 2))
-                df_ent = fetch_coinbase(src["symbol"], g_ent, min_ent, max_batches=28 if history else (1 if min_bars_override else 2))
+        elif src["type"] == "paxg":
+            # v4.9.7 (audit #6 #4b): paritas SWING — PAXG kini didukung di SCALPING
+            tgt = max(min_ent, 8500) if history else min_ent
+            df_ent = fetch_paxg(src["symbol"], tgt, max_batches=9 if history else 2)
+        elif src["type"] == "kraken":
+            df_ent = fetch_kraken_paxg(min_ent, interval_min=int(tf["entry_sec"] // 60))
         df_htf = sanitize_and_drop_unclosed(df_htf, tf["htf"], tf["htf_sec"], min_htf, instrument, check_stale)
-        df_ent = sanitize_and_drop_unclosed(df_ent, tf["entry"], tf["entry_sec"], min_ent, instrument, check_stale)
+        # v4.9.7 (audit #6 #4b): paritas penuh — CME filter + kalibrasi spot di SCALPING
+        # (dulu SCALPING memakai PAXG mentah tanpa kalibrasi & tanpa filter CME)
+        df_ent = _finalize_xau_entry_df(df_ent, src, tf, min_ent, instrument, history, check_stale)
 
     if df_htf is not None and df_ent is not None:
         mul, off = src.get("multiplier", 1.0), src.get("offset", 0.0)
@@ -2165,14 +2211,22 @@ def analyze_xau_5layer_df(
             pemicu = "BOS/CHoCH BULL (+Sweep SSL)" if swept_ssl else "BOS/CHoCH BULL"
         else:
             pemicu = "Sweep SSL (Tunggu Break High)" if swept_ssl else "Menunggu Break LTF High"
-        ruang_atr = round(max(0.0, (tp_ref - cur_px) / eff_hatr), 2)
+        # v4.9.7 (audit #6 #2): pada BREAKOUT harga SUDAH menembus ekstrem 25-bar,
+        # sehingga jarak ke tp_ref (= ekstrem itu) = 0 -> gate "ruang HTF sempit"
+        # membunuh ~seluruh sinyal BREAKOUT (artefak definisi, bukan info pasar).
+        # Bila harga sudah melampaui ekstrem, ruang diukur ke PROYEKSI target
+        # 1x leg di luar ekstrem (ekstensi impuls standar).
+        _tp_eff = tp_ref if cur_px < tp_ref else tp_ref + leg
+        ruang_atr = round(max(0.0, (_tp_eff - cur_px) / eff_hatr), 2)
         wave_phase = "KOREKSI" if cur_px < imp_hi else "IMPULS"
     elif bias == "BEARISH":
         if cur_px < last_sl:
             pemicu = "BOS/CHoCH BEAR (+Sweep BSL)" if swept_bsl else "BOS/CHoCH BEAR"
         else:
             pemicu = "Sweep BSL (Tunggu Break Low)" if swept_bsl else "Menunggu Break LTF Low"
-        ruang_atr = round(max(0.0, (cur_px - tp_ref) / eff_hatr), 2)
+        # v4.9.7 (audit #6 #2): proyeksi BREAKOUT BEARISH — mirror BULLISH.
+        _tp_eff = tp_ref if cur_px > tp_ref else tp_ref - leg
+        ruang_atr = round(max(0.0, (cur_px - _tp_eff) / eff_hatr), 2)
         wave_phase = "KOREKSI" if cur_px > imp_lo else "IMPULS"
     else:
         pemicu = "NONE"
@@ -3386,6 +3440,8 @@ def format_signal_message(sig: Dict[str, Any]) -> str:
         _exp_dt = datetime.fromisoformat(str(sig["bar_ts"]).replace("Z", "+00:00"))
         if _exp_dt.tzinfo is None:
             _exp_dt = _exp_dt.replace(tzinfo=timezone.utc)
+        # v4.9.7 (audit #6 #3): bar_ts = OPEN bar; kedaluwarsa dihitung dari CLOSE bar
+        _exp_dt = _exp_dt + timedelta(seconds=int(TIMEFRAMES.get(str(sig.get("mode", "SWING")), TIMEFRAMES["SWING"])["entry_sec"]))
         _exp_dt = _exp_dt + timedelta(minutes=_age)
         _exp_iso = _exp_dt.strftime("%Y-%m-%dT%H:%M:%SZ")
         _exp_wib = _wib_hhmm(_exp_iso)
@@ -3818,7 +3874,9 @@ def run_live(conn: sqlite3.Connection) -> None:
             note_reject("cooldown")
             continue
 
-        sig_age_min = (now_utc() - _parse_ts(sig["bar_ts"])).total_seconds() / 60.0
+        # v4.9.7 (audit #6 #3): umur dari BAR CLOSE (bukan open) — cron telat
+        # tidak lagi membunuh sinyal segar.
+        sig_age_min = _signal_age_min(sig["bar_ts"], mode)
         max_age_min = float(MAX_SIGNAL_AGE_MIN.get(mode, 30.0))
         micro_now = fetch_live_microstructure(inst, use_cache=True)
         sl_dist_abs = max(abs(float(sig["entry"]) - float(sig["sl"])), 1e-9)
