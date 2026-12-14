@@ -34,7 +34,7 @@ import bot
 @contextmanager
 def _pinned_balance(value: float):
     """v4.9.0d: kunci saldo eksplisit utk tes — tes tidak boleh bergantung pada
-    default BOT_BALANCE (kini saldo asli pemilik = 1500)."""
+    default BOT_BALANCE (kini saldo riil terverifikasi = 1853.10)."""
     old = bot.ACCOUNT["balance"]
     bot.ACCOUNT["balance"] = float(value)
     try:
@@ -896,7 +896,7 @@ class V486ForensicAuditTests(unittest.TestCase):
             self.assertEqual(r.stdout.strip(), "", f"artefak warisan masih dilacak: {legacy}")
 
     def test_bot_version_v487(self):
-        self.assertEqual(bot.BOT_VERSION, "v4.9.1")
+        self.assertEqual(bot.BOT_VERSION, "v4.9.2")
 
     def test_news_cache_write_back_to_state_db(self):
         # v4.8.7 (adopsi hardening): fetch sukses -> kaliber ditulis ke state DB,
@@ -1186,20 +1186,21 @@ class V490cShadowContinuityTests(unittest.TestCase):
         self.assertEqual(n, 3)
 
 class V490dOwnerBalanceTests(unittest.TestCase):
-    """v4.9.0d: saldo dasar akun asli (Headway) = USD 1.500 (konfirmasi pemilik 2026-12-13).
+    """v4.9.2: saldo riil akun Headway = USD 1.853.10 — TERVERIFIKASI dari screenshot
+    MT5 pemilik 2026-12-14 (sebelumnya $1.500 dari konfirmasi lisan 2026-12-13).
     Konsekuensi jujur: dgn lot minimum 0.01, sinyal ber-SL lebar bisa ditolak proteksi
     overshoot — itu pelindung akun, bukan bug."""
 
-    def test_default_balance_is_1500(self):
+    def test_default_balance_is_owner_verified(self):
         src = open(bot.__file__, encoding="utf-8").read()
-        self.assertIn('os.getenv("BOT_BALANCE", "1500.0")', src)
+        self.assertIn('os.getenv("BOT_BALANCE", "1853.10")', src)
 
-    def test_workflows_fallback_1500(self):
+    def test_workflows_fallback_owner_verified(self):
         for wf in ("signal_bot.yml", "bot_audit.yml"):
             p = os.path.join(os.path.dirname(bot.__file__), ".github", "workflows", wf)
             src = open(p, encoding="utf-8").read()
             self.assertNotIn("'10000.0'", src)
-            self.assertIn("vars.BOT_BALANCE || '1500.0'", src)
+            self.assertIn("vars.BOT_BALANCE || '1853.10'", src)
 
     def test_calc_lot_small_account_tight_sl_ok(self):
         # SL ketat (scalping) masih layak dgn saldo $1.500: risiko 0.5% = $7.50

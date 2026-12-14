@@ -114,7 +114,7 @@ jobs:
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
           TWELVEDATA_API_KEY: ${{ secrets.TWELVEDATA_API_KEY }}
-          BOT_BALANCE: ${{ vars.BOT_BALANCE || '1500.0' }}
+          BOT_BALANCE: ${{ vars.BOT_BALANCE || '1853.10' }}  # v4.9.2: saldo riil terverifikasi screenshot MT5 2026-12-14
         run: |
           set -euo pipefail
           python bot.py --mode "$MODE"

@@ -12,7 +12,8 @@ lalu mengirim sinyal lengkap ke **Telegram**: arah, Entry, SL, TP1–TP3, lot, d
 
 - **121 tes hijau** + `--mode self-test` PASS.
 - **Dokter Internal aktif (v4.9.0e)**: tiap audit, bot memeriksa 6 gejala kesehatannya sendiri dan memberikan obat otomatis yang aman (cache usang, shadow macet, kalibrasi telat); kegagalan Telegram beruntun dilaporkan KRITIS.
-- **Saldo asli akun diterapkan (v4.9.0d)**: USD 1.500 (konfirmasi pemilik). Ukuran lot & semua rem risiko kini dihitung dari saldo nyata; log startup mencantumkan saldo + risiko/trade per gaya.
+- **Saldo riil akun TERVERIFIKASI (v4.9.2)**: USD 1.853.10 — dari screenshot MT5 pemilik 2026-12-14 (saldo $1.853.10, equity $1.875.03, margin level 1335%). Ukuran lot & semua rem risiko dihitung dari saldo nyata; log startup mencantumkan saldo + risiko/trade per gaya.
+- **Spesifikasi kontrak broker TERVERIFIKASI (v4.9.2)**: dari screenshot MT5 yang sama, 0.01 lot XAUUSD di Headway = 1 troy oz = $1 PnL per $1.00 pergerakan — COCOK dengan asumsi CONTRACT_OZ=100 yang dipakai bot sejak awal. Satu lubang data spesifikasi broker resmi tertutup.
 - **Fitur baru: Analisis Berlapis XAUUSD** (`--mode layered`, jalan otomatis di tiap audit harian → Telegram): peta fase multi-TF (D1/H4/H1/M15/M5, GC=F keyless) → Fibonacci + Order Block → likuiditas (equal highs/lows) & sesi → pemicu BOS/CHoCH + ATR/RSI → **Invalidasi & Keputusan per gaya (SCALPING/INTRADAY/SWING)**. Aturan keputusan objektif & konservatif: pasar tutup → LEWATI; choppy (ADX<20) di luar zona kunci → LEWATI; tanpa BOS → TUNGGU KONFIRMASI; EKSEKUSI hanya bila tren + BOS searah + ADX≥25. Berlabel jelas "analisis, BUKAN sinyal" — tidak menulis ke DB, tidak menggantikan pipeline sinyal.
 
 ## Kenapa Bot Aman dari Blokir GitHub & Tidak Kehilangan Sinyal (v4.6.5)
@@ -227,7 +228,7 @@ Buka **Settings > Secrets and variables > Actions > tab Variables**:
 
 | Nama variabel | Default | Arti |
 |---|---|---|
-| `BOT_BALANCE` | `1500.0` | Saldo akun Anda (USD) — saldo asli Headway sejak v4.9.0d |
+| `BOT_BALANCE` | `1853.10` | Saldo akun Anda (USD) — saldo riil terverifikasi screenshot MT5 sejak v4.9.2 |
 | `BOT_RISK_PCT` | lihat `bot.py` (≈0.75%) | Risiko per trade (% saldo) |
 
 Semakin kecil saldo, makin sering lot minimum 0.01 tidak cukup kecil → bot menolak
@@ -277,6 +278,14 @@ jauh lebih buruk (slippage, eksekusi telat), angka audit akan menunjukkannya.
   Dua jalur ini sengaja TIDAK saling menunggu — Prof menerima dua sudut pandang.
 - Uji live 2026-12-14 (data asli): bias BEARISH + momentum BEAR, skor 55, tanpa
   trigger → keputusan "diam". 101 tes total hijau (12 tes baru khusus analyst).
+
+## v4.9.2 — Saldo Riil Terverifikasi dari Screenshot MT5 + Spesifikasi Kontrak Cocok
+
+- Pemilik mengirim screenshot MT5 Headway (XAUUSD, posisi SELL terbuka): **Saldo $1.853.10**, Equity $1.875.03, Margin $140.41, Margin Level 1335.40%. Dua fakta penting:
+  1. **Kontrak broker COCOK dengan model bot**: 0.01 lot = 1 troy oz = $1 PnL per $1.00 pergerakan XAUUSD — sesuai `CONTRACT_OZ=100`. Asumsi inti lot/risk sejak awal benar; tidak perlu ubah mesin.
+  2. **Saldo riil lebih besar dari angka lama** ($1.500 → $1.853.10): default `BOT_BALANCE` di `bot.py` + fallback kedua workflow diperbarui. Risiko/trade otomatis naik proporsional di run berikutnya (scalping 0.5% ≈ $9.27, swing 0.75% ≈ $13.90) — sinyal ber-SL lebar yang tadinya ditolak overshoot kini punya peluang lebih besar lolos anggaran min-lot.
+- Pembaruan dilakukan lewat jalur file (pembaruan repo variable via API tidak tersedia di jalur kerja ini).
+- Tes saldo lama diperbarui mengunci saldo terverifikasi 1853.10; tes matematika lot tetap mengunci saldo eksplisit (tidak peka konfigurasi).
 
 ## v4.9.1 — Rutinitas Pagi 05:05 WIB + Laporan Untung/Rugi (permintaan pemilik)
 

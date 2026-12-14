@@ -60,7 +60,7 @@ except Exception:
 # ==============================================================================
 # CENTRAL CONFIG
 # ==============================================================================
-BOT_VERSION = "v4.9.1"
+BOT_VERSION = "v4.9.2"
 # v4.9.1: jurnal OP Pribadi (Revo Analyst) — dibaca audit utk laporan untung/rugi gabungan
 ANALYST_JOURNAL_PATH = Path(__file__).resolve().parent / "analyst_journal.jsonl"
 
@@ -84,9 +84,10 @@ NY_TZ  = ZoneInfo("America/New_York")
 LDN_TZ = ZoneInfo("Europe/London")
 
 ACCOUNT = {
-    # v4.9.0d: saldo dasar asli akun Headway (dikonfirmasi pemilik akun 2026-12-13).
+    # v4.9.2: saldo riil akun Headway $1.853.10 — TERVERIFIKASI dari screenshot MT5
+    # pemilik akun 2026-12-14 (saldo $1.853.10, equity $1.875.03, margin level 1335%).
     # Di-override via env BOT_BALANCE / repo variable tanpa perlu ubah kode.
-    "balance":              float(os.getenv("BOT_BALANCE", "1500.0")),
+    "balance":              float(os.getenv("BOT_BALANCE", "1853.10")),
     "risk_pct_scalp":       float(os.getenv("BOT_RISK_SCALP", "0.50")),
     "risk_pct_swing":       float(os.getenv("BOT_RISK_SWING", "0.75")),
     "max_corr_bucket_risk": float(os.getenv("BOT_MAX_BUCKET_RISK", "1.00")),
