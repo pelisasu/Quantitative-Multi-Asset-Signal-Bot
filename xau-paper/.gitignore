@@ -1,0 +1,14 @@
+# XAU-PAPER (sub-proyek) — artefak & rahasia TIDAK PERNAH di-commit
+# (path relatif terhadap folder xau-paper/ ini sendiri)
+.env
+*.key
+.venv/
+data/*.csv
+data/*.parquet
+data/*.feather
+data/_m1_cache/
+data/_h1_cache/
+__pycache__/
+*.pyc
+.pytest_cache/
+reports/bot_runtime.log
