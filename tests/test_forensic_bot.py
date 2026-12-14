@@ -896,7 +896,7 @@ class V486ForensicAuditTests(unittest.TestCase):
             self.assertEqual(r.stdout.strip(), "", f"artefak warisan masih dilacak: {legacy}")
 
     def test_bot_version_v487(self):
-        self.assertEqual(bot.BOT_VERSION, "v4.9.0")
+        self.assertEqual(bot.BOT_VERSION, "v4.9.1")
 
     def test_news_cache_write_back_to_state_db(self):
         # v4.8.7 (adopsi hardening): fetch sukses -> kaliber ditulis ke state DB,
@@ -1172,7 +1172,7 @@ class V490cShadowContinuityTests(unittest.TestCase):
         note = bot._ensure_shadow_engine_continuity(conn)
         self.assertIsNotNone(note)
         self.assertIn("direset", note)
-        self.assertIn("v4.9.0", note)
+        self.assertIn(bot.BOT_VERSION, note)  # tahan bump versi
         n = conn.execute("SELECT COUNT(*) FROM shadow_signals").fetchone()[0]
         self.assertEqual(n, 0)
         self.assertEqual(bot.state_get(conn, "shadow_engine_version"), bot.BOT_VERSION)

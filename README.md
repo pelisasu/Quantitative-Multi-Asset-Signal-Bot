@@ -277,3 +277,16 @@ jauh lebih buruk (slippage, eksekusi telat), angka audit akan menunjukkannya.
   Dua jalur ini sengaja TIDAK saling menunggu — Prof menerima dua sudut pandang.
 - Uji live 2026-12-14 (data asli): bias BEARISH + momentum BEAR, skor 55, tanpa
   trigger → keputusan "diam". 101 tes total hijau (12 tes baru khusus analyst).
+
+## v4.9.1 — Rutinitas Pagi 05:05 WIB + Laporan Untung/Rugi (permintaan pemilik)
+
+- Audit harian kini 3 slot: **05:05 WIB** (22:05 UTC — jendela permintaan pemilik
+  05:00–06:00), 11:05 WIB, 23:45 WIB. Setiap audit: Dokter Internal (cek & obat
+  otomatis) → **Status Sistem** (versi, saldo, skala risiko, hibernasi, jumlah
+  sinyal, gap cron, usia cache berita) → **Untung/Rugi Realisasi** (bot utama:
+  n OP, WR, ΣR, PnL $; OP Pribadi analyst dari `analyst_journal.jsonl`).
+- Laporan dirancang KOMPLIT agar bisa di-copy dari Telegram dan langsung
+  ditindaklanjuti (diagnosa/perbaikan) tanpa perlu log CI.
+- `run_live` kini mencatat `last_live_run_ts` → gap cron terukur di Status Sistem.
+- 111 tes hijau (5 tes baru: matematika P/L, status nol jujur, agregat jurnal
+  analyst, jurnal hilang jujur, slot cron 05:05 WIB).

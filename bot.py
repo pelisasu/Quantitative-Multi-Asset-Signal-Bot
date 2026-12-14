@@ -15,6 +15,7 @@ import re
 import sys
 import html
 import json
+from pathlib import Path
 import time
 import hashlib
 import math
@@ -59,7 +60,9 @@ except Exception:
 # ==============================================================================
 # CENTRAL CONFIG
 # ==============================================================================
-BOT_VERSION = "v4.9.0"
+BOT_VERSION = "v4.9.1"
+# v4.9.1: jurnal OP Pribadi (Revo Analyst) — dibaca audit utk laporan untung/rugi gabungan
+ANALYST_JOURNAL_PATH = Path(__file__).resolve().parent / "analyst_journal.jsonl"
 
 DB_PATH     = os.getenv("BOT_DB_PATH", "trading_signals_v4_2.db")
 PARAMS_PATH = os.getenv("BOT_PARAMS_PATH", "calibrated_params_v4_2.json")
@@ -3541,6 +3544,8 @@ def cooldown_ok(conn: sqlite3.Connection, inst: str, mode: str, direction: str, 
 
 
 def run_live(conn: sqlite3.Connection) -> None:
+    # v4.9.1: catat waktu run produksi — dipakai Status Sistem utk hitung gap cron
+    state_set(conn, "last_live_run_ts", now_utc_iso())
     retry_pending_notifications(conn)
     monitor_open_trades(conn)
     check_circuit_breaker(conn)
@@ -4057,6 +4062,102 @@ def run_internal_doctor(conn: sqlite3.Connection) -> List[str]:
     return [f"🩺 <b>Dokter Internal</b>: {len(findings)} temuan dari {n_checks} pemeriksaan:"] + findings
 
 
+def run_system_status(conn: sqlite3.Connection) -> List[str]:
+    """v4.9.1: blok diagnosis lengkap — agar laporan bisa diteruskan ke pemilik/agent
+    dan langsung ditindaklanjuti tanpa perlu masuk log CI."""
+    lines = ["🩺 <b>Status Sistem</b>"]
+    try:
+        scale = float(state_get(conn, "risk_scale", "1.0") or 1.0)
+        hib = "YA" if hibernation_active(conn) else "tidak"
+        wk_lock = "YA" if weekly_drawdown_locked(conn) else "tidak"
+        n_sig = conn.execute("SELECT COUNT(*) FROM signals WHERE notified=1").fetchone()[0]
+        try:
+            n_shadow = conn.execute("SELECT COUNT(*) FROM shadow_signals").fetchone()[0]
+        except Exception:
+            n_shadow = -1
+        last_prod = state_get(conn, "last_live_run_ts") or "-"
+        if last_prod != "-":
+            gap_h = (now_utc() - _parse_ts(last_prod)).total_seconds() / 3600.0
+            last_prod = f"{last_prod} (gap {gap_h:.1f}j)"
+        lines.append(f"• Versi {BOT_VERSION} | saldo {float(ACCOUNT.get('balance', 0.0)):,.0f} | "
+                     f"skala risiko {scale:.2f} | hibernasi {hib} | kunci mingguan {wk_lock}")
+        lines.append(f"• Sinyal resmi terkirim (total): {n_sig} | baris shadow: {n_shadow} | "
+                     f"produksi terakhir: {last_prod}")
+        stale = state_get(conn, "news_cache")
+        if stale:
+            try:
+                age_h = (now_utc() - _parse_ts(json.loads(stale).get("ts"))).total_seconds() / 3600.0
+                lines.append(f"• Cache kalender berita: ada (usia {age_h:.1f}j)")
+            except Exception:
+                lines.append("• Cache kalender berita: ada (format lama)")
+        else:
+            lines.append("• Cache kalender berita: BELUM terisi (fetch berita belum sukses)")
+    except Exception as e:
+        lines.append(f"• (gagal membaca status: {type(e).__name__})")
+    return lines
+
+
+def run_pl_report(conn: sqlite3.Connection) -> List[str]:
+    """v4.9.1 (permintaan pemilik, slot 05:05 WIB): hitung UNTUNG/RUGI realisasi
+    dari seluruh OP yang sudah jalan — dua jalur:
+      1) Bot utama: tabel open_trades (closed -> r_result; USD = risk_usd x r_result)
+      2) Analyst (OP Pribadi): analyst_journal.jsonl (status/outcome_r) bila file ada
+    Jujur: 0 OP -> dilaporkan $0, bukan dikosongkan. Bukan klaim profit masa depan."""
+    lines: List[str] = ["💰 <b>Untung/Rugi Realisasi (semua waktu)</b>"]
+    try:
+        n_open = conn.execute("SELECT COUNT(*) FROM open_trades WHERE status='OPEN'").fetchone()[0]
+        row = conn.execute(
+            "SELECT COUNT(*), "
+            "SUM(CASE WHEN r_result > 0 THEN 1 ELSE 0 END), "
+            "COALESCE(SUM(risk_usd * r_result), 0.0), COALESCE(SUM(r_result), 0.0) "
+            "FROM open_trades WHERE status!='OPEN' AND r_result IS NOT NULL"
+        ).fetchone()
+        n_closed, n_win, usd, tot_r = int(row[0]), int(row[1] or 0), float(row[2]), float(row[3])
+        if n_closed:
+            wr = 100.0 * n_win / n_closed
+            lines.append(f"• Bot utama: {n_closed} OP selesai | menang {n_win} (WR {wr:.0f}%) | "
+                         f"ΣR {tot_r:+.2f} | PnL ${usd:+.2f}")
+        else:
+            lines.append("• Bot utama: 0 OP selesai — untung/rugi $0 (bot selektif = normal)")
+        lines.append(f"• Posisi terbuka saat ini: {n_open}")
+    except Exception as e:
+        lines.append(f"• Bot utama: data tidak tersedia ({type(e).__name__})")
+    # --- jurnal Analyst (OP Pribadi) ---
+    try:
+        jf = ANALYST_JOURNAL_PATH
+        if jf.exists():
+            n = tp = sl = to = 0
+            sum_r = 0.0
+            for ln in jf.read_text().splitlines():
+                ln = ln.strip()
+                if not ln:
+                    continue
+                try:
+                    e = json.loads(ln)
+                except Exception:
+                    continue
+                st = str(e.get("status", ""))
+                if st == "OPEN":
+                    continue
+                n += 1
+                if st == "CLOSED_TP":
+                    tp += 1
+                elif st == "CLOSED_SL":
+                    sl += 1
+                elif st == "CLOSED_TIMEOUT":
+                    to += 1
+                sum_r += float(e.get("outcome_r", 0.0))
+            if n:
+                lines.append(f"• OP Pribadi (analyst): {n} selesai | TP {tp}/SL {sl}/TO {to} | ΣR {sum_r:+.2f}")
+            else:
+                lines.append("• OP Pribadi (analyst): belum ada panggilan selesai")
+        else:
+            lines.append("• OP Pribadi (analyst): jurnal belum tersedia di state")
+    except Exception as e:
+        lines.append(f"• OP Pribadi (analyst): data tidak tersedia ({type(e).__name__})")
+    return lines
+
+
 def run_audit(conn: sqlite3.Connection) -> None:
     logging.info("[audit] forensic audit start")
     check_circuit_breaker(conn)
@@ -4190,6 +4291,14 @@ def run_audit(conn: sqlite3.Connection) -> None:
         lines.extend(run_internal_doctor(conn))
     except Exception as e:
         logging.warning(f"[doctor] gagal: {e}")
+    try:
+        lines.extend(run_system_status(conn))   # v4.9.1: status sistem utk diagnosis penuh
+    except Exception as e:
+        logging.warning(f"[sys-status] gagal: {e}")
+    try:
+        lines.extend(run_pl_report(conn))   # v4.9.1: untung/rugi realisasi (permintaan pemilik)
+    except Exception as e:
+        logging.warning(f"[pl-report] gagal: {e}")
     send_telegram("\n".join(lines))
     state_set(conn, "last_audit_ts", now_utc_iso())
     logging.info("[audit] done")

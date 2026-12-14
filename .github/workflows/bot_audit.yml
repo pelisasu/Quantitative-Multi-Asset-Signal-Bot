@@ -8,6 +8,9 @@ on:
     # menunjukkan stall cron bisa >12 jam; jendela deteksi maksimal kini ~12 jam,
     # dan setiap audit yang selesai otomatis memicu run produksi (workflow_run).
     - cron: "45 16 * * *"
+    # v4.9.1 (permintaan pemilik): slot pagi 05:05 WIB (22:05 UTC) — cek kesehatan,
+    # perbaikan otomatis (Dokter Internal), dan laporan untung/rugi OP dlm jendela 05:00-06:00 WIB.
+    - cron: "5 22 * * *"
   push:
     branches:
       - main
@@ -63,6 +66,9 @@ jobs:
             else
               echo "state-data branch exists but has no state files"
             fi
+            # v4.9.1: bawa jurnal OP Pribadi (analyst) utk laporan untung/rugi gabungan
+            git checkout origin/state-data -- analyst_journal.jsonl 2>/dev/null \
+              || echo "analyst_journal.jsonl belum ada (normal di awal)"
           else
             echo "state-data branch not present yet (first run)"
           fi
@@ -168,7 +174,7 @@ jobs:
           # v4.6.11b: latest_signals.json wajib ikut FILES — file ini dihasilkan run live
           # di job ini; kalau tidak di-`rm` sebelum checkout state-data, git menolak
           # ("untracked working tree files would be overwritten") dan persist gagal diam-diam.
-          FILES="trading_signals_v4_2.db calibrated_params_v4_2.json latest_signals.json"
+          FILES="trading_signals_v4_2.db calibrated_params_v4_2.json latest_signals.json analyst_journal.jsonl"
           FOUND=0
           for f in $FILES; do [ -f "$f" ] && FOUND=1; done
           if [ "$FOUND" = "0" ]; then echo "no state files to persist"; exit 0; fi
