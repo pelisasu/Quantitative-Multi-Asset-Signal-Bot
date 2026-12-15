@@ -60,7 +60,7 @@ except Exception:
 # ==============================================================================
 # CENTRAL CONFIG
 # ==============================================================================
-BOT_VERSION = "v4.9.9"
+BOT_VERSION = "v4.9.10"
 # v4.9.1: jurnal OP Pribadi (Revo Analyst) — dibaca audit utk laporan untung/rugi gabungan
 ANALYST_JOURNAL_PATH = Path(__file__).resolve().parent / "analyst_journal.jsonl"
 
@@ -109,6 +109,11 @@ ENABLE_SCALPING      = os.getenv("BOT_ENABLE_SCALPING", "1") == "1"
 # kebijakan RN-007 (flag = kill-switch; kelayakan instrumen tetap diputuskan
 # kalibrasi WF+MC+stress). Matikan kapan pun via env BOT_ENABLE_INTRADAY=0.
 ENABLE_INTRADAY      = os.getenv("BOT_ENABLE_INTRADAY", "1") == "1"
+# R-5 (v4.9.10): kalibrasi memakai lot-floor simulator (saldo riil ACCOUNT +
+# floor 0.01 + penolakan overshoot 1.5x) -> angka gerbang 100% executable.
+# DEFAULT OFF: mengubah angka gerbang (lebih ketat); keputusan menyala = pemilik
+# (RN-013: dgn live_sizing, INTRADAY di data riset OOS PF 0.99 / MC 51% vs 1.55/95%).
+CALIB_LIVE_SIZING    = os.getenv("BOT_CALIB_LIVE_SIZING", "0") == "1"
 TRACK_EQUITY         = os.getenv("BOT_TRACK_EQUITY", "0").strip().lower() in ("1", "true", "yes")
 NEWS_FEED_URL        = os.getenv("BOT_NEWS_FEED_URL", "https://nfs.faireconomy.media/ff_calendar_thisweek.xml")
 NEWS_BLOCK_MIN       = float(os.getenv("BOT_NEWS_BLOCK_MIN", "45"))
@@ -2710,7 +2715,19 @@ def backtest_mtf_fast(
     start_idx: int = 80,
     end_idx: Optional[int] = None,
     exit_style: Optional[str] = None,
+    live_sizing: bool = False,
 ) -> Dict[str, Any]:
+    """Fast MTF backtest on precomputed signal cache.
+
+    ``live_sizing=True`` (R-5): replicate the REAL account instead of the idealized
+    $10,000 continuous-size simulation -- sizing via :func:`calc_lot` with
+    ``ACCOUNT["balance"]``, the mode's risk slot, min-lot 0.01, lot step, and the
+    1.5x overshoot rejection (rejected signals are skipped exactly like live
+    ``evaluate_signal`` does). Sizing balance is STATIC (live bot never compounds
+    its env balance); the equity curve still starts at ``ACCOUNT["balance"]``.
+    The simulated equity floor is scaled proportionally (2000/10000 = 20% of
+    start) so the $1,853 account is not insta-stopped by a $10k-era constant.
+    """
     tf = TIMEFRAMES[mode]
     manual_exit = (exit_style or EXIT_STYLE).lower() == "manual"
     spread = float(GLOBAL["spread_pts"].get(instrument, 1.0))
@@ -2726,14 +2743,29 @@ def backtest_mtf_fast(
     cd_flip = float(tf["cooldown_flip_min"])
 
     opens, highs, lows, closes = ent_a["Open"], ent_a["High"], ent_a["Low"], ent_a["Close"]
-    equity = peak = 10000.0
+    contract = INSTRUMENTS[instrument]["contract"]
+    if live_sizing:
+        if mode == "SCALPING":
+            live_risk_pct = float(ACCOUNT["risk_pct_scalp"])
+        elif mode == "INTRADAY":
+            live_risk_pct = float(ACCOUNT["risk_pct_intraday"])
+        else:
+            live_risk_pct = float(ACCOUNT["risk_pct_swing"])
+        live_balance = float(ACCOUNT["balance"])
+        equity = peak = live_balance
+        eq_floor = 0.20 * live_balance  # scale of bt_min_equity vs the old $10k sim
+        live_rejects = 0
+    else:
+        equity = peak = 10000.0
+        eq_floor = float(GLOBAL["bt_min_equity"])
+        live_rejects = 0
     curve, trades_pnl, trades_r = [equity], [], []
     last_exit_ts, last_dir = 0.0, None
     i = max(80, int(start_idx))
     n_ent = min(len(opens), int(end_idx)) if end_idx is not None else len(opens)
 
     while i < n_ent - 2:
-        if equity < GLOBAL["bt_min_equity"] or (peak - equity) / max(peak, 1e-9) > GLOBAL["bt_max_dd_stop"]:
+        if equity < eq_floor or (peak - equity) / max(peak, 1e-9) > GLOBAL["bt_max_dd_stop"]:
             break
         sig = sig_cache[i]
         if sig is None:
@@ -2756,8 +2788,19 @@ def backtest_mtf_fast(
         tp3_tgt = (fill + tp3_mult * atr) if direction == "BUY" else (fill - tp3_mult * atr)
 
         active_sl, tp1_hit, tp2_hit, rem_frac, realized_gross, max_fav = sl_orig, False, False, 1.0, 0.0, fill
-        risk_amt = max(equity * risk_frac, 1e-9)
-        units = risk_amt / max(sl_dist, 1e-9)
+        if live_sizing:
+            # R-5: sizing persis seperti calc_lot() live (floor 0.01, step, overshoot 1.5x).
+            # Balance statis (bot live tidak meng-compound env balance).
+            _lot, _risk_usd, _warn, _rej = calc_lot(live_balance, live_risk_pct, sl_dist, contract)
+            if _rej:
+                live_rejects += 1
+                i += 1
+                continue
+            risk_amt = max(_risk_usd, 1e-9)
+            units = _lot * float(contract["pip_value_per_lot"])
+        else:
+            risk_amt = max(equity * risk_frac, 1e-9)
+            units = risk_amt / max(sl_dist, 1e-9)
         max_j = min(enter_idx + max_hold - 1, n_ent - 1)
         exit_px, exit_j = float(closes[max_j]), max_j
 
@@ -2867,11 +2910,13 @@ def backtest_mtf_fast(
         return {
             "score": -1e9, "trades": n_tr, "winrate": wr, "profit_factor": pf,
             "max_dd": mdd, "sqn": sqn, "equity_curve": curve, "trades_r": trades_r,
+            "live_rejects": live_rejects,
         }
     score = exp_r * wr * math.log1p(pf) * (1.0 - mdd) * min(1.0, math.sqrt(n_tr / 40.0))
     return {
         "score": score, "trades": n_tr, "winrate": wr, "profit_factor": pf,
         "max_dd": mdd, "sqn": sqn, "equity_curve": curve, "trades_r": trades_r,
+        "live_rejects": live_rejects,
     }
 
 
@@ -3111,14 +3156,14 @@ def run_calibration(mode: str = "SWING", plot_chart: bool = True) -> None:
                     for tpm in tp_grid:
                         if tpm <= slm * 1.35:
                             continue
-                        is_r = backtest_mtf_fast(ent_a, ent_open_ts, sc, inst, mode, slm, tpm, min_trades=5, start_idx=80, end_idx=is_end)
+                        is_r = backtest_mtf_fast(ent_a, ent_open_ts, sc, inst, mode, slm, tpm, min_trades=5, start_idx=80, end_idx=is_end, live_sizing=CALIB_LIVE_SIZING)
                         if best_is is None or is_r["score"] > best_is[0]:
                             best_is = (is_r["score"], th, slm, tpm)
             if best_is is None:
                 continue
             _, th, slm, tpm = best_is
             latest_pick = (th, slm, tpm)
-            oos_r = backtest_mtf_fast(ent_a, ent_open_ts, sig_caches[th], inst, mode, slm, tpm, min_trades=1, start_idx=is_end, end_idx=oos_end)
+            oos_r = backtest_mtf_fast(ent_a, ent_open_ts, sig_caches[th], inst, mode, slm, tpm, min_trades=1, start_idx=is_end, end_idx=oos_end, live_sizing=CALIB_LIVE_SIZING)
             stitched_oos_r.extend(oos_r["trades_r"])
             _fold_single_win = (oos_r["trades"] == 1 and len(oos_r["trades_r"]) == 1 and oos_r["trades_r"][0] > 0)
             if ((oos_r["trades"] >= 2 and oos_r["profit_factor"] >= 0.98) or _fold_single_win) and oos_r["max_dd"] <= 0.25:
@@ -3129,7 +3174,7 @@ def run_calibration(mode: str = "SWING", plot_chart: bool = True) -> None:
         stitched_oos_pf = (oos_gw / (oos_gl + 1e-8)) if stitched_oos_r else 0.0
 
         th, slm, tpm = latest_pick
-        full_r = backtest_mtf_fast(ent_a, ent_open_ts, sig_caches[th], inst, mode, slm, tpm, min_trades=8, start_idx=80, end_idx=n_ent)
+        full_r = backtest_mtf_fast(ent_a, ent_open_ts, sig_caches[th], inst, mode, slm, tpm, min_trades=8, start_idx=80, end_idx=n_ent, live_sizing=CALIB_LIVE_SIZING)
         base_spread_cal = float(GLOBAL["spread_pts"].get(inst, 1.0))
         base_slip_cal = float(GLOBAL["slippage_pts"].get(inst, 0.1))
         try:
@@ -3139,7 +3184,7 @@ def run_calibration(mode: str = "SWING", plot_chart: bool = True) -> None:
             # bukan full range yang didominasi in-sample (lihat committee di atas).
             _stress_oos_r: List[float] = []
             for _is_end, _oos_end in folds:
-                _sr = backtest_mtf_fast(ent_a, ent_open_ts, sig_caches[th], inst, mode, slm, tpm, min_trades=1, start_idx=_is_end, end_idx=_oos_end)
+                _sr = backtest_mtf_fast(ent_a, ent_open_ts, sig_caches[th], inst, mode, slm, tpm, min_trades=1, start_idx=_is_end, end_idx=_oos_end, live_sizing=CALIB_LIVE_SIZING)
                 _stress_oos_r.extend(_sr["trades_r"])
         finally:
             GLOBAL["spread_pts"][inst] = base_spread_cal

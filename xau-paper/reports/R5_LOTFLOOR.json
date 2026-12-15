@@ -1,0 +1,156 @@
+{
+  "riset": "R-5 lot-floor simulator: backtest continuous vs realitas akun $1.853,10 (INTRADAY R-12)",
+  "data": {
+    "sumber": "Dukascopy BID (asli, keyless)",
+    "entry": "30m (resample M1)",
+    "htf": "4h",
+    "n_ent": 24960,
+    "rentang": "2024-12-16 .. 2026-12-11"
+  },
+  "baseline_continuous": {
+    "fold_terpilih": [
+      {
+        "fold": 1,
+        "th": 70,
+        "sl_mult": 2.0,
+        "tp_mult": 6.0,
+        "oos_trades": 15,
+        "oos_rejects": 0,
+        "oos_pf": 1.63,
+        "oos_max_dd": 0.022,
+        "lulus": true
+      },
+      {
+        "fold": 2,
+        "th": 70,
+        "sl_mult": 2.0,
+        "tp_mult": 6.0,
+        "oos_trades": 14,
+        "oos_rejects": 0,
+        "oos_pf": 2.65,
+        "oos_max_dd": 0.015,
+        "lulus": true
+      },
+      {
+        "fold": 3,
+        "th": 70,
+        "sl_mult": 2.0,
+        "tp_mult": 6.0,
+        "oos_trades": 18,
+        "oos_rejects": 0,
+        "oos_pf": 1.42,
+        "oos_max_dd": 0.02,
+        "lulus": true
+      },
+      {
+        "fold": 4,
+        "th": 70,
+        "sl_mult": 1.8,
+        "tp_mult": 6.0,
+        "oos_trades": 17,
+        "oos_rejects": 0,
+        "oos_pf": 0.92,
+        "oos_max_dd": 0.04,
+        "lulus": false
+      }
+    ],
+    "pick_terakhir": {
+      "threshold": 70,
+      "sl_mult": 1.8,
+      "tp_mult": 6.0
+    },
+    "oos": {
+      "n": 64,
+      "pf": 1.55,
+      "fold_lulus": "3/4",
+      "rejected_overshoot": 0
+    },
+    "full": {
+      "trades": 149,
+      "pf": 1.38,
+      "wr": 0.329,
+      "max_dd": 0.114,
+      "rejected_overshoot": 0
+    },
+    "stress2x_oos_pf": 1.6,
+    "mc_prob": 0.95
+  },
+  "live_sizing_1853": {
+    "fold_terpilih": [
+      {
+        "fold": 1,
+        "th": 70,
+        "sl_mult": 2.0,
+        "tp_mult": 6.0,
+        "oos_trades": 5,
+        "oos_rejects": 20,
+        "oos_pf": 1.87,
+        "oos_max_dd": 0.029,
+        "lulus": true
+      },
+      {
+        "fold": 2,
+        "th": 70,
+        "sl_mult": 2.3,
+        "tp_mult": 6.0,
+        "oos_trades": 1,
+        "oos_rejects": 35,
+        "oos_pf": 0.0,
+        "oos_max_dd": 0.011,
+        "lulus": false
+      },
+      {
+        "fold": 3,
+        "th": 70,
+        "sl_mult": 1.8,
+        "tp_mult": 6.0,
+        "oos_trades": 9,
+        "oos_rejects": 22,
+        "oos_pf": 1.87,
+        "oos_max_dd": 0.027,
+        "lulus": true
+      },
+      {
+        "fold": 4,
+        "th": 70,
+        "sl_mult": 1.8,
+        "tp_mult": 6.0,
+        "oos_trades": 13,
+        "oos_rejects": 10,
+        "oos_pf": 0.44,
+        "oos_max_dd": 0.091,
+        "lulus": false
+      }
+    ],
+    "pick_terakhir": {
+      "threshold": 70,
+      "sl_mult": 1.8,
+      "tp_mult": 6.0
+    },
+    "oos": {
+      "n": 28,
+      "pf": 0.99,
+      "fold_lulus": "2/4",
+      "rejected_overshoot": 87
+    },
+    "full": {
+      "trades": 108,
+      "pf": 1.28,
+      "wr": 0.306,
+      "max_dd": 0.153,
+      "rejected_overshoot": 93
+    },
+    "stress2x_oos_pf": 1.24,
+    "mc_prob": 0.514
+  },
+  "floor_lot_statistik": {
+    "saldo": 1853.1,
+    "risk_pct_intraday": 0.75,
+    "budget_risk_usd": 13.9,
+    "batas_overshoot_1_5x_usd": 20.85,
+    "n_sinyal_mentah_pick_terakhir": 316,
+    "median_sl_usd": 17.05,
+    "pct_sl_lewat_batas_overshoot": 31.0
+  },
+  "catatan": "Prosedur WF/gates identik R-12 (RN-010). live_sizing memakai calc_lot() produksi: balance statis $1.853,10, slot INTRADAY 0.75%, floor 0.01, penolakan overshoot 1.5x. MC pada OOS stitched (in-sample dilarang)."
+}

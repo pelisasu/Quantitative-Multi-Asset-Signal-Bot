@@ -539,3 +539,45 @@ karena pemilik secara eksplisit memilih bangun dari nol di folder terpisah — h
 - Observasi Q5 (kemasaan spekulan ekstrem) disimpan sebagai catatan; jika suatu saat
   diuji ulang, wajib lewat lantai penuh lagi dgn n OOS jauh lebih besar (mis. multi-
   instrumen/log multi-dekade), bukan hanya 5 tahun emas.
+
+## RN-013 — R-5: Lot-Floor Simulator di Backtest — IMPLEMENTASI + ANGKA RIIL (2026-12-15)
+
+### Pertanyaan
+Seberapa besar distorsi backtest continuous-size ($10.000 ideal) vs realitas akun
+$1.853,10 (floor 0.01 + step 0.01 + penolakan overshoot 1.5x), khususnya pada mode
+INTRADAY yang sudah diadopsi (R-12)?
+
+### Implementasi (v4.9.10)
+- `backtest_mtf_fast(..., live_sizing=False)`: sizing persis `calc_lot()` produksi —
+  balance statis ACCOUNT, slot risiko per mode (SCALPING 0.50 / INTRADAY 0.75 /
+  SWING 0.75), floor 0.01, penolakan overshoot 1.5x (sinyal ditolak = skip, parity
+  live). Equity floor sim diskalakan proporsional (20% dari saldo, bukan konstanta
+  $2.000 era sim $10k). Tanpa `live_sizing`, perilaku lama TIDAK berubah (tes regresi).
+- Kalibrasi: kill-switch `BOT_CALIB_LIVE_SIZING` (default **OFF** — mengubah angka
+  gerbang; keputusan menyala = pemilik). 4 call-site `run_calibration` tersambung.
+- 6 tes baru (regresi 0, saldo riil, penolakan overshoot, kontrak calc_lot/slot
+  risiko, saldo besar, flag default-off). Total 158 tes hijau + self-test PASS.
+
+### Angka riset (Dukascopy asli, WF 4-fold identik R-12, INTRADAY H4->M30)
+| Varian | OOS n | OOS PF | Fold lulus | Full PF | Stress2x | MC | Ditolak overshoot |
+|---|---|---|---|---|---|---|---|
+| baseline continuous $10k | 64 | **1,55** | 3/4 | 1,38 | 1,60 | 95% | 0 |
+| live sizing $1.853,10 | 28 | **0,99** | 2/4 | 1,28 | 1,24 | 51% | **87** |
+
+- Statistik floor-lot (316 sinyal mentah pick terakhir): median SL **$17,05** vs batas
+  overshoot **$20,85**; **31,0%** sinyal mentah melewati batas (estimasi lama ~31% tepat).
+- Di jendela OOS: **76% usaha entry ditolak** (87 dari 115) — konsentrasi di fold dgn
+  ATR lebar; trade OOS turun 64 -> 28 (-56%).
+
+### Interpretasi jujur (belum vonis adopsi)
+- Dengan live_sizing, INTRADAY TIDAK lolos gerbang ketat di dataset riset ini
+  (OOS PF 0,99 < 1,02; MC 51% < 55%). Ini BUKAN vonis bahwa mode live rusak —
+  feed live berbeda (sl_ref, filter 5-lapis, feed multi-sumber), tapi distorsi
+  continuous-size terbukti BESAR dan satu arah (menyembunyikan penolakan riil).
+- Pilihan pemilik (tanpa melanggar rem):
+  1. Biarkan default (kalibrasi continuous) — terima distorsi, angka gerbang optimis.
+  2. `BOT_CALIB_LIVE_SIZING=1` — gerbang jujur-executable; INTRADAY kemungkinan
+     dinonaktifkan kalibrasi (konservatif, saldo aman).
+  3. Solusi struktural akun (cent/risiko berbeda) tetap hak pemilik & tidak diusulkan
+     melewati batas yang sudah ditetapkan.
+- Artefak: `xau-paper/research/run_r5_lotfloor.py`, `xau-paper/reports/R5_LOTFLOOR.json`.
