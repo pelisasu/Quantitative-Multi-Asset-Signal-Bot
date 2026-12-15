@@ -52,6 +52,7 @@ jobs:
           # (heartbeat hilang 1 jam tak fatal, detak berikutnya menulis lagi).
           if [ -f sirine_state.json ]; then
             cp -f sirine_state.json /tmp/sirine_state.json
+            rm -f sirine_state.json
             git config user.name "mistralai"
             git config user.email "bot@users.noreply.github.com"
             git fetch origin state-data || true

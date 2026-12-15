@@ -69,5 +69,6 @@ def test_persist_step_race_safe():
     steps = y["jobs"]["sirine"]["steps"]
     persist = [s for s in steps if s.get("name", "").startswith("Persist")][0]["run"]
     assert "cp -f sirine_state.json /tmp/" in persist, "state wajib diselamatkan ke /tmp"
+    assert "rm -f sirine_state.json" in persist, "v1.1.2: file untracked wajib dihapus sebelum checkout -B (git menolak checkout jika file untracked akan tertimpa)"
     assert "checkout -B" in persist, "wajib checkout -B (paksa) — anti 'would be overwritten'"
     assert "sleep 5" in persist, "wajib retry sekali saat balapan dengan bot utama"
