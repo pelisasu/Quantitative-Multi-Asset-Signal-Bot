@@ -818,3 +818,52 @@ hard-veto hanya memotong paritas live-vs-backtest tanpa bukti manfaat.
 yang berubah: 2 gerbang makro XAUUSD turun jadi informasional (default), flag
 kill-switch tersedia untuk pemulihan. Disiplin risiko 0.75%/0.5%, kunci mingguan 3%,
 hibernasi 3-SL — semua tidak disentuh.
+
+---
+
+## RN-020 — v4.9.15: R-19 Filter Relax Audit — vonis klaim "filter ketat saling menjegal & membuang sinyal bagus"
+
+**Tanggal:** 2026-12-15 | **Status: TERADOPSI (riset); klaim eksternal DIBANTAH oleh data**
+**Kommit:** v4.9.15 | **Jenis:** riset + knob riset default-off (perilaku produksi tidak berubah)
+
+### Pertanyaan riset
+Audit eksternal (v4.9.11 & v4.9.12) berulang kali mengklaim filter `evaluate_bar_pair_arrays`
+"saling menjegal" (adx_collapsing, slope EMA20 wajib searah di pullback, fakeout_hurst < 0.44)
+sehingga sinyal seret. Selama ini ditolak diperbaiki tanpa bukti. R-19 menjawabnya dengan data.
+
+### Metode
+- Knob riset env dibaca RUNTIME di `evaluate_bar_pair_arrays` (default = produksi ketat):
+  `BOT_FX_ADX_COLLAPSE_OFF`, `BOT_FX_PB_SLOPE_OFF`, `BOT_FX_HURST_MIN` (default 0.44).
+- WF 4-fold Dukascopy XAUUSD H1/H4 5 tahun; parameter per-fold dipilih dari in-sample saja;
+  OOS di-stitch; SEMUA varian dilaporkan (anti multiple-testing). Identik pola R-15/R-17.
+- 5 varian: baseline, V_adx, V_slope, V_hurst (0.40), V_all.
+
+### Hasil (`xau-paper/reports/R19_FILTER_RELAX.json`)
+| Varian | Raw sinyal | OOS n | OOS PF | ΔPF | Passes | Stress2x | MC |
+|---|---|---|---|---|---|---|---|
+| baseline (produksi) | 942 | 85 | 0.94 | — | 2/4 | 0.89 | 39% |
+| V_adx (tanpa veto collapse) | 948 (+6) | 85 (+0) | 0.94 | +0.00 | 2/4 | 0.89 | 39% |
+| V_slope (tanpa syarat slope) | 1284 (+342) | 105 (+20) | 0.84 | **−0.10** | 1/4 | 0.93 | 19% |
+| V_hurst (0.40) | 964 (+22) | 89 (+4) | 0.97 | +0.03 | 2/4 | 0.92 | 41% |
+| V_all | 1315 (+373) | 111 (+26) | 0.80 | **−0.14** | **0/4** | 0.95 | 12% |
+
+### Vonis
+1. **Klaim "filter membuang sinyal bagus" DIBANTAH**: melonggarkan filter menambah sinyal
+   (+342 raw di V_slope) tetapi MENURUNKAN PF OOS (−0.10) dan passes (2/4→1/4); kombinasi
+   semua varian jauh lebih buruk (PF 0.80, passes 0/4, MC 12%). Sinyal tambahan itu
+   adalah sinyal jelek yang sebelumnya berhasil disaring.
+2. **Veto adx_collapsing hampir tak pernah menjadi penentu** (raw +6, OOS +0) — klaim
+   bahwa ia "membunuh pullback" tidak didukung data.
+3. **V_hurst**: +0.03 PF pada +4 sinyal — di bawah ambang layak-klaim (perubahan dgn
+   n efektif sekecil ini tidak dapat dibedakan dari noise); TIDAK diusulkan ke produksi.
+4. **Kesimpulan praktis**: sinyal seret TIDAK disebabkan filter mesin. Akar terverifikasi:
+   lot-floor akun Standard (R-5/RN-013/RN-019: XAUUSD:SWING 0 trade live-sizing) dan
+   selektivitas skor — keduanya sudah ditangani/didokumentasikan. Filter ketat dipertahankan.
+
+### Hasil teknis
+- 7 tes baru (`tests/test_r19_filter_knobs.py`): knob dibaca runtime, veto collapse aktif
+  di produksi & floor adx<18 tetap saat knob on, slope-hijau berjalan bersih & deterministik,
+  ambang hurst dari env dgn default 0.44, hasil tanpa-env ≡ env eksplisit produksi, versi.
+- Perilaku produksi v4.9.15 identik v4.9.14 (knob default off); bump versi mengikuti
+  preseden R-5 (fitur riset yang mengubah angka gerbang bila dinyalakan).
+- Total: 292 tes hijau + self-test PASS.

@@ -60,7 +60,7 @@ except Exception:
 # ==============================================================================
 # CENTRAL CONFIG
 # ==============================================================================
-BOT_VERSION = "v4.9.14"
+BOT_VERSION = "v4.9.15"
 # v4.9.1: jurnal OP Pribadi (Revo Analyst) — dibaca audit utk laporan untung/rugi gabungan
 ANALYST_JOURNAL_PATH = Path(__file__).resolve().parent / "analyst_journal.jsonl"
 
@@ -1623,6 +1623,12 @@ def evaluate_bar_pair_arrays(
         if rt_cost > 0 and atr < float(GLOBAL["min_atr_cost_mult"]) * rt_cost:
             return None, f"low_atr_vs_cost ({atr:.2f}<{GLOBAL['min_atr_cost_mult']*rt_cost:.2f})"
 
+    # R-19 (RN-020): knob riset varian filter — dibaca RUNTIME agar runner riset
+    # bisa berganti varian tanpa re-import. DEFAULT = perilaku produksi saat ini
+    # (ketat). Jangan di-set di produksi tanpa bukti RN-020.
+    _fx_adx_off = os.getenv("BOT_FX_ADX_COLLAPSE_OFF", "0") == "1"
+    _fx_pb_slope_off = os.getenv("BOT_FX_PB_SLOPE_OFF", "0") == "1"
+
     adx = float(htf_a["adx14"][htf_idx])
     prev_adx = float(htf_a["adx14"][htf_idx - 2])
     er = float(htf_a["er20"][htf_idx])
@@ -1635,7 +1641,9 @@ def evaluate_bar_pair_arrays(
     regime = detect_regime_vals(adx, er, htf_atr, htf_rk, he20, he50)
     if regime in ("CHOPPY", "UNKNOWN"):
         return None, f"regime={regime} (skip chop)"
-    if adx < 18.0 or (math.isfinite(prev_adx) and adx < prev_adx - 3.0 and adx < 24.0):
+    if adx < 18.0 or (
+        not _fx_adx_off and math.isfinite(prev_adx) and adx < prev_adx - 3.0 and adx < 24.0
+    ):
         return None, f"adx_collapsing ({adx:.1f}<{prev_adx:.1f})"
     if htf_idx >= 12:
         _htf_rng12 = float(np.max(htf_a["High"][htf_idx - 11 : htf_idx + 1]) - np.min(htf_a["Low"][htf_idx - 11 : htf_idx + 1]))
@@ -1695,14 +1703,14 @@ def evaluate_bar_pair_arrays(
 
     bull_pb = (
         regime == "TREND" and htf_trend == 1 and hc > he50 and he50 > he200 and pdi > mdi
-        and ee20 > ee50 and slope > 0
+        and ee20 > ee50 and (_fx_pb_slope_off or slope > 0)
         and (ee50 - 0.35 * atr <= el <= ee20 + 0.25 * atr)
         and ec > ee20 and ec > eo and close_pos >= 0.62 and body_ratio >= 0.40
         and (up_wick_r <= max_wick) and 40.0 <= rsi <= 65.0
     )
     bear_pb = (
         regime == "TREND" and htf_trend == -1 and hc < he50 and he50 < he200 and mdi > pdi
-        and ee20 < ee50 and slope < 0
+        and ee20 < ee50 and (_fx_pb_slope_off or slope < 0)
         and (ee20 - 0.25 * atr <= eh <= ee50 + 0.35 * atr)
         and ec < ee20 and ec < eo and close_pos <= 0.38 and body_ratio >= 0.40
         and (lo_wick_r <= max_wick) and 35.0 <= rsi <= 60.0
@@ -1850,8 +1858,9 @@ def evaluate_bar_pair_arrays(
         return None, f"{diag} (no breakout/pullback)"
     if setup_name == "BREAKOUT":
         _hu_chk = hu if hu is not None else _hurst_exponent(ent_a["Close"][max(0, ent_idx - 299) : ent_idx + 1])
-        if _hu_chk is not None and _hu_chk < 0.44:
-            return None, f"{diag} (fakeout_hurst {_hu_chk:.2f}<0.44)"
+        _fx_hurst_min = float(os.getenv("BOT_FX_HURST_MIN", "0.44"))  # R-19 (RN-020): knob riset
+        if _hu_chk is not None and _hu_chk < _fx_hurst_min:
+            return None, f"{diag} (fakeout_hurst {_hu_chk:.2f}<{_fx_hurst_min:.2f})"
     if (direction == "BUY" and (hc <= he200 or hc <= he50)) or (direction == "SELL" and (hc >= he200 or hc >= he50)):
         return None, f"{diag} (counter-HTF EMA50/200)"
     if direction == "BUY" and (rsi > GLOBAL["rsi_max_buy"] or mad_z > GLOBAL["mad_z_max_abs"] or vwap_z > GLOBAL["vwap_z_max_abs"]):

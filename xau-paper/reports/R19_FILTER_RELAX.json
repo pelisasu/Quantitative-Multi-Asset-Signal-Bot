@@ -1,0 +1,295 @@
+{
+  "riset": "R-19 Filter Relax Audit (varian filter evaluate_bar_pair_arrays)",
+  "data": "Dukascopy XAUUSD H1 (43824 bar) + H4, 5 tahun",
+  "metode": "WF 4-fold stitched OOS, parameter dipilih per-fold dari in-sample (identik run_calibration); knob env R-19 dibaca runtime",
+  "raw_sinyal_per_varian": {
+    "baseline": 942,
+    "V_adx": 948,
+    "V_slope": 1284,
+    "V_hurst": 964,
+    "V_all": 1315
+  },
+  "variants": {
+    "baseline": {
+      "oos_trades": 85,
+      "oos_pf": 0.935,
+      "oos_passes": 2,
+      "folds": [
+        {
+          "fold": 1,
+          "th": 66,
+          "sl_mult": 2.6,
+          "tp_mult": 6.0,
+          "oos_trades": 18,
+          "oos_pf": 0.65,
+          "oos_max_dd": 0.038,
+          "lulus": false
+        },
+        {
+          "fold": 2,
+          "th": 66,
+          "sl_mult": 2.6,
+          "tp_mult": 6.0,
+          "oos_trades": 26,
+          "oos_pf": 1.09,
+          "oos_max_dd": 0.02,
+          "lulus": true
+        },
+        {
+          "fold": 3,
+          "th": 66,
+          "sl_mult": 2.6,
+          "tp_mult": 6.0,
+          "oos_trades": 19,
+          "oos_pf": 1.62,
+          "oos_max_dd": 0.02,
+          "lulus": true
+        },
+        {
+          "fold": 4,
+          "th": 66,
+          "sl_mult": 2.6,
+          "tp_mult": 6.0,
+          "oos_trades": 22,
+          "oos_pf": 0.53,
+          "oos_max_dd": 0.05,
+          "lulus": false
+        }
+      ],
+      "full_pf": 1.019,
+      "full_trades": 161,
+      "stress_pf_2x": 0.891,
+      "mc_prob": 0.388,
+      "pick": {
+        "th": 66,
+        "sl": 2.6,
+        "tp": 6.0
+      }
+    },
+    "V_adx": {
+      "oos_trades": 85,
+      "oos_pf": 0.935,
+      "oos_passes": 2,
+      "folds": [
+        {
+          "fold": 1,
+          "th": 66,
+          "sl_mult": 2.6,
+          "tp_mult": 6.0,
+          "oos_trades": 18,
+          "oos_pf": 0.65,
+          "oos_max_dd": 0.038,
+          "lulus": false
+        },
+        {
+          "fold": 2,
+          "th": 66,
+          "sl_mult": 2.6,
+          "tp_mult": 6.0,
+          "oos_trades": 26,
+          "oos_pf": 1.09,
+          "oos_max_dd": 0.02,
+          "lulus": true
+        },
+        {
+          "fold": 3,
+          "th": 66,
+          "sl_mult": 2.6,
+          "tp_mult": 6.0,
+          "oos_trades": 19,
+          "oos_pf": 1.62,
+          "oos_max_dd": 0.02,
+          "lulus": true
+        },
+        {
+          "fold": 4,
+          "th": 66,
+          "sl_mult": 2.6,
+          "tp_mult": 6.0,
+          "oos_trades": 22,
+          "oos_pf": 0.53,
+          "oos_max_dd": 0.05,
+          "lulus": false
+        }
+      ],
+      "full_pf": 1.01,
+      "full_trades": 162,
+      "stress_pf_2x": 0.891,
+      "mc_prob": 0.388,
+      "pick": {
+        "th": 66,
+        "sl": 2.6,
+        "tp": 6.0
+      }
+    },
+    "V_slope": {
+      "oos_trades": 105,
+      "oos_pf": 0.839,
+      "oos_passes": 1,
+      "folds": [
+        {
+          "fold": 1,
+          "th": 66,
+          "sl_mult": 2.6,
+          "tp_mult": 6.0,
+          "oos_trades": 21,
+          "oos_pf": 0.92,
+          "oos_max_dd": 0.03,
+          "lulus": false
+        },
+        {
+          "fold": 2,
+          "th": 66,
+          "sl_mult": 2.6,
+          "tp_mult": 6.0,
+          "oos_trades": 32,
+          "oos_pf": 0.84,
+          "oos_max_dd": 0.029,
+          "lulus": false
+        },
+        {
+          "fold": 3,
+          "th": 66,
+          "sl_mult": 2.6,
+          "tp_mult": 3.8,
+          "oos_trades": 26,
+          "oos_pf": 1.06,
+          "oos_max_dd": 0.025,
+          "lulus": true
+        },
+        {
+          "fold": 4,
+          "th": 66,
+          "sl_mult": 2.6,
+          "tp_mult": 3.8,
+          "oos_trades": 26,
+          "oos_pf": 0.56,
+          "oos_max_dd": 0.06,
+          "lulus": false
+        }
+      ],
+      "full_pf": 0.976,
+      "full_trades": 203,
+      "stress_pf_2x": 0.932,
+      "mc_prob": 0.19,
+      "pick": {
+        "th": 66,
+        "sl": 2.6,
+        "tp": 3.8
+      }
+    },
+    "V_hurst": {
+      "oos_trades": 89,
+      "oos_pf": 0.967,
+      "oos_passes": 2,
+      "folds": [
+        {
+          "fold": 1,
+          "th": 66,
+          "sl_mult": 2.6,
+          "tp_mult": 6.0,
+          "oos_trades": 20,
+          "oos_pf": 0.71,
+          "oos_max_dd": 0.036,
+          "lulus": false
+        },
+        {
+          "fold": 2,
+          "th": 66,
+          "sl_mult": 2.6,
+          "tp_mult": 6.0,
+          "oos_trades": 28,
+          "oos_pf": 1.16,
+          "oos_max_dd": 0.02,
+          "lulus": true
+        },
+        {
+          "fold": 3,
+          "th": 66,
+          "sl_mult": 2.6,
+          "tp_mult": 6.0,
+          "oos_trades": 19,
+          "oos_pf": 1.62,
+          "oos_max_dd": 0.02,
+          "lulus": true
+        },
+        {
+          "fold": 4,
+          "th": 66,
+          "sl_mult": 2.6,
+          "tp_mult": 6.0,
+          "oos_trades": 22,
+          "oos_pf": 0.53,
+          "oos_max_dd": 0.05,
+          "lulus": false
+        }
+      ],
+      "full_pf": 1.035,
+      "full_trades": 165,
+      "stress_pf_2x": 0.922,
+      "mc_prob": 0.412,
+      "pick": {
+        "th": 66,
+        "sl": 2.6,
+        "tp": 6.0
+      }
+    },
+    "V_all": {
+      "oos_trades": 111,
+      "oos_pf": 0.798,
+      "oos_passes": 0,
+      "folds": [
+        {
+          "fold": 1,
+          "th": 66,
+          "sl_mult": 2.6,
+          "tp_mult": 6.0,
+          "oos_trades": 23,
+          "oos_pf": 0.76,
+          "oos_max_dd": 0.035,
+          "lulus": false
+        },
+        {
+          "fold": 2,
+          "th": 66,
+          "sl_mult": 2.6,
+          "tp_mult": 6.0,
+          "oos_trades": 34,
+          "oos_pf": 0.9,
+          "oos_max_dd": 0.023,
+          "lulus": false
+        },
+        {
+          "fold": 3,
+          "th": 66,
+          "sl_mult": 2.3,
+          "tp_mult": 3.8,
+          "oos_trades": 28,
+          "oos_pf": 0.91,
+          "oos_max_dd": 0.032,
+          "lulus": false
+        },
+        {
+          "fold": 4,
+          "th": 66,
+          "sl_mult": 2.6,
+          "tp_mult": 3.8,
+          "oos_trades": 26,
+          "oos_pf": 0.56,
+          "oos_max_dd": 0.06,
+          "lulus": false
+        }
+      ],
+      "full_pf": 0.968,
+      "full_trades": 209,
+      "stress_pf_2x": 0.947,
+      "mc_prob": 0.12,
+      "pick": {
+        "th": 66,
+        "sl": 2.6,
+        "tp": 3.8
+      }
+    }
+  },
+  "catatan": "Vonis layak-klaim: OOS n>=40, PF stitched > baseline, tidak ditopang 1 fold, stress2x >= 1.0. Semua varian dilaporkan (anti multiple-testing). Knob R-19 default produksi = perilaku ketat; perubahan produksi butuh bukti + keputusan pemilik (RN-020)."
+}
