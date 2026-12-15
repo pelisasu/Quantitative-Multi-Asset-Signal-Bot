@@ -1,17 +1,24 @@
-# Panduan External Scheduler — repository_dispatch (RN-024)
+# Panduan External Scheduler — workflow_dispatch (RN-024, revisi keputusan pemilik)
 
 ## Kenapa perlu?
 Cron bawaan GitHub Actions (`schedule:`) **tidak dijamin tepat waktu**: saat load
 tinggi run bisa tertunda 20–60 menit atau di-drop total (terbukti: 6 slot
-berturut-turut bolong pada 2026-12-15). Penjadwal eksternal memicu
-`repository_dispatch` yang dieksekusi GitHub **dalam hitungan detik**.
+berturut-turut bolong pada 2026-12-15). Pemicu `workflow_dispatch` yang dipanggil
+penjadwal eksternal dieksekusi GitHub **dalam hitungan detik**.
 
-Strategi berlapis (opsi 3):
-1. Cron GitHub (5 slot + 2 slot cadangan :09/:39) — tetap jalan sebagai lapisan dasar.
-2. External scheduler tiap 15 menit — lapisan presisi.
+Keputusan pemilik: pakai **workflow_dispatch** (bukan repository_dispatch) supaya
+Fine-Grained PAT cukup dengan izin minimal **Actions: Read and write**
+(tanpa `Contents: write`).
+
+Strategi berlapis:
+1. Cron GitHub 7 slot/jam (3,9,18,24,33,39,48) — cadangan pasif, tetap ada.
+2. cron-job.org tiap slot `1,16,31,46` UTC — lapisan presisi, selaras penutupan
+   candle M15 (:00/:15/:30/:45) + 1 menit buffer.
 3. `workflow_run` (pasca-audit) + `push` — lapisan reaktif.
 
-Semua masuk grup concurrency `bot-pipeline-main` → tidak pernah balapan.
+Semua masuk grup `concurrency: bot-pipeline-${{ github.ref }}` dengan
+`cancel-in-progress: false` → jika dua pemicu datang bersamaan, run antrean
+**tidak pernah memotong** run sebelumnya di tengah penulisan state-data/bot.db.
 
 ---
 
@@ -19,56 +26,65 @@ Semua masuk grup concurrency `bot-pipeline-main` → tidak pernah balapan.
 
 1. GitHub → klik avatar → **Settings → Developer settings → Personal access tokens → Fine-grained tokens → Generate new token**.
 2. Isi:
-   - **Token name**: `bot-tick-scheduler`
-   - **Expiration**: 90 hari (ingat untuk diperbarui; taruh pengingat)
+   - **Token name**: `bot-live-scheduler`
+   - **Expiration**: 90 hari (pasang pengingat untuk rotasi)
    - **Resource owner**: `pelisasu`
    - **Repository access**: **Only select repositories** → pilih `Quantitative-Multi-Asset-Signal-Bot`
-3. Permissions:
-   - **Contents**: Read and write *(syarat wajib untuk endpoint `/dispatches`)*
-   - Permissions lain: tidak perlu — jangan beri lebih.
-4. Generate → **salin token** (format `github_pat_...`). Token hanya ditampilkan sekali.
+3. Permissions → **Repository permissions** → **Actions**: **Read and write**.
+   - Semua permission lain: **No access** (tidak perlu Contents/Metadata diubah —
+     Metadata otomatis read-only dan memang wajib).
+4. **Generate token** → salin (format `github_pat_...`). Hanya ditampilkan sekali.
 
-> Keamanan: token ini hanya berlaku untuk 1 repo ini, dengan izin minimal.
-> Simpan HANYA di penjadwal eksternal — jangan pernah commit ke repo.
-
-## Langkah 2 — Daftar cron-job.org (gratis)
+## Langkah 2 — Konfigurasi cron-job.org (gratis)
 
 1. Buka https://cron-job.org → daftar → verifikasi email.
-2. **Cronjobs → Create cronjob**:
-   - **Title**: `bot-tick`
-   - **URL**: `https://api.github.com/repos/pelisasu/Quantitative-Multi-Asset-Signal-Bot/dispatches`
-   - **Method/schedule**: Every 15 minutes
-   - **Advanced → Headers** → tambah 2 header:
-     | Header | Value |
-     |---|---|
-     | `Authorization` | `Bearer github_pat_XXXX` (token dari Langkah 1) |
-     | `Accept` | `application/vnd.github+json` |
-   - **Advanced → Request body** → aktifkan, pilih Raw:
-     ```json
-     {"event_type": "bot-tick"}
+2. **Cronjobs → Create cronjob**, isi persis:
+   - **Title**: `bot-live-tick`
+   - **URL** (endpoint persis repo ini):
      ```
-3. **Save** → tombol **Enable** → uji dengan **"Run now"** sekali.
-
-Alternatif: UptimeRobot/Actionflow — syaratnya sama: POST JSON dengan 2 header itu.
+     https://api.github.com/repos/pelisasu/Quantitative-Multi-Asset-Signal-Bot/actions/workflows/signal_bot.yml/dispatches
+     ```
+   - **Method**: `POST` (atau `POST/GET` dropdown → pilih POST)
+   - **Schedule**: tab *Cron Expression* (atau "Advanced") → masukkan:
+     ```
+     1,16,31,46 * * * *
+     ```
+     (jalur menit 1,16,31,46 — selaras penutupan candle M15 dengan buffer 1 menit;
+     timezone cron-job.org set **UTC** di pengaturan akun.)
+3. **Advanced → Headers** → tambah 3 header:
+   | Header | Value |
+   |---|---|
+   | `Authorization` | `Bearer github_pat_XXXX` (token Langkah 1) |
+   | `Accept` | `application/vnd.github+json` |
+   | `X-GitHub-Api-Version` | `2022-11-28` |
+4. **Advanced → Request body** → aktifkan, pilih **Raw / application/json**:
+   ```json
+   {"ref": "main", "inputs": {"mode": "live"}}
+   ```
+5. **Save** → **Enable** → tekan **"Run now"** sekali untuk uji.
 
 ## Langkah 3 — Verifikasi
 
-1. Setelah "Run now", buka repo → **Actions** → muncul run
-   "Quantitative Multi-Asset Signal Bot" dengan event **`repository_dispatch`**.
-2. Log baris `[run] v4.9.17-XAU-NAS mode=live ...` → berarti rantai lengkap:
-   external scheduler → repository_dispatch → bot live → Telegram.
-3. Telegram Bapak akan menerima pesan siklus (audit ringkas/sinyal bila ada).
+1. Repo → **Actions** → muncul run "Quantitative Multi-Asset Signal Bot" dengan
+   pemicu **`workflow_dispatch`** pada commit terbaru (`main`).
+2. Di log step *Execute bot*, baris `[run] v4.9.17-XAU-NAS mode=live ...` → rantai
+   lengkap: cron-job.org → workflow_dispatch → bot live → Telegram.
+3. Selanjutnya run akan muncul otomatis tiap :01, :16, :31, :46 UTC.
 
 ## Catatan Operasional
 
-- **Mode**: pemicu eksternal selalu `mode=live` (default). Untuk backtest/audit
-  tetap manual via Actions → Run workflow.
-- **Rotasi token**: PAT fine-grained maksimal 1 tahun; saat mendekati kedaluwarsa,
-  buat token baru, ganti di cron-job.org, lalu cabut yang lama.
-- **Rate limit**: endpoint `/dispatches` cukup longgar untuk 4 request/jam dari
-  satu penjadwal.
-- **Jika Telegram tidak menerima apa pun >1 jam**: cek Actions (apakah ada run
-  repository_dispatch). Tidak ada → token kedaluwarsa/di-revoke. Ada tapi gagal →
-  baca log `Execute bot` dan jalankan `--mode doctor`.
+- **Mode**: tick eksternal selalu `mode=live`. Untuk `backtest`/`audit` tetap
+  manual via Actions → Run workflow → pilih mode.
+- **Token kedaluwarsa**: jika run berhenti muncul, hampir pasti PAT kedaluwarsa/
+  di-revoke — buat token baru, ganti nilai header `Authorization` di cron-job.org.
+- **Uji cepat dari terminal** (opsional):
+  ```bash
+  curl -X POST \
+    -H "Authorization: Bearer github_pat_XXXX" \
+    -H "Accept: application/vnd.github+json" \
+    -d '{"ref":"main","inputs":{"mode":"live"}}' \
+    https://api.github.com/repos/pelisasu/Quantitative-Multi-Asset-Signal-Bot/actions/workflows/signal_bot.yml/dispatches
+  ```
+  Respons kosong HTTP 204 = sukses.
 - Bot tetap punya **dead-man's switch** di audit harian + guard stale-state, jadi
   kegagalan scheduler eksternal tidak membuat bot diam tanpa jejak.

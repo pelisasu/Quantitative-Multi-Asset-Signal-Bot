@@ -1037,3 +1037,17 @@ Kedua sumber selalu ditolak → mode INTRADAY XAUUSD tidak pernah terkalibrasi.
 ### Verifikasi
 - Tes workflow existing tetap hijau (cron off-round-minute, `workflow_run:` ada, dead-man).
 - 304 tes passed; perubahan murni YAML — bot.py byte-identik.
+
+### RN-024 Revisi (keputusan pemilik): workflow_dispatch, bukan repository_dispatch
+Pemilik memilih pemicu `workflow_dispatch` dari cron-job.org agar Fine-Grained PAT
+cukup **Actions: Read and write** (tanpa `Contents: write`):
+- Blok `repository_dispatch` Dihapus kembali dari `signal_bot.yml`.
+- `workflow_dispatch` existing dipertahankan (inputs.mode, default live) — dipakai
+  penjadwal eksternal dengan body `{"ref":"main","inputs":{"mode":"live"}}`.
+- `concurrency: bot-pipeline-${{ github.ref }}` + `cancel-in-progress: false`
+  dieksplisitkan sebagai jaminan: run antrean tidak memotong penulisan state-data/db.
+- Schedule cron GitHub (7 slot: 3,9,18,24,33,39,48) tetap sebagai cadangan pasif.
+- Jadwal eksternal: `1,16,31,46 * * * *` UTC (M15 close +1 menit).
+- Tes penjaga baru: kontrak workflow_dispatch + concurrency + schedule
+  (`test_forensic_bot.py::test_external_scheduler_workflow_dispatch_contract`).
+- Panduan lengkap: `docs/EXTERNAL_SCHEDULER_SETUP.md`.

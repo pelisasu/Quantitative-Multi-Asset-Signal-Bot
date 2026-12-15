@@ -573,6 +573,23 @@ class V465SchedulerMarginTests(unittest.TestCase):
             self.assertNotIn(m % 5, (0,), f"menit bulat {m} rawan dibuang scheduler")
         self.assertIn("workflow_run:", y)  # eval instan pasca-audit
 
+    def test_external_scheduler_workflow_dispatch_contract(self):
+        # v4.9.17 (RN-024): external scheduler (cron-job.org) memanggil workflow_dispatch
+        # (bukan repository_dispatch) supaya PAT fine-grained cukup Actions: Read and write.
+        import io as _io
+        import yaml as _yaml
+        y_raw = _io.open(".github/workflows/signal_bot.yml", encoding="utf-8").read()
+        y = _yaml.safe_load(y_raw)
+        on = y.get(True) or y.get("on") or {}
+        self.assertNotIn("repository_dispatch", on, "repository_dispatch dihapus (keputusan pemilik)")
+        wd = on["workflow_dispatch"]
+        self.assertEqual(wd["inputs"]["mode"]["default"], "live")
+        self.assertIn("live", wd["inputs"]["mode"]["options"])
+        conc = y["concurrency"]
+        self.assertEqual(conc["cancel-in-progress"], False)  # state-data/db tak terputus di tengah
+        self.assertTrue(conc["group"].startswith("bot-pipeline-"))
+        self.assertIn("schedule", on)  # cron GitHub tetap cadangan pasif
+
 
 class V464SignalFormatTests(unittest.TestCase):
     """v4.6.4: pesan sinyal wajib menampilkan TP1/TP2/TP3 lengkap, urut benar,

@@ -18,12 +18,6 @@ on:
     workflows: ["Bot Daily Audit (Forensik & Dead-Man's Switch)"]
     types: [completed]
 
-  # v4.9.17 (RN-024): pemicu external scheduler (cron-job.org/UptimeRobot) via PAT.
-  # Cron bawaan GitHub Actions sering tertunda/di-drop saat load tinggi; repository_dispatch
-  # dari penjadwal eksternal memberi ketepatan ±detik. Body: {"event_type": "bot-tick"}.
-  repository_dispatch:
-    types: [bot-tick]
-
   push:
     branches:
       - main
@@ -130,7 +124,9 @@ jobs:
       - name: Execute bot
         if: github.event_name != 'pull_request'
         env:
-          MODE: ${{ github.event.inputs.mode || github.event.client_payload.mode || 'live' }}
+          # v4.9.17 (RN-024): external scheduler (cron-job.org) memanggil workflow_dispatch
+          # dengan inputs.mode=live; penjadwal GitHub/push tetap default live.
+          MODE: ${{ github.event.inputs.mode || 'live' }}
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
