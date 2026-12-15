@@ -60,7 +60,7 @@ except Exception:
 # ==============================================================================
 # CENTRAL CONFIG
 # ==============================================================================
-BOT_VERSION = "v4.9.13"
+BOT_VERSION = "v4.9.14"
 # v4.9.1: jurnal OP Pribadi (Revo Analyst) — dibaca audit utk laporan untung/rugi gabungan
 ANALYST_JOURNAL_PATH = Path(__file__).resolve().parent / "analyst_journal.jsonl"
 
@@ -114,6 +114,14 @@ ENABLE_INTRADAY      = os.getenv("BOT_ENABLE_INTRADAY", "1") == "1"
 # DEFAULT OFF: mengubah angka gerbang (lebih ketat); keputusan menyala = pemilik
 # (RN-013: dgn live_sizing, INTRADAY di data riset OOS PF 0.99 / MC 51% vs 1.55/95%).
 CALIB_LIVE_SIZING    = os.getenv("BOT_CALIB_LIVE_SIZING", "0") == "1"
+# R-18 (v4.9.14, keputusan pemilik RN-019): gerbang makro DXY & DFII10 turun jadi
+# INFORMASIONAL (tidak memblokir sinyal live). Bukti R-17 (RN-017): 0 veto di
+# replay WF 5 tahun => gerbang nyaris tidak pernah aktif secara historis;
+# membiarkannya hard-veto hanya memotong paritas live-vs-backtest tanpa bukti
+# manfaat. Gerbang 5-lapis TETAP hard-veto (satu-satunya dgn bukti arah positif).
+# Kill-switch utk memulihkan perilaku hard-veto: BOT_DXY_VETO=1 / BOT_DFII10_VETO=1.
+DXY_VETO             = os.getenv("BOT_DXY_VETO", "0") == "1"
+DFII10_VETO          = os.getenv("BOT_DFII10_VETO", "0") == "1"
 TRACK_EQUITY         = os.getenv("BOT_TRACK_EQUITY", "0").strip().lower() in ("1", "true", "yes")
 NEWS_FEED_URL        = os.getenv("BOT_NEWS_FEED_URL", "https://nfs.faireconomy.media/ff_calendar_thisweek.xml")
 NEWS_BLOCK_MIN       = float(os.getenv("BOT_NEWS_BLOCK_MIN", "45"))
@@ -2577,12 +2585,18 @@ def evaluate_signal(
                 _dxy_surge = dxy_macro["trend"] == "BULL" and dxy_macro["z"] >= 0.85 and dxy_macro["rsi"] >= 58.0
                 _dxy_crash = dxy_macro["trend"] == "BEAR" and dxy_macro["z"] <= -0.85 and dxy_macro["rsi"] <= 42.0
                 if (direction == "BUY" and _dxy_surge) or (direction == "SELL" and _dxy_crash):
-                    if setup_name == "BREAKOUT" or score < max(threshold + 10, 78):
+                    if DXY_VETO:
+                        if setup_name == "BREAKOUT" or score < max(threshold + 10, 78):
+                            logging.info(
+                                f"[eval] {instrument} {mode} | skip: berlawanan DXY 1h ({dxy_macro['trend']} z={dxy_macro['z']:+.2f} rsi={dxy_macro['rsi']})"
+                            )
+                            note_reject("macro")
+                            return None
+                    else:
+                        # R-18 (RN-019): informasional — tercatat di log, tidak memblokir.
                         logging.info(
-                            f"[eval] {instrument} {mode} | skip: berlawanan DXY 1h ({dxy_macro['trend']} z={dxy_macro['z']:+.2f} rsi={dxy_macro['rsi']})"
+                            f"[eval] {instrument} {mode} | info: berlawanan DXY 1h ({dxy_macro['trend']} z={dxy_macro['z']:+.2f} rsi={dxy_macro['rsi']}) — informasional (R-17/RN-019), tidak memblokir"
                         )
-                        note_reject("macro")
-                        return None
         except Exception:
             pass
         try:
@@ -2593,11 +2607,17 @@ def evaluate_signal(
                 if (direction == "BUY" and ry_delta >= 0.15 and score < macro_req) or (
                     direction == "SELL" and ry_delta <= -0.15 and score < macro_req
                 ):
-                    logging.info(
-                        f"[eval] {instrument} {mode} | skip: macro DFII10 delta={ry_delta:+.2f} melawan {direction} (score {score}<{macro_req})"
-                    )
-                    note_reject("macro")
-                    return None
+                    if DFII10_VETO:
+                        logging.info(
+                            f"[eval] {instrument} {mode} | skip: macro DFII10 delta={ry_delta:+.2f} melawan {direction} (score {score}<{macro_req})"
+                        )
+                        note_reject("macro")
+                        return None
+                    else:
+                        # R-18 (RN-019): informasional — tercatat di log, tidak memblokir.
+                        logging.info(
+                            f"[eval] {instrument} {mode} | info: macro DFII10 delta={ry_delta:+.2f} melawan {direction} (score {score}<{macro_req}) — informasional (R-17/RN-019), tidak memblokir"
+                        )
         except Exception:
             pass
         try:

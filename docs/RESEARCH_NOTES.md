@@ -757,3 +757,64 @@ retry (2 tes), kontrak (ok, alasan) + tanpa pencatatan internal, urutan ctx off-
 kategori warmup, fallback _ent_sec. Fixture 3 file tes lama ditambah kolom `direction`
 (skema kanonik memang selalu memilikinya). Total: **275 tes hijau + self-test PASS**.
 Tidak ada perubahan logika sinyal/sizing/risk — hanya integritas data & observabilitas.
+
+---
+
+## RN-019 — v4.9.14: Eksekusi 3 Keputusan Pemilik (Live-Sizing Backtest, Demosi Gate Makro, Solusi Cent-Account)
+
+**Tanggal:** 2026-12-15 | **Status: TERADOPSI** (semua disetujui pemilik: "1,2,3")
+**Kommit:** v4.9.14 | **Jenis:** produksi (demosi gate) + riset (backtest) + konfigurasi/playbook
+
+### Konteks
+Di akhir v4.9.13 (RN-018) diajukan 3 keputusan pemilik. Pemilik menyetujui ketiganya.
+
+### Keputusan 1 — Satu backtest jujur dengan `BOT_CALIB_LIVE_SIZING=1`
+Dijalankan 2026-12-15T04:02Z, mode `backtest` (SWING + SCALPING + INTRADAY, semua
+instrumen). **Caveat jujur lingkungan:** sandbox tanpa `TWELVEDATA_API_KEY` → histori
+jatuh ke PAXG/Coinbase/yfinance yang lebih pendek; karenanya hasil INTRADAY =
+"insufficient history" di sandbox. SWING/SCALPING cukup datanya untuk vonis arah.
+
+| Instrumen:Mode | Status | Folds | OOS trades | OOS PF | OOS MC | Catatan |
+|---|---|---|---|---|---|---|
+| XAUUSD:SWING | **DISABLED** | 0/3 | **0** | 0.00 | 0% | **0 trade bahkan in-sample** — semua mati di lot-floor $20.85. Pembunuh #1 terkonfirmasi empiris. |
+| NAS100:SWING | DISABLED | 3/4 | 9 (<12) | 1.94 | 83% | Sinyal cukup baik tapi sampel OOS di bawah syarat (data sandbox lebih pendek). |
+| BTCUSD:SWING | DISABLED | 1/4 | 18 | 1.27 | 65% | Gagal fold. |
+| ETHUSD:SWING | DISABLED | 2/4 | 16 | 1.15 | 60% | Gagal fold. |
+| XAUUSD:SCALPING | DISABLED | 1/3 | 4 | 1.56 | 0% | OOS <5 → MC in-sample dilarang (v4.9.3 #8). |
+| NAS100:SCALPING | DISABLED | 1/3 | 7 | 0.44 | 18% | Lembar. |
+| **BTCUSD:SCALPING** | **ENABLED** | 2/4 | **23** | **2.20** | **96%** | WR 55.3%, SQN 2.26, MDD 1.4%, STRESS2X 1.85 — **satu-satunya yang selamat dengan sizing riil di data sandbox**. |
+| ETHUSD:SCALPING | DISABLED | 2/4 | 19 | 1.14 | 56% | Gagal fold. |
+| Semua:INTRADAY | skip | — | — | — | — | "insufficient history" di sandbox (TwelveData absen). **Wajib diulang dari mesin pemilik** — di sana RN-013 sudah mencatat OOS PF 0.99/MC 51% dgn live sizing. |
+
+**Vonis:** ilusi kalibrasi $10k terkonfirmasi di lapangan — XAUUSD:SWING mati total
+(bukan "sinyal jarang", melainkan nol eksekusi) pada akun Standard; BTCUSD:SCALPING
+adalah satu-satunya kombinasi yang terbukti executable pada saldo $1,853.10 di data
+yang tersedia. File `calibrated_params_v4_2.json` hasil run ini TIDAK di-commit
+(gitignored); produksi tetap memakai params pemilik hingga kalibrasi ulang dari
+mesin pemilik.
+
+### Keputusan 2 — Demosi DXY & DFII10 jadi INFORMASIONAL
+Bukti R-17 (RN-017): 0 veto di replay WF 5 tahun → gerbang nyaris tak pernah aktif;
+hard-veto hanya memotong paritas live-vs-backtest tanpa bukti manfaat.
+- `evaluate_signal`: blok DXY & DFII10 kini hanya hard-veto jika `DXY_VETO` /
+  `DFII10_VETO` aktif. Default: **INFORMASIONAL** (log `[eval] ... info: ...`, tidak
+  memblokir, tidak dihitung penolakan).
+- Kill-switch pemulihan hard-veto: `BOT_DXY_VETO=1` / `BOT_DFII10_VETO=1`.
+- Gerbang **5-lapis TETAP hard-veto** (satu-satunya dgn bukti arah positif R-17).
+- `BOT_VERSION` → v4.9.14 (perubahan perilaku live).
+
+### Keputusan 3 — Solusi cent-account + kunci matematis
+- Akun MT5 Cent Headway (1.0 lot = 1 oz, `XAU_PIP_VALUE=1.0`): SL $28 pada saldo
+  $1,853.10 / risiko 0.75% → lot **0.49**, risiko riil **$13.72 = 0.7404%** — diterima
+  tanpa penolakan overshoot. **Tidak ada perubahan logika `calc_lot`** — murni konfigurasi.
+- Playbook lengkap + langkah verifikasi spesifikasi kontrak broker:
+  `docs/CENT_ACCOUNT_PLAYBOOK.md`.
+- Dikunci 5 tes presisi (`tests/test_v4914_demote_macro_gates.py`): varian USD
+  ternormalisasi, varian native USc (BOT_BALANCE=185310 + pip 100 → identik),
+  penolakan Standard SL $28, batas tepat SL $20 (warn tanpa tolak), SL $12 presisi.
+
+### Hasil
+10 tes baru hijau + assert versi → (4,9,14). Tanpa perubahan sinyal/entry/sizing;
+yang berubah: 2 gerbang makro XAUUSD turun jadi informasional (default), flag
+kill-switch tersedia untuk pemulihan. Disiplin risiko 0.75%/0.5%, kunci mingguan 3%,
+hibernasi 3-SL — semua tidak disentuh.
