@@ -1051,3 +1051,44 @@ cukup **Actions: Read and write** (tanpa `Contents: write`):
 - Tes penjaga baru: kontrak workflow_dispatch + concurrency + schedule
   (`test_forensic_bot.py::test_external_scheduler_workflow_dispatch_contract`).
 - Panduan lengkap: `docs/EXTERNAL_SCHEDULER_SETUP.md`.
+
+## RN-025 — R-25 Synthetic Dice Lab (2026-12-15)
+
+**Pertanyaan:** apakah ada keluarga strategi apapun yang bisa mengalahkan indeks sintetis
+ber-volatilitas konstan (profil VOL_88 Headway) SETELAH biaya spread, tanpa data broker?
+
+**Metode:** Monte Carlo random-walk log-normal, vol tahunan 88% (σ_bar M15 = 0.88×√(15/525600)),
+spread 137 poin dari harga ~1.059.215 (0.01293% per putaran), SL=2σ_bar, TP=3σ_bar (RR 1:1.5),
+120 jalur × 8.000 bar M15, seed tetap 2501. 6 keluarga strategi: MA-cross 20/50, momentum ROC20,
+z-score mean-reversion (±2σ), RSI(14) 30/70, Bollinger breakout (20,2), dan **kontrol acak**
+(entry acak tiap ~40 bar). Tanpa lookahead: sinyal di close, eksekusi di close, P&L memakai
+harga aktual (bukan nilai SL/TP yang dibulatkan).
+
+**Hasil (±330.000 trade):** semua keluarga strategi PF < 1.
+
+| Strategi | n | WR | PF | avg R/trade |
+|---|---|---|---|---|
+| Bollinger breakout | 41.806 | 42.3% | 0.994 | −0.004 |
+| MA-cross 20/50 | 93.923 | 42.2% | 0.986 | −0.011 |
+| Momentum ROC20 | 87.215 | 42.0% | 0.979 | −0.016 |
+| Kontrol acak | 18.666 | 41.8% | 0.977 | −0.017 |
+| Z-score reversion | 36.293 | 42.0% | 0.977 | −0.018 |
+| RSI 30/70 | 51.948 | 41.9% | 0.973 | −0.021 |
+
+**Verdict:** PADA DADU JUJUR (random walk murni), TIDAK ADA strategi yang untung setelah
+spread — termasuk kontrol acak, yang membuktikan simulator tidak bias (iterasi pertama lab
+justru menangkap bias recorder sendiri: pencatatan SL/TP konstan menghasilkan "PF 1.06 palsu";
+setelah P&L harga aktual, semua jatuh di bawah 1.0). Implikasi:
+
+1. **VOL_88/TOT_100 tanpa data historis = tidak bisa diuji, dan prior tidak mendukung** —
+   satu-satunya sisi untung yang mungkin adalah struktur non-acak di RNG broker, yang hanya
+   bisa dibuktikan dengan data Headway sendiri. Keputusan pemilik menunda VOL_88 terkonfirmasi
+   rasional (bukan menyerah — disiplin bukti).
+2. **Peringatan perlindungan:** penjual "bot/EA sinyal sintetis akurat tinggi" menjual hal
+   yang secara statistik tidak mungkin pada dadu jujur; jika klaim mereka benar, itu justru
+   bukti RNG-nya TIDAK jujur — risiko yang lebih berbahaya lagi.
+3. **Break-even edge:** biaya spread ≈ 0.0137R per trade pada RR 1:1.5 — kecil secara absolut,
+   tapi pada dadu jujur tidak ada edge untuk menutupnya.
+
+**Replikasi:** `python3 xau-paper/research/run_r25_synthetic_dice_lab.py` (butuh numpy).
+Laporan: `xau-paper/reports/R25_SYNTHETIC_DICE_LAB.json`.
