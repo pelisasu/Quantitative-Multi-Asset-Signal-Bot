@@ -35,13 +35,14 @@ sentinel/
 │   ├── indicators.py    <- causal indicators (EMA/ATR/RSI/ADX/swings)
 │   └── report.py        <- structured Market Analysis Report (Bull + Bear case)
 ├── strategy/
-│   └── __init__.py      <- deterministic entry/exit rules (Phase 3, queued)
+│   └── engine.py        <- deterministic trend-pullback v0 (Phase 3, DONE)
 ├── risk/
 │   ├── __init__.py
 │   └── engine.py        <- hard risk engine (Phase 3, unit-tested)
 ├── backtest/
 │   ├── __init__.py
-│   └── friction.py      <- spread/slippage/fee model (Phase 4, queued engine)
+│   ├── engine.py        <- causal bar-loop backtester (Phase 4, first cut)
+│   └── friction.py      <- spread/slippage/fee model (Phase 4, stress 2x first-class)
 └── execution/
     ├── __init__.py
     └── paper.py         <- paper broker + journal + Telegram notify (Phase 5)
@@ -61,5 +62,6 @@ sentinel/
 - Phase 1 (workspace + guardrail scaffolding): **DONE**
 - Phase 3 core (hard risk engine): **DONE, unit-tested** (see `tests/test_sentinel_risk_engine.py`)
 - Phase 2 (analysis engine v0: regime + levels + Bull/Bear report): **DONE (v0)**
-- Phase 4 (backtest engine + 2x stress): queued
+- Phase 3 (strategy v0, deterministic + causal): **DONE, unit-tested**
+- Phase 4 (backtest engine + 2x stress): **first cut DONE** (full WF + calibration queued)
 - Phase 5 (paper broker + Telegram): queued

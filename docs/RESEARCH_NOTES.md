@@ -604,3 +604,36 @@ Case + level invalidasi) ke dua laporan sistem lama, tanpa mengubah logika sinya
   terurut + kedua formatter memuat BULL/BEAR/Invalidasi (bot & revo, data sintetis).
 - Shadow: formatter dijalankan pada data sintetis via tes; perilaku sinyal/entry/
   exit TIDAK berubah (murni format pesan + field dict tambahan).
+
+## RN-015 — SENTINEL Phase 3 (+Phase 4 first cut): Strategi Deterministik + Mesin Backtest Kausal (2026-12-15)
+
+### Yang dibangun
+- `sentinel/strategy/engine.py`: strategi **trend-pullback v0** deterministik & kausal
+  (EMA20/50/200 + ADX>=20 + RSI + pullback reclaim; SL = swing 5-bar ± 0.5×ATR,
+  cap 2.5×ATR; TP 2R; max_hold 48 bar; cooldown 8 bar). Semua sinyal WAJIB bawa SL.
+- `sentinel/backtest/engine.py`: mesin backtest bar-per-bar **kausal** — entry open
+  bar berikutnya, biaya friction (entry & exit adverse), ambiguitas intrabar diasumsikan
+  **SL duluan** (pesimis), SEMUA order lewat `RiskEngine` dulu (sizing floor 0.01,
+  overshoot 1.5x ditolak, kill-switch harian 3% LATCH, cap exposure) — sinyal ditolak
+  dihitung jujur, tidak diam-diam diisi.
+- 6 tes baru: determinisme, **kausalitas via invariansi truncation**, sisi SL wajib,
+  sizing via RiskEngine, overshoot ditolak (bukan diam-diam dieksekusi), stress 2×
+  tidak pernah lebih untung dari baseline. Total **171 tes hijau + self-test PASS**.
+
+### Angka pertama di data asli (H1 Dukascopy, 43.824 bar, EKSPLORATORI full-sample)
+| Varian | n | WR | PF | avg R | total R | MDD | ditolak |
+|---|---|---|---|---|---|---|---|
+| baseline ($1.000, 0.75%) | 626 | 34% | **0,90** | -0,07 | -46,4 | 41,5% | 445 (overshoot) |
+| stress 2x | 597 | 32% | **0,74** | -0,20 | -118,2 | 94,8% | 439 + 1.617 kill-switch |
+| saldo riil $1.853,10 | 797 | 36% | **0,98** | -0,01 | -11,6 | 33,1% | 185 (overshoot) |
+
+### Interpretasi jujur
+- **Strategi v0 BELUM punya edge** di full-sample eksploratori (PF < 1 di semua varian).
+  Ini justru bukti SENTINEL bekerja: rem (RiskEngine, kill-switch, overshoot, stress)
+  menahan kerugian dan mengungkap kegagalan SEBELUM uang riil.
+- Dilarang menarik kesimpulan adopsi dari angka eksploratori (belum WF).
+- Langkah Phase 4 penuh: WF multi-fold + kalibrasi param (adx_min, tp_r, max_sl_atr,
+  cooldown) + gerbang bot; strategi diulang/divariasikan atau dibunuh berdasarkan bukti.
+
+### Artefak
+- `xau-paper/research/run_sentinel_phase3.py`, `xau-paper/reports/SENTINEL_PHASE3.json`.
