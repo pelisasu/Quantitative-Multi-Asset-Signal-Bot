@@ -61,3 +61,13 @@ def test_heartbeat_written_on_run():
     assert "_heartbeat" in src, "denyut jantung wajib ada di state"
     assert "keluar rapi tanpa evaluasi" in src, "kegagalan data wajib keluar rapi (anti-crash)"
     assert "fetch_dxy_context" in src, "konteks DXY wajib ada"
+
+
+def test_persist_step_race_safe():
+    """v1.1.1: langkah persist wajib tahan-balapan & tahan-checkout-refuse."""
+    y = yaml.safe_load(open(".github/workflows/sirine_bot.yml", encoding="utf-8"))
+    steps = y["jobs"]["sirine"]["steps"]
+    persist = [s for s in steps if s.get("name", "").startswith("Persist")][0]["run"]
+    assert "cp -f sirine_state.json /tmp/" in persist, "state wajib diselamatkan ke /tmp"
+    assert "checkout -B" in persist, "wajib checkout -B (paksa) — anti 'would be overwritten'"
+    assert "sleep 5" in persist, "wajib retry sekali saat balapan dengan bot utama"

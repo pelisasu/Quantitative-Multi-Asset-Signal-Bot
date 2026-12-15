@@ -46,14 +46,24 @@ jobs:
       - name: Persist sirine state ke state-data
         if: always()
         run: |
+          # v1.1.1: checkout state-data bisa menolak bila sirine_state.json (untracked di main)
+          # bakal tertimpa file terlacak. Solusi: simpan state ke /tmp, checkout -B (paksa),
+          # salin balik, dorong. Push balapan dgn bot utama -> 1x retry, kalau gagal tetap hijau
+          # (heartbeat hilang 1 jam tak fatal, detak berikutnya menulis lagi).
           if [ -f sirine_state.json ]; then
+            cp -f sirine_state.json /tmp/sirine_state.json
             git config user.name "mistralai"
             git config user.email "bot@users.noreply.github.com"
             git fetch origin state-data || true
-            git checkout state-data 2>/dev/null || git checkout -b state-data origin/state-data
-            # catatan: checkout hanya memindah ref — working tree tetap satu direktori,
-            # jadi sirine_state.json dari langkah sebelumnya sudah ada di sini (tanpa cp).
+            if git rev-parse --verify origin/state-data >/dev/null 2>&1; then
+              git checkout -B state-data origin/state-data
+            else
+              git checkout -B state-data
+            fi
+            cp -f /tmp/sirine_state.json sirine_state.json
             git add sirine_state.json
             git diff --cached --quiet || (git commit -m "sirine state update [skip ci]" && \
-              git pull --rebase origin state-data && git push origin state-data)
+              git pull --rebase origin state-data && \
+              git push origin state-data || (sleep 5 && git pull --rebase origin state-data && git push origin state-data) || \
+              echo "[sirine] push state gagal (balapan) — coba jam depan")
           fi
