@@ -1345,3 +1345,19 @@ class V490eInternalDoctorTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def test_bot_audit_workflow_session_only_schedule():
+    """v4.9.17 (permintaan pemilik 2026-12-15): Bot Daily Audit hanya jalan di pergantian pasar
+    (4 slot jadwal), tanpa pemicu push — tidak boleh spam Telegram saat fase riset/commit aktif."""
+    import yaml
+    src = open(".github/workflows/bot_audit.yml", encoding="utf-8").read()
+    y = yaml.safe_load(src)
+    trig = y[True] if True in y else y["on"]
+    assert "push" not in trig, "pemicu push harus tetap dihapus"
+    assert "workflow_dispatch" in trig
+    crons = [s["cron"] for s in trig["schedule"]]
+    assert len(crons) == 4, f"harus 4 slot pergantian pasar, dapat {len(crons)}"
+    assert crons == ["5 0 * * *", "5 8 * * *", "35 13 * * *", "5 22 * * *"]
+    assert y["concurrency"]["group"] == "bot-pipeline-${{ github.ref }}"
+    assert y["concurrency"]["cancel-in-progress"] is False
