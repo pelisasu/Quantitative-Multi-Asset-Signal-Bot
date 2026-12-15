@@ -900,7 +900,8 @@ class V486ForensicAuditTests(unittest.TestCase):
             self.assertEqual(r.stdout.strip(), "", f"artefak warisan masih dilacak: {legacy}")
 
     def test_bot_version_v487(self):
-        self.assertEqual(bot.BOT_VERSION, "v4.9.11")
+        # v4.9.12: bandingkan numerik (leksikal rusak sejak v4.9.10)
+        self.assertEqual(tuple(int(x) for x in bot.BOT_VERSION.lstrip("v").split(".")), (4, 9, 12))
 
     def test_news_cache_write_back_to_state_db(self):
         # v4.8.7 (adopsi hardening): fetch sukses -> kaliber ditulis ke state DB,

@@ -95,10 +95,11 @@ def test_shadow_eval_cache_passes_instrument_and_hold():
 def test_brief_d1_calibrated_to_spot():
     assert "brief-d1cal" in BOT_SRC
     styles = str(bot.XAU_5LAYER_STYLES)
-    # label = data nyata briefing: SCALPING H1->M15, INTRADAY H4->M15, SWING D1->H1
+    # label = data nyata briefing: SCALPING H1->M15, INTRADAY H4->M30 (v4.9.12:
+    # sinkron dgn mesin live), SWING D1->H1
     assert bot.XAU_5LAYER_STYLES["SWING"] == {"htf": "D1", "ltf": "H1"}
     assert bot.XAU_5LAYER_STYLES["SCALPING"] == {"htf": "H1", "ltf": "M15"}
-    assert bot.XAU_5LAYER_STYLES["INTRADAY"] == {"htf": "H4", "ltf": "M15"}
+    assert bot.XAU_5LAYER_STYLES["INTRADAY"] == {"htf": "H4", "ltf": "M30"}
 
 
 # ---------------- A7: latest_signals.json membawa status open_trades ----------------

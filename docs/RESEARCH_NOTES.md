@@ -637,3 +637,35 @@ Case + level invalidasi) ke dua laporan sistem lama, tanpa mengubah logika sinya
 
 ### Artefak
 - `xau-paper/research/run_sentinel_phase3.py`, `xau-paper/reports/SENTINEL_PHASE3.json`.
+
+---
+
+## RN-016 — Audit Eksternal v4.9.11: 8 Klaim Diverifikasi ke Kode → v4.9.12 (2026-12-15)
+**Status: TERADOPSI (7 klaim valid diperbaiki; 1 dibantah sebagian dgn bukti kode).**
+
+### Metode
+Setiap klaim audit eksternal dicek langsung ke baris kode `bot.py` v4.9.11 SEBELUM
+ditegakkan — tanpa mengiyakan buta.
+
+### Vonis per klaim
+| # | Klaim | Vonis | Bukti / Tindakan |
+|---|---|---|---|
+| 1 | SCALPING: resample HTF dari PAXG mentah SEBELUM kalibrasi spot | **VALID (KRITIS, laten)** | `else`-branch: `resample_ohlcv(df_ent)` utk paxg/kraken terjadi sebelum `_finalize_xau_entry_df` → HTF & LTF beda basis. FIX: finalize dulu, baru resample. Laten karena SCALPING live off (`scalping_off`). |
+| 2 | SCALPING tanpa handler `coinbase` (BTC/ETH → yfinance 59d) | **VALID (KRITIS, laten)** | Handler twelvedata/yfinance/paxg/kraken saja; `coinbase` pertama di source_groups → selalu `(None, None)`. FIX: handler coinbase + HTF resample utk coinbase. |
+| 3 | Pesan manual menyarankan BE+ padahal ledger = 1 SL + 1 TP2 | **VALID** | `format_signal_message` selalu menyuntik `be_hint`. FIX: mode manual kini jujur — "Catatan ledger: ... TIDAK tercermin di statistik bot"; mode staged tetap. |
+| 4 | Umur retry dari `sig['ts']` (waktu eksekusi), bukan bar close | **VALID** | Paritas dgn `_signal_age_min` (bar_ts + entry_sec); fallback ke `ts` utk baris tanpa `bar_ts`. 2 tes baru (cron telat → expired; cron telat tapi bar segar → terkirim). |
+| 5 | `stale_max_min` tanpa entri 30m (INTRADAY → default 150 mnt) | **VALID** | Tambah `"30m": 90` (konsisten skala ~3× durasi bar). |
+| 6 | Briefing 5-lapis tidak sinkron dgn TIMEFRAMES | **SEBAGIAN** | Label DIBANTAH — sudah jujur sejak v4.9.3 (`XAU_5LAYER_STYLES`). Substansi INTRADAY valid: briefing pakai entry M15 ≠ live M30. FIX: briefing INTRADAY pakai pasangan 4h→30m sendiri; label → M30. SWING tetap D1→H1 (desain sengaja, terdokumentasi v4.9.0). |
+| 7 | `drift_vs_sl` membandingkan mid live vs entry ber-spread+slippage | **VALID (minor)** | Bias ≈ (spread/2+slip)/SL ≈ 1.8% dari toleransi 30% utk XAU. FIX: payload sinyal bawa `mid_entry`; drift guard bandingkan mid-vs-mid (`_sig_mid_reference`, payload lama direkonstruksi). |
+| 8 | `_REJECTS` global tanpa breakdown instrument/mode | **VALID** | Tambah `_REJECTS_DETAIL` (`inst:mode:kategori`) via context `_set_reject_ctx` di `evaluate_signal` & loop kandidat `run_live`; dipersist `reject_counts_detail` + baris "Breakdown penolakan" di laporan audit. |
+
+### Temuan hygiene tambahan (dari lari tes penuh)
+- 5 tes versi lama (v4.9.4–v4.9.8) gagal SEJAK v4.9.10+ karena perbandingan leksikal
+  string (`"v4.9.11" < "v4.9.4"`) dan 1 tes sumber v4.9.6 pakai marker kode usang —
+  sudah diperbaiki (bandingkan versi numerik, marker disesuaikan).
+- Total: **260 tes hijau + self-test PASS** (dulu 171 dengan 6+ merah senyap).
+
+### Yang TIDAK diubah
+- Klaim audit soal CALIB_LIVE_SIZING=0, sparse_positive, dan paritas filter 5-lapis vs
+  backtest: sudah terdokumentasi RN-013/RN-002 sebagai keputusan pemilik & antrian
+  riset — bukan bug baru; tidak diulang di rilis ini.

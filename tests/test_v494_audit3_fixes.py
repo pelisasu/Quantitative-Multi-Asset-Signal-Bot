@@ -33,6 +33,12 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import bot  # noqa: E402
 
+
+def _ver(v: str):
+    # v4.9.12: versi dibandingkan numerik (leksikal rusak sejak v4.9.10)
+    return tuple(int(x) for x in v.lstrip("v").split("."))
+
+
 BOT_SRC = Path(bot.__file__).read_text()
 
 
@@ -190,7 +196,7 @@ def test_forming_bar_freshness_logic():
 def _retry_conn():
     conn = sqlite3.connect(":memory:")
     conn.execute(
-        "CREATE TABLE signals (id INTEGER PRIMARY KEY, ts TEXT, instrument TEXT, "
+        "CREATE TABLE signals (id INTEGER PRIMARY KEY, ts TEXT, bar_ts TEXT, instrument TEXT, "
         "mode TEXT, message TEXT, signal_id TEXT, entry REAL, sl REAL, notified INTEGER DEFAULT 0)"
     )
     return conn
@@ -257,4 +263,4 @@ def test_paxg_history_target_extended():
 
 # ---------------- versi ----------------
 def test_version_v494():
-    assert bot.BOT_VERSION == "v4.9.8"
+    assert _ver(bot.BOT_VERSION) >= (4, 9, 4)

@@ -28,6 +28,12 @@ CONTRACT = bot.INSTRUMENTS["XAUUSD"]["contract"]
 BAL = 1853.10
 
 
+def _ver(v: str):
+    """v4.9.12: versi dibandingkan numerik — perbandingan leksikal rusak sejak
+    v4.9.10 ('v4.9.11' < 'v4.9.4' secara string)."""
+    return tuple(int(x) for x in v.lstrip("v").split("."))
+
+
 # ---------------- A: sl_ref display-only ----------------
 def test_sl_ref_no_longer_widens_live_sl():
     assert "sl = float(sl_ref)" not in BOT_SRC
@@ -59,7 +65,9 @@ def test_evaluate_reject_uses_base_budget_retry():
     assert "base_risk_pct * float(GLOBAL.get(\"live_risk_scale\", 1.0))" in BOT_SRC
     assert "min_lot risk overshoot" in BOT_SRC
     # panggilan calc_lot kedua (uji ulang budget dasar) ada sebelum penolakan final
-    body = BOT_SRC[BOT_SRC.index("base_risk_pct = (ACCOUNT"):]
+    # (v4.9.12: marker disesuaikan dgn bentuk saat ini — base_risk_pct dipilih
+    # per-mode via if/elif/else, bukan satu tuple)
+    body = BOT_SRC[BOT_SRC.index("base_risk_pct = ACCOUNT["):]
     body = body[: body.index("note_reject(\"risk\")")]
     assert body.count("calc_lot(") == 2
 
@@ -79,7 +87,7 @@ def test_scalping_flag_now_kill_switch_default_on():
 
 
 def test_version_v496():
-    assert bot.BOT_VERSION == "v4.9.8"
+    assert _ver(bot.BOT_VERSION) >= (4, 9, 6)
 
 
 # ---------------- v4.9.6b hotfix: KeyError 'INTRADAY' di briefing 5 lapis ----------------

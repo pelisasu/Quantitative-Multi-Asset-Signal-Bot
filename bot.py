@@ -60,7 +60,7 @@ except Exception:
 # ==============================================================================
 # CENTRAL CONFIG
 # ==============================================================================
-BOT_VERSION = "v4.9.11"
+BOT_VERSION = "v4.9.12"
 # v4.9.1: jurnal OP Pribadi (Revo Analyst) — dibaca audit utk laporan untung/rugi gabungan
 ANALYST_JOURNAL_PATH = Path(__file__).resolve().parent / "analyst_journal.jsonl"
 
@@ -127,6 +127,15 @@ MAX_ENTRY_DRIFT_FRAC = float(os.getenv("BOT_MAX_ENTRY_DRIFT_FRAC", "0.30"))
 BOT_INSTRUMENTS_RAW  = os.getenv("BOT_INSTRUMENTS", "").strip()
 
 _REJECTS: Dict[str, int] = {}
+# v4.9.12 (audit #7 #8): breakdown penolakan per instrument:mode:category —
+# dulu hanya total global, laporan audit tidak menunjukkan sumber penolakan.
+_REJECTS_DETAIL: Dict[str, int] = {}
+_REJECT_CTX: Tuple[str, str] = ("", "")
+
+
+def _set_reject_ctx(instrument: str, mode: str) -> None:
+    global _REJECT_CTX
+    _REJECT_CTX = (str(instrument), str(mode))
 _NEWS_CACHE: Dict[str, Any] = {"ts": 0.0, "events": None}
 _NEWS_FALLBACK: Dict[str, Any] = {"mode": "unknown", "age_h": 0.0}
 _MICRO_CACHE: Dict[str, Dict[str, Any]] = {}
@@ -152,7 +161,9 @@ GLOBAL: Dict[str, Any] = {
     "min_atr_cost_mult":      2.0,
     "max_spread_mult":        2.8,
     "max_cross_div_bps":      35.0,
-    "stale_max_min":          {"1m": 10, "5m": 20, "15m": 45, "1h": 180, "4h": 480},
+    # v4.9.12 (audit #7 #5): entri "30m" ditambahkan — dulu mode INTRADAY (30m)
+    # jatuh ke default 150 menit (~5x durasi bar) sehingga bar basi lolos cek stale.
+    "stale_max_min":          {"1m": 10, "5m": 20, "15m": 45, "30m": 90, "1h": 180, "4h": 480},
     "closed_stale_extra_min": 5 * 24 * 60,
     "spike_mad_threshold":    9.0,
     "spread_pts":   {"XAUUSD": 0.35, "NAS100": 1.5, "BTCUSD": 12.0, "ETHUSD": 1.0},
@@ -358,6 +369,25 @@ def _signal_age_min(bar_ts: str, mode: str, now_dt: Optional[datetime] = None) -
         return (now_utc() - _parse_ts(bar_ts)).total_seconds() / 60.0
 
 
+def _sig_mid_reference(sig: Dict[str, Any], instrument: str) -> float:
+    """v4.9.12 (audit #7 #7): harga MID referensi untuk drift guard.
+    sig['entry'] sudah termasuk spread/2 + slippage; membandingkan mid live
+    terhadap entry ber-spread memotong toleransi drift dgn biaya transaksi
+    itu sendiri. Pakai mid_entry dari payload baru; payload lama (baris DB /
+    sinyal versi sebelumnya) direkonstruksi dari spread_used + slippage."""
+    entry = float(sig["entry"])
+    me = sig.get("mid_entry")
+    if me is not None:
+        try:
+            return float(me)
+        except Exception:
+            pass
+    sp = float(sig.get("spread_used") or GLOBAL["spread_pts"].get(instrument, 0.0))
+    slip = float(GLOBAL["slippage_pts"].get(instrument, 0.0))
+    adj = sp / 2.0 + slip
+    return entry - adj if str(sig.get("direction")) == "BUY" else entry + adj
+
+
 def news_cache_age_h(stale_json: str) -> Optional[float]:
     """v4.9.3 (audit A1): usia cache berita dari state DB — TANPA bug usia-selalu-0.0j.
     `ts` disimpan sebagai epoch float (time.time()) oleh fetch_news_events(); fallback
@@ -383,6 +413,11 @@ def news_cache_age_h(stale_json: str) -> Optional[float]:
 
 def note_reject(category: str) -> None:
     _REJECTS[category] = _REJECTS.get(category, 0) + 1
+    # v4.9.12 (audit #7 #8): simpan juga breakdown per instrument:mode (ctx di-set
+    # oleh evaluate_signal / run_live sebelum evaluasi kandidat).
+    if _REJECT_CTX[0] and _REJECT_CTX[1]:
+        _k = f"{_REJECT_CTX[0]}:{_REJECT_CTX[1]}:{category}"
+        _REJECTS_DETAIL[_k] = _REJECTS_DETAIL.get(_k, 0) + 1
 
 
 # ==============================================================================
@@ -1227,16 +1262,31 @@ def _fetch_from_src(
             # menerima bar 1h tanpa resample (bar salah label TF). Kini ikut tf["entry"].
             tgt = max(min_ent, 8500) if history else min_ent
             df_ent = fetch_paxg(src["symbol"], tgt, max_batches=9 if history else 2, interval=tf["entry"])
+        elif src["type"] == "coinbase":
+            # v4.9.12 (audit #7 #2): handler coinbase di cabang SCALPING — dulu
+            # BTCUSD/ETHUSD sumber coinbase selalu (None, None) dan diam-diam
+            # jatuh ke yfinance (maks 59 hari).
+            _gran = tf["entry_sec"] if tf["entry_sec"] in COINBASE_GRAN.values() else 900
+            _need = min_ent if _gran == tf["entry_sec"] else min_ent * (tf["entry_sec"] // _gran)
+            b_ent = 30 if history else (1 if min_bars_override else 4)
+            df_ent = fetch_coinbase(src["symbol"], _gran, _need, max_batches=b_ent)
+            if df_ent is not None and _gran != tf["entry_sec"]:
+                df_ent = resample_ohlcv(df_ent, tf["entry_sec"])
         elif src["type"] == "kraken":
             df_ent = fetch_kraken_paxg(min_ent, interval_min=int(tf["entry_sec"] // 60))
-        # v4.9.9 (BUGFIX laten): paxg/kraken di cabang SCALPING tidak pernah mengisi
-        # df_htf -> source selalu None dan dilompati diam-diam. Bangun HTF dari resample.
-        if df_htf is None and df_ent is not None and src["type"] in ("paxg", "kraken"):
-            df_htf = resample_ohlcv(df_ent, tf["htf_sec"])
-        df_htf = sanitize_and_drop_unclosed(df_htf, tf["htf"], tf["htf_sec"], min_htf, instrument, check_stale)
+        # v4.9.12 (audit #7 #1 KRITIS): kalibrasi spot df_ent HARUS terjadi SEBELUM
+        # resample HTF — dulu df_htf dibangun dari PAXG/Kraken MENTAH sementara
+        # df_ent sudah digeser ke Spot, sehingga level HTF (bear_ob/bull_ob/htf_sh/
+        # htf_sl + zona 5-lapis) meleset sebesar basis PAXG-Spot vs LTF terkalibrasi.
         # v4.9.7 (audit #6 #4b): paritas penuh — CME filter + kalibrasi spot di SCALPING
         # (dulu SCALPING memakai PAXG mentah tanpa kalibrasi & tanpa filter CME)
         df_ent = _finalize_xau_entry_df(df_ent, src, tf, min_ent, instrument, history, check_stale)
+        # v4.9.9 (BUGFIX laten): paxg/kraken di cabang SCALPING tidak pernah mengisi
+        # df_htf -> source selalu None dan dilompati diam-diam. Bangun HTF dari resample.
+        # v4.9.12: kini dibangun dari df_ent TERKALIBRASI, dan coinbase ikut didukung.
+        if df_htf is None and df_ent is not None and src["type"] in ("paxg", "kraken", "coinbase"):
+            df_htf = resample_ohlcv(df_ent, tf["htf_sec"])
+        df_htf = sanitize_and_drop_unclosed(df_htf, tf["htf"], tf["htf_sec"], min_htf, instrument, check_stale)
 
     if df_htf is not None and df_ent is not None:
         mul, off = src.get("multiplier", 1.0), src.get("offset", 0.0)
@@ -2162,7 +2212,10 @@ XAU_5LAYER_STYLES: Dict[str, Dict[str, str]] = {
     # v4.9.3 (audit A6): label JUJUR = data yang benar-benar dipakai briefing:
     # SCALPING = H1→M15, INTRADAY = H4→M15, SWING = D1→H1 (dari fetch_pair_locked).
     "SCALPING": {"htf": "H1", "ltf": "M15"},
-    "INTRADAY": {"htf": "H4", "ltf": "M15"},
+    # v4.9.12 (audit #7 #6): briefing INTRADAY kini sinkron dgn mesin live (4h -> 30m).
+    "INTRADAY": {"htf": "H4", "ltf": "M30"},
+    # SWING tetap D1->H1 (desain sengaja sejak v4.9.0: briefing memberi konteks
+    # harian; mesin live SWING tetap 4h->1h — terdokumentasi & label jujur).
     "SWING": {"htf": "D1", "ltf": "H1"},
 }
 
@@ -2373,6 +2426,9 @@ def evaluate_signal(
     calibrated: Optional[Dict[str, Any]] = None,
     bal_override: Optional[float] = None,
 ) -> Optional[Dict[str, Any]]:
+    # v4.9.12 (audit #7 #8): semua note_reject di dalam evaluasi kandidat ini
+    # ikut tercatat per instrument:mode di _REJECTS_DETAIL.
+    _set_reject_ctx(instrument, mode)
     cal = (calibrated or {}).get(f"{instrument}:{mode}")
     if cal is not None and not cal.get("enabled", True):
         logging.info(f"[eval] {instrument} {mode} | skip: disabled ({cal.get('reason', 'oos_fail')})")
@@ -2597,6 +2653,7 @@ def evaluate_signal(
         "instrument": instrument, "mode": mode, "direction": direction, "setup": setup_name,
         "tier": tier,
         "entry": round(entry, 4), "sl": round(sl, 4),
+        "mid_entry": round(mid_entry, 4),  # v4.9.12 (audit #7 #7): basis drift guard tanpa spread/slippage
         "tp1": round(tp1, 4), "tp2": round(tp2, 4), "tp3": round(tp3, 4),
         "trail_dist": round(trail_mult * atr, 4),
         "lot": lot, "risk_usd": risk_usd, "risk_warn": risk_warn,
@@ -3500,16 +3557,22 @@ def retry_pending_notifications(conn: sqlite3.Connection) -> None:
     if not (TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID) and not DISCORD_WEBHOOK_URL:
         return
     rows = conn.execute(
-        "SELECT id, ts, instrument, mode, message, signal_id, entry, sl FROM signals "
+        "SELECT id, ts, bar_ts, instrument, mode, message, signal_id, entry, sl FROM signals "
         "WHERE notified=0 ORDER BY id DESC LIMIT 10"
     ).fetchall()
     now_dt = now_utc()
-    for sid, ts_str, inst, mode, msg, sig_id, sig_entry, sig_sl in rows:
+    for sid, ts_str, bar_ts, inst, mode, msg, sig_id, sig_entry, sig_sl in rows:
         # v4.9.4 (audit #3 BUG#7): batas umur retry = umur valid sinyal per mode
         # (sebelumnya 30 menit flat — LEBIH TUA dari umur valid SCALPING 18 menit),
         # plus tahan pengiriman saat news/rollover blackout. Sinyal lewat umur
         # ditandai notified=-1 (expired) agar tidak dikirim belakangan.
-        age_min = (now_dt - _parse_ts(ts_str)).total_seconds() / 60.0
+        # v4.9.12 (audit #7 #4): umur diukur dari BAR CLOSE (bar_ts + entry_sec),
+        # paritas dgn _signal_age_min di run_live — dulu dari sig['ts'] (waktu
+        # eksekusi script), sehingga cron telat memperpanjang masa valid sinyal.
+        if bar_ts:
+            age_min = _signal_age_min(str(bar_ts), str(mode), now_dt)
+        else:
+            age_min = (now_dt - _parse_ts(ts_str)).total_seconds() / 60.0
         max_age = float(MAX_SIGNAL_AGE_MIN.get(str(mode), 30.0))
         if age_min > max_age:
             conn.execute("UPDATE signals SET notified=-1 WHERE id=?", (sid,))
@@ -3633,7 +3696,16 @@ def format_signal_message(sig: Dict[str, Any]) -> str:
     _sl_dist = max(abs(float(sig["entry"]) - float(sig["sl"])), 1e-9)
     _rr2 = abs(_t[1] - float(sig["entry"])) / _sl_dist
     _be_px = (float(sig["entry"]) + 0.10 * _sl_dist) if sig["direction"] == "BUY" else (float(sig["entry"]) - 0.10 * _sl_dist)
-    be_hint = f"🛡 Opsi BE+ manual: jika sentuh TP1 <code>{_t[0]:.2f}</code> (+1R), geser SL ke <code>{_be_px:.2f}</code>."
+    # v4.9.12 (audit #7 #3): dulu pesan manual menyarankan BE+ padahal ledger bot
+    # (EXIT_STYLE=manual) murni hold 1 SL + 1 TP2 — jika pemilik mengikuti saran,
+    # PnL MT5 riil melenceng dari statistik/PnL yang dicatat bot tanpa peringatan.
+    if manual_mode:
+        be_hint = (
+            f"🛡 Catatan ledger: bot mencatat 1 SL + 1 TP2 (tanpa BE+). Geser SL manual ke "
+            f"<code>{_be_px:.2f}</code> setelah TP1 = keputusan Anda & TIDAK tercermin di statistik bot."
+        )
+    else:
+        be_hint = f"🛡 Opsi BE+ manual: jika sentuh TP1 <code>{_t[0]:.2f}</code> (+1R), geser SL ke <code>{_be_px:.2f}</code>."
 
     return (
         f"{badge} <b>{_esc(sig['instrument'])} | {_esc(sig['mode'])} | {_esc(sig['direction'])}</b> | <b>{tier_lbl}</b>\n"
@@ -4027,6 +4099,7 @@ def run_live(conn: sqlite3.Connection) -> None:
 
     for sig in candidates:
         inst, mode = sig["instrument"], sig["mode"]
+        _set_reject_ctx(inst, mode)  # v4.9.12 (audit #7 #8): breakdown per inst:mode
         if not cooldown_ok(conn, inst, mode, sig["direction"], sig["bar_ts"], sig["risk_usd"]):
             note_reject("cooldown")
             continue
@@ -4039,7 +4112,11 @@ def run_live(conn: sqlite3.Connection) -> None:
         sl_dist_abs = max(abs(float(sig["entry"]) - float(sig["sl"])), 1e-9)
         drift_vs_sl = 0.0
         if micro_now.get("price"):
-            drift_vs_sl = abs(float(micro_now["price"]) - float(sig["entry"])) / sl_dist_abs
+            # v4.9.12 (audit #7 #7): bandingkan mid live vs MID entry — dulu vs
+            # sig['entry'] yang sudah termasuk spread/2 + slippage, sehingga
+            # toleransi drift terpotong biaya transaksi itu sendiri.
+            _mid_ref = _sig_mid_reference(sig, inst)
+            drift_vs_sl = abs(float(micro_now["price"]) - _mid_ref) / sl_dist_abs
         if sig_age_min > max_age_min or drift_vs_sl > float(MAX_ENTRY_DRIFT_FRAC):
             logging.warning(
                 f"[stale-skip] {inst} {mode} {sig['direction']} bar={sig['bar_ts']} "
@@ -4745,6 +4822,15 @@ def run_audit(conn: sqlite3.Connection) -> None:
     if rej:
         top = ", ".join(f"{k}={v}" for k, v in sorted(rej.items(), key=lambda kv: -kv[1])[:8])
         lines.append(f"Alasan penolakan (akumulasi): {top}")
+        # v4.9.12 (audit #7 #8): breakdown per instrument:mode:category —
+        # menunjukkan sumber penolakan terbesar, bukan hanya total global.
+        try:
+            rejd = json.loads(state_get(conn, "reject_counts_detail") or "{}")
+        except Exception:
+            rejd = {}
+        if rejd:
+            _topd = sorted(rejd.items(), key=lambda kv: -kv[1])[:6]
+            lines.append("Breakdown penolakan: " + ", ".join(f"{k}={v}" for k, v in _topd))
 
     wk = now_utc().isocalendar()
     week_key = f"{wk[0]}-W{wk[1]:02d}"
@@ -4799,6 +4885,9 @@ def run_xau_brief() -> None:
     lines = [f"📊 <b>Briefing 5 Lapis XAUUSD ({BOT_VERSION})</b> | Spread: <code>{sp:.2f}</code> | NewsBlock: <code>{'YA' if news_act else 'TIDAK'}</code>{dxy_txt}"]
     df_htf_sw, df_ent_sw, _ = fetch_pair_locked("XAUUSD", "SWING", min_bars_override=60)
     df_htf_sc, df_ent_sc, _ = fetch_pair_locked("XAUUSD", "SCALPING", min_bars_override=60)
+    # v4.9.12 (audit #7 #6): briefing INTRADAY sinkron dgn mesin live (4h -> 30m);
+    # dulu memakai entry M15 dari pasangan SCALPING (tidak mewakili mode live).
+    df_htf_id, df_ent_id, _ = fetch_pair_locked("XAUUSD", "INTRADAY", min_bars_override=60)
     # v4.9.0 (adaptasi keyless): D1 asli via yfinance keyless dulu; TwelveData
     # hanya bila API key tersedia; fallback terakhir H4 (ditandai jujur oleh
     # struktur angkanya sendiri) — jangan diam-diam menyamarkan H4 sbg D1.
@@ -4825,7 +4914,7 @@ def run_xau_brief() -> None:
         logging.warning(f"[brief-d1cal] kalibrasi D1 gagal: {_e}")
     pairs = [
         ("SCALPING", df_htf_sc, df_ent_sc),
-        ("INTRADAY", df_htf_sw, df_ent_sc),
+        ("INTRADAY", df_htf_id, df_ent_id),
         ("SWING", df_d1_xau, df_ent_sw),
     ]
     for st_name, h_df, e_df in pairs:
@@ -4997,6 +5086,15 @@ def main() -> None:
                 for k, v in _REJECTS.items():
                     cur[k] = int(cur.get(k, 0)) + int(v)
                 state_set(conn, "reject_counts", json.dumps(cur))
+                # v4.9.12 (audit #7 #8): breakdown per instrument:mode:category
+                try:
+                    raw_d = conn.execute("SELECT value FROM state WHERE key='reject_counts_detail'").fetchone()
+                    cur_d = json.loads(raw_d[0]) if raw_d else {}
+                except Exception:
+                    cur_d = {}
+                for k, v in _REJECTS_DETAIL.items():
+                    cur_d[k] = int(cur_d.get(k, 0)) + int(v)
+                state_set(conn, "reject_counts_detail", json.dumps(cur_d))
         except Exception:
             pass
         conn.close()

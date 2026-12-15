@@ -20,6 +20,12 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import bot  # noqa: E402
+
+
+def _ver(v: str):
+    # v4.9.12: versi dibandingkan numerik (leksikal rusak sejak v4.9.10)
+    return tuple(int(x) for x in v.lstrip("v").split("."))
+
 import pandas as pd  # noqa: E402
 
 BOT_SRC = Path(bot.__file__).read_text()
@@ -135,4 +141,4 @@ def test_owner_risk_envelope_unchanged():
 
 
 def test_version_v497():
-    assert bot.BOT_VERSION == "v4.9.8"
+    assert _ver(bot.BOT_VERSION) >= (4, 9, 7)
