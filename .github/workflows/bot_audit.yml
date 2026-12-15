@@ -118,6 +118,18 @@ jobs:
           # ke bahasa sederhana utk pemilik. Tanpa kunci / gagal API -> rapi, non-fatal.
           python gemini_brief.py || echo "::warning::gemini_brief gagal (tidak fatal)"
 
+      - name: Monitor akun MT5 via MetaApi (STRIKT baca-saja) — v4.9.18
+        if: always()
+        env:
+          METAAPI_TOKEN: ${{ secrets.METAAPI_TOKEN }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+        run: |
+          set -euo pipefail
+          # v4.9.18: HANYA GET daftar akun MT5 terhubung (baca-saja, tanpa eksekusi).
+          # Tanpa kunci / gagal API -> rapi, non-fatal.
+          python metaapi_monitor.py || echo "::warning::metaapi_monitor gagal (tidak fatal)"
+
       - name: Dead-man's switch (stale production OR consecutive failures)
         if: always()  # v4.9.0b: alarm WAJIB jalan walau step lain gagal
         env:
