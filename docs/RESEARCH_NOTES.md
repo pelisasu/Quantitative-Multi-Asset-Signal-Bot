@@ -1117,3 +1117,27 @@ jika lolos — usulan faktor informasional `BOT_PAXG_PREMIUM` (default OFF) ke p
 
 **Replikasi:** `python3 xau-paper/research/run_r26_premium_flow_lab.py`.
 Laporan: `xau-paper/reports/R26_PREMIUM_FLOW.json`.
+
+## RN-027 — R-27 Premium Walk-Forward: verdict DIBANTAH (2026-12-15)
+
+**Pengujian lanjutan RN-026 (R-26 "PROMISING") dengan data 12× lebih panjang:** PAXG 1h vs
+GC=F 1h, ~2 tahun (2024-11-25 → 2026-12-15, 11.751 bar gabungan), 6 fold waktu sama panjang,
+aturan eksekusi nyata (z<-1 long, z>+1 short, maks 16 bar, biaya 8 bps/putaran).
+
+**Hasil walk-forward:**
+- IC per fold: −0.087, −0.001, **+0.067**, −0.051, +0.004, +0.025 → **3/6 negatif, tanda bolak-balik**.
+- IC keseluruhan 2 tahun: −0.0094 (level derau; vs −0.054 pada jendela 60 hari R-26).
+- Aturan eksekusi: n=802, WR 37.7%, **PF 0.75**, total −7.784 bps, avg −9.7 bps/trade
+  (≈ biaya 8 bps → sinyal tidak menambah apa pun di atas biaya).
+- Semua 6 fold rugi (−894, −1693, −3266, −1051, −440, −441 bps).
+- Buy&Hold emas periode sama +4.109 bps → strategi tertinggal −11.893 bps.
+
+**Verdict: DIBANTAH.** IC negatif R-26 terbukti spesifik rezim 60 hari terakhir, bukan
+sifat stabil faktor. Faktor premium PAXG TIDAK layak dijadikan kompas trading, dan usulan
+`BOT_PAXG_PREMIUM` DIBATALKAN — tidak pernah diusulkan ke produksi karena gerbang ini.
+
+**Peluang yang terselamatkan:** jika R-26 langsung dipasang ke bot, backtest aturan menunjukkan
+kerugian ±7.800 bps / 802 trade. Gerbang walk-forward bekerja sesuai fungsinya.
+
+**Replikasi:** `python3 xau-paper/research/run_r27_premium_walkforward.py`
+(butuh pandas, numpy, scipy, yfinance). Laporan: `xau-paper/reports/R27_PREMIUM_WALKFORWARD.json`.
