@@ -1,0 +1,298 @@
+{
+  "riset": "R-17 Filter Parity Audit (gerbang live-only vs backtest)",
+  "data": "Dukascopy XAUUSD H1 (43824 bar) + H4; DFII10 FRED daily (1277 obs); DXY: yfinance DX-Y.NYB 1h (730d, cakupan parsial)",
+  "metode": "WF 4-fold stitched OOS, parameter dipilih per-fold dari in-sample (identik run_calibration)",
+  "cakupan_gerbang": {
+    "dfii10_bar_tercakup": 1797,
+    "dxy_bar_tercakup": 912,
+    "sinyal_unik": 304
+  },
+  "veto_counts": {
+    "G_5layer": 54,
+    "G_dfii10": 0,
+    "G_dxy": 0
+  },
+  "variants": {
+    "baseline": {
+      "oos_trades": 83,
+      "oos_pf": 0.856,
+      "oos_passes": 1,
+      "folds": [
+        {
+          "fold": 1,
+          "th": 66,
+          "sl_mult": 2.6,
+          "tp_mult": 6.0,
+          "oos_trades": 17,
+          "oos_pf": 0.47,
+          "oos_max_dd": 0.049,
+          "lulus": false
+        },
+        {
+          "fold": 2,
+          "th": 66,
+          "sl_mult": 2.6,
+          "tp_mult": 6.0,
+          "oos_trades": 25,
+          "oos_pf": 0.96,
+          "oos_max_dd": 0.026,
+          "lulus": false
+        },
+        {
+          "fold": 3,
+          "th": 66,
+          "sl_mult": 2.6,
+          "tp_mult": 6.0,
+          "oos_trades": 19,
+          "oos_pf": 1.62,
+          "oos_max_dd": 0.02,
+          "lulus": true
+        },
+        {
+          "fold": 4,
+          "th": 66,
+          "sl_mult": 2.6,
+          "tp_mult": 6.0,
+          "oos_trades": 22,
+          "oos_pf": 0.53,
+          "oos_max_dd": 0.05,
+          "lulus": false
+        }
+      ],
+      "full_pf": 0.974,
+      "full_trades": 158,
+      "stress_pf_2x": 0.813,
+      "mc_prob": 0.232,
+      "pick": {
+        "th": 66,
+        "sl": 2.6,
+        "tp": 6.0
+      }
+    },
+    "G_5layer": {
+      "oos_trades": 80,
+      "oos_pf": 0.903,
+      "oos_passes": 2,
+      "folds": [
+        {
+          "fold": 1,
+          "th": 66,
+          "sl_mult": 2.6,
+          "tp_mult": 6.0,
+          "oos_trades": 16,
+          "oos_pf": 0.51,
+          "oos_max_dd": 0.049,
+          "lulus": false
+        },
+        {
+          "fold": 2,
+          "th": 66,
+          "sl_mult": 2.6,
+          "tp_mult": 6.0,
+          "oos_trades": 23,
+          "oos_pf": 1.09,
+          "oos_max_dd": 0.021,
+          "lulus": true
+        },
+        {
+          "fold": 3,
+          "th": 66,
+          "sl_mult": 2.6,
+          "tp_mult": 6.0,
+          "oos_trades": 19,
+          "oos_pf": 1.62,
+          "oos_max_dd": 0.02,
+          "lulus": true
+        },
+        {
+          "fold": 4,
+          "th": 66,
+          "sl_mult": 2.6,
+          "tp_mult": 6.0,
+          "oos_trades": 22,
+          "oos_pf": 0.53,
+          "oos_max_dd": 0.05,
+          "lulus": false
+        }
+      ],
+      "full_pf": 0.997,
+      "full_trades": 153,
+      "stress_pf_2x": 0.857,
+      "mc_prob": 0.334,
+      "pick": {
+        "th": 66,
+        "sl": 2.6,
+        "tp": 6.0
+      }
+    },
+    "G_dfii10": {
+      "oos_trades": 83,
+      "oos_pf": 0.856,
+      "oos_passes": 1,
+      "folds": [
+        {
+          "fold": 1,
+          "th": 66,
+          "sl_mult": 2.6,
+          "tp_mult": 6.0,
+          "oos_trades": 17,
+          "oos_pf": 0.47,
+          "oos_max_dd": 0.049,
+          "lulus": false
+        },
+        {
+          "fold": 2,
+          "th": 66,
+          "sl_mult": 2.6,
+          "tp_mult": 6.0,
+          "oos_trades": 25,
+          "oos_pf": 0.96,
+          "oos_max_dd": 0.026,
+          "lulus": false
+        },
+        {
+          "fold": 3,
+          "th": 66,
+          "sl_mult": 2.6,
+          "tp_mult": 6.0,
+          "oos_trades": 19,
+          "oos_pf": 1.62,
+          "oos_max_dd": 0.02,
+          "lulus": true
+        },
+        {
+          "fold": 4,
+          "th": 66,
+          "sl_mult": 2.6,
+          "tp_mult": 6.0,
+          "oos_trades": 22,
+          "oos_pf": 0.53,
+          "oos_max_dd": 0.05,
+          "lulus": false
+        }
+      ],
+      "full_pf": 0.974,
+      "full_trades": 158,
+      "stress_pf_2x": 0.813,
+      "mc_prob": 0.232,
+      "pick": {
+        "th": 66,
+        "sl": 2.6,
+        "tp": 6.0
+      }
+    },
+    "G_dxy": {
+      "oos_trades": 83,
+      "oos_pf": 0.856,
+      "oos_passes": 1,
+      "folds": [
+        {
+          "fold": 1,
+          "th": 66,
+          "sl_mult": 2.6,
+          "tp_mult": 6.0,
+          "oos_trades": 17,
+          "oos_pf": 0.47,
+          "oos_max_dd": 0.049,
+          "lulus": false
+        },
+        {
+          "fold": 2,
+          "th": 66,
+          "sl_mult": 2.6,
+          "tp_mult": 6.0,
+          "oos_trades": 25,
+          "oos_pf": 0.96,
+          "oos_max_dd": 0.026,
+          "lulus": false
+        },
+        {
+          "fold": 3,
+          "th": 66,
+          "sl_mult": 2.6,
+          "tp_mult": 6.0,
+          "oos_trades": 19,
+          "oos_pf": 1.62,
+          "oos_max_dd": 0.02,
+          "lulus": true
+        },
+        {
+          "fold": 4,
+          "th": 66,
+          "sl_mult": 2.6,
+          "tp_mult": 6.0,
+          "oos_trades": 22,
+          "oos_pf": 0.53,
+          "oos_max_dd": 0.05,
+          "lulus": false
+        }
+      ],
+      "full_pf": 0.974,
+      "full_trades": 158,
+      "stress_pf_2x": 0.813,
+      "mc_prob": 0.232,
+      "pick": {
+        "th": 66,
+        "sl": 2.6,
+        "tp": 6.0
+      }
+    },
+    "G_all": {
+      "oos_trades": 80,
+      "oos_pf": 0.903,
+      "oos_passes": 2,
+      "folds": [
+        {
+          "fold": 1,
+          "th": 66,
+          "sl_mult": 2.6,
+          "tp_mult": 6.0,
+          "oos_trades": 16,
+          "oos_pf": 0.51,
+          "oos_max_dd": 0.049,
+          "lulus": false
+        },
+        {
+          "fold": 2,
+          "th": 66,
+          "sl_mult": 2.6,
+          "tp_mult": 6.0,
+          "oos_trades": 23,
+          "oos_pf": 1.09,
+          "oos_max_dd": 0.021,
+          "lulus": true
+        },
+        {
+          "fold": 3,
+          "th": 66,
+          "sl_mult": 2.6,
+          "tp_mult": 6.0,
+          "oos_trades": 19,
+          "oos_pf": 1.62,
+          "oos_max_dd": 0.02,
+          "lulus": true
+        },
+        {
+          "fold": 4,
+          "th": 66,
+          "sl_mult": 2.6,
+          "tp_mult": 6.0,
+          "oos_trades": 22,
+          "oos_pf": 0.53,
+          "oos_max_dd": 0.05,
+          "lulus": false
+        }
+      ],
+      "full_pf": 0.997,
+      "full_trades": 153,
+      "stress_pf_2x": 0.857,
+      "mc_prob": 0.334,
+      "pick": {
+        "th": 66,
+        "sl": 2.6,
+        "tp": 6.0
+      }
+    }
+  },
+  "catatan": "Vonis layak-klaim: OOS n>=40, PF stitched >= baseline, tidak ditopang 1 fold. DXY hanya cakupan 2 th terakhir (parsial, dilaporkan jujur). Gerbang BTC 1h (ETHUSD) di luar lingkup riset ini (ETHUSD nonaktif kalibrasi)."
+}

@@ -669,3 +669,63 @@ ditegakkan — tanpa mengiyakan buta.
 - Klaim audit soal CALIB_LIVE_SIZING=0, sparse_positive, dan paritas filter 5-lapis vs
   backtest: sudah terdokumentasi RN-013/RN-002 sebagai keputusan pemilik & antrian
   riset — bukan bug baru; tidak diulang di rilis ini.
+
+## RN-017 — R-17 Filter Parity Audit: Verifikasi Historis Gerbang Live-Only (2026-12-15)
+**Status: PRELIMINER (arah positif utk filter 5-lapis; TIDAK cukup utk diklaim; DXY & DFII10 nyaris tidak pernah veto di 5 th data — kandidat penurunan status, keputusan pemilik).**
+
+### Latar
+Item terakhir antrian RN-002: 5 gerbang yang hanya jalan di live (`evaluate_signal`) tidak
+pernah diuji di backtest — performa OOS kalibrasi berasal dari versi strategi lebih longgar
+(audit v4.9.2 Bagian B-1; v4.9.4 Bagian 2-3). R-17 menguji 3 gerbang XAUUSD yang datanya
+bisa direkonstruksi historis, replay point-in-time (slice HTF hanya bar tertutup sebelum
+entry close; DFII10 lag 1 hari; DXY dari bar indikator tertutup):
+1. `analyze_xau_5layer_df` (veto CHOPPY/LEWATI, beda bias, BREAKOUT ruang_atr < 0.75)
+2. DFII10 (delta 6-obs >= 0.15 & skor < max(th+8, 74))
+3. DXY 1h impulse (surge/crash z>=0.85, rsi>=58/<=42 & (BREAKOUT atau skor < max(th+10, 78)))
+
+### Metode
+`xau-paper/research/filter_parity_lib.py` (mirror gerbang, tanpa bot.py di jalur kritis) +
+`run_r17_filter_parity.py` (WF 4-fold identik `run_calibration`: grid sl(2.0,2.3,2.6) x
+tp(3.0,3.8,4.8,6.0), IS-pick per fold, OOS stitched, stress 2x OOS, MC pada OOS saja).
+Varian: baseline / G_5layer / G_dfii10 / G_dxy / G_all (gerbang dilewati jujur bila data
+tidak tersedia; anti-multiple-testing: SEMUA varian dilaporkan). Data: Dukascopy XAUUSD
+H1 43,824 bar + H4 (2021-12 → 2026-11), DFII10 FRED 1,277 obs (2021-11 → 2026-12-11),
+DXY yfinance 1h 14,337 bar (hanya 2 th terakhir — cakupan parsial, dilaporkan jujur).
+
+### Hasil (stitched OOS 4 fold)
+| Varian | n | PF | passes | stress 2x | MC prob | Veto |
+|---|---|---|---|---|---|---|
+| baseline | 83 | 0.856 | 1/4 | 0.813 | 23% | — |
+| G_5layer | 80 (-3) | 0.903 (+0.05) | **2/4** | 0.857 | 33% | 54 |
+| G_dfii10 | 83 (+0) | 0.856 (+0.00) | 1/4 | 0.813 | 23% | **0** |
+| G_dxy | 83 (+0) | 0.856 (+0.00) | 1/4 | 0.813 | 23% | **0** |
+| G_all | 80 (-3) | 0.903 (+0.05) | **2/4** | 0.857 | 33% | 54 |
+
+Semua varian memilih th=66 sl=2.6 tp=6.0 di seluruh fold.
+
+### Vonis
+- **Filter 5-lapis**: satu-satunya gerbang yang benar-benar memveto (54 dari 304 sinyal
+  replay, ~18%). Arah positif konsisten: PF +0.05, passes 1/4 → 2/4, stress 2x +0.04.
+  NAMUN delta PF +0.05 pada n=80 < 40-klaim dan tak ditopang uji signifikansi —
+  **TERLALU KECIL UNTUK DIKLAIM sebagai penambah edge**. Bukti mendukung mempertahankannya
+  di live sebagai *risk-reducer* (membuang 18% sinyal tanpa merusak PF stitched).
+- **DFII10 & DXY**: 0 veto pada 1,797 / 912 bar replay yang tercakup. Dua kemungkinan:
+  (a) kondisi veto memang hampir tak pernah terjadi bersamaan dgn sinyal skor-rendah di
+  5 th ini, (b) gerbang efektifnya no-op (fail-open sering, threshold skor terlalu tinggi).
+  Di data ini keduanya **tidak memberi proteksi maupun kerugian yang terukur** — kandidat
+  diturunkan status ke informasional (tetap tampil di Telegram, bukan hard-blocker).
+  **Keputusan pemilik** — tidak diubah unilateral (disiplin docs → uji → shadow → produksi).
+- Baseline menegaskan temuan RN-015: mesin tren H4→H1 tanpa SENTINEL tidak punya edge
+  (PF stitched 0.86, 1/4 fold lulus) — filter tidak menyelamatkan strategi yang lemah.
+
+### Catatan jujur
+- Cakupan DXY hanya 2 th terakhir (yfinance 730d) — 0 veto mungkin berbeda utk 2022-2023
+  (rezim DXY naik tajam). Bila suatu saat DXY 1h historis > 2 th tersedia, rerun murah.
+- Gerbang BTC 1h (ETHUSD) di luar lingkup (ETHUSD nonaktif kalibrasi; RN-016 sudah mencatat).
+- Fetch DFII10 via urllib dari sandbox timeout; data diperoleh via endpoint fredgraph.csv
+  (header `observation_date,DFII10` — parser `dfii10_build_series` toleran) dan di-cache ke
+  `xau-paper/data/dfii10_daily.csv`. Validasi: 1,277 obs, spot-check 6 tanggal cocok nilai
+  FRED asli, nol lonjakan antar-hari > 1.5, delta point-in-time teruji.
+- 7 tes unit baru (`tests/test_r17_filter_parity.py`) termasuk uji kausalitas
+  (korupsi bar masa depan tidak mengubah vonis masa lalu) & slice HTF bar-tutup-saja.
+  Total: 267 tes hijau. bot.py tidak disentuh — tidak ada bump versi.
