@@ -3,7 +3,7 @@
 AUTO TRADING SIGNAL BOT — FORENSIC-HARDENED QUANTITATIVE ENGINE
 Versi berjalan selalu = konstanta BOT_VERSION di bagian CENTRAL CONFIG.
 Instrumen : XAUUSD, NAS100, BTCUSD, ETHUSD
-Mode      : SCALPING (1h HTF / 15m Entry), SWING (4h HTF / 1h Entry)
+Mode      : SCALPING (1h HTF / 15m Entry), INTRADAY (4h HTF / 30m Entry), SWING (4h HTF / 1h Entry)
 CLI       : --mode live | --mode backtest | --mode both | --mode check |
             --mode audit | --mode committee | --mode xau-brief | --mode self-test
 ==============================================================================
@@ -60,7 +60,7 @@ except Exception:
 # ==============================================================================
 # CENTRAL CONFIG
 # ==============================================================================
-BOT_VERSION = "v4.9.8"
+BOT_VERSION = "v4.9.9"
 # v4.9.1: jurnal OP Pribadi (Revo Analyst) — dibaca audit utk laporan untung/rugi gabungan
 ANALYST_JOURNAL_PATH = Path(__file__).resolve().parent / "analyst_journal.jsonl"
 
@@ -90,6 +90,9 @@ ACCOUNT = {
     "balance":              float(os.getenv("BOT_BALANCE", "1853.10")),
     "risk_pct_scalp":       float(os.getenv("BOT_RISK_SCALP", "0.50")),
     "risk_pct_swing":       float(os.getenv("BOT_RISK_SWING", "0.75")),
+    # v4.9.9 (R-12): default SAMA dgn swing (0.75%) - tidak melonggarkan rem apa pun.
+    # Usulan 0.65% dari mesin v5.0.0-XAU sudah DITOLAK (RN-008, hak pemilik).
+    "risk_pct_intraday":    float(os.getenv("BOT_RISK_INTRADAY", "0.75")),
     "max_corr_bucket_risk": float(os.getenv("BOT_MAX_BUCKET_RISK", "1.15")),
     "max_total_heat_pct":   float(os.getenv("BOT_MAX_HEAT_PCT", "2.50")),
     "max_risk_overshoot":   float(os.getenv("BOT_MAX_RISK_OVERSHOOT", "1.50")),
@@ -102,6 +105,10 @@ EXIT_STYLE           = os.getenv("BOT_EXIT_STYLE", "manual").strip().lower()
 # Status: XAUUSD:SCALPING & BTCUSD:SCALPING enabled=True (PRELIMINER, n kecil —
 # diumumkan jujur). Matikan kapan pun via env BOT_ENABLE_SCALPING=0.
 ENABLE_SCALPING      = os.getenv("BOT_ENABLE_SCALPING", "1") == "1"
+# v4.9.9 (R-12): kill-switch mode INTRADAY (4h HTF -> 30m entry). Default ON sesuai
+# kebijakan RN-007 (flag = kill-switch; kelayakan instrumen tetap diputuskan
+# kalibrasi WF+MC+stress). Matikan kapan pun via env BOT_ENABLE_INTRADAY=0.
+ENABLE_INTRADAY      = os.getenv("BOT_ENABLE_INTRADAY", "1") == "1"
 TRACK_EQUITY         = os.getenv("BOT_TRACK_EQUITY", "0").strip().lower() in ("1", "true", "yes")
 NEWS_FEED_URL        = os.getenv("BOT_NEWS_FEED_URL", "https://nfs.faireconomy.media/ff_calendar_thisweek.xml")
 NEWS_BLOCK_MIN       = float(os.getenv("BOT_NEWS_BLOCK_MIN", "45"))
@@ -110,7 +117,7 @@ NEWS_STALE_BLOCK     = os.getenv("BOT_NEWS_STALE_BLOCK", "").strip().lower() in 
 WEEKLY_DD_LOCK_PCT   = float(os.getenv("BOT_WEEKLY_DD_LOCK_PCT", "3.0"))
 HIBERNATE_SL_STREAK  = int(os.getenv("BOT_HIBERNATE_SL_STREAK", "3"))
 HIBERNATE_HOURS      = float(os.getenv("BOT_HIBERNATE_HOURS", "24"))
-MAX_SIGNAL_AGE_MIN   = {"SCALPING": 18.0, "SWING": 90.0}
+MAX_SIGNAL_AGE_MIN   = {"SCALPING": 18.0, "INTRADAY": 45.0, "SWING": 90.0}
 MAX_ENTRY_DRIFT_FRAC = float(os.getenv("BOT_MAX_ENTRY_DRIFT_FRAC", "0.30"))
 BOT_INSTRUMENTS_RAW  = os.getenv("BOT_INSTRUMENTS", "").strip()
 
@@ -241,6 +248,18 @@ TIMEFRAMES = {
         "sl_atr": 2.2, "trail_atr": 1.45, "be_trigger_r": 1.05, "tp1_r": 1.0,
         "tp_atr": [2.2, 4.0, 5.5], "max_hold_bars": 96,
         "cooldown_same_min": 120, "cooldown_flip_min": 240,
+    },
+    # v4.9.9 (R-12, RN-010): gaya INTRADAY HTF 4h -> entry 30m. Lantai riset penuh
+    # dilalui pada data asli Dukascopy (2024-12..2026-12): WF 4-fold 3/4 lulus,
+    # OOS stitched n=64 PF=1.55, full PF=1.38 (n=149), MC 95%, stress2x PF=1.60.
+    # Status PRELIMINER - kalibrasi tetap penentu enabled/disabled per instrumen.
+    "INTRADAY": {
+        "htf": "4h", "entry": "30m", "htf_sec": 14400, "entry_sec": 1800,
+        "period_htf": "90d", "period_entry": "15d",
+        "min_bars_htf": 160, "min_bars_entry": 240,
+        "sl_atr": 2.0, "trail_atr": 1.30, "be_trigger_r": 1.05, "tp1_r": 1.0,
+        "tp_atr": [2.0, 3.5, 5.0], "max_hold_bars": 64,
+        "cooldown_same_min": 90, "cooldown_flip_min": 180,
     },
 }
 
@@ -402,7 +421,7 @@ def market_open(
     if kind == "index":
         if for_monitoring:
             return _cme_futures_open(ny)
-        if mode == "SWING":
+        if mode in ("SWING", "INTRADAY"):
             return (wd < 5) and (9 * 60 + 30 <= mins <= 15 * 60 + 45)
         return (wd < 5) and (9 * 60 + 30 <= mins < 16 * 60)
 
@@ -819,7 +838,7 @@ def fetch_yf(symbol: str, interval: str, period: str, min_bars: int) -> Optional
 def fetch_twelvedata(symbol: str, interval: str, outputsize: int, min_bars: int) -> Optional[Any]:
     if not TWELVEDATA_API_KEY or not HAS_DATA_LIBS or symbol in _TD_BAD_SYMBOLS:
         return None
-    iv_map = {"1m": "1min", "5m": "5min", "15m": "15min", "1h": "1h", "4h": "4h", "1d": "1day"}
+    iv_map = {"1m": "1min", "5m": "5min", "15m": "15min", "30m": "30min", "1h": "1h", "4h": "4h", "1d": "1day"}
     td_iv = iv_map.get(interval)
     if not td_iv:
         return None
@@ -894,14 +913,14 @@ def _paxg_klines_to_df(rows: List[List[Any]]) -> Optional[Any]:
     return df if len(df) else None
 
 
-def fetch_paxg(symbol: str, min_bars: int, max_batches: int = 6) -> Optional[Any]:
+def fetch_paxg(symbol: str, min_bars: int, max_batches: int = 6, interval: str = "1h") -> Optional[Any]:
     if not HAS_DATA_LIBS:
         return None
     all_rows: List[List[Any]] = []
     end_ms: Optional[int] = None
     try:
         for _ in range(max_batches):
-            params: Dict[str, Any] = {"symbol": symbol, "interval": "1h", "limit": 1000}
+            params: Dict[str, Any] = {"symbol": symbol, "interval": interval, "limit": 1000}
             if end_ms is not None:
                 params["endTime"] = end_ms
             data = None
@@ -1144,22 +1163,34 @@ def _fetch_from_src(
     df_htf = df_ent = None
     check_stale = not history
 
-    if mode == "SWING":
-        min_ent = min_bars_override if min_bars_override else (500 if history else tf["min_bars_entry"])
+    if mode in ("SWING", "INTRADAY"):
+        # v4.9.9 (R-12): INTRADAY (30m) ikut rantai SWING dengan parameter dari tf;
+        # SWING 100% tidak berubah (interval & tgt sama seperti sebelumnya).
+        _hist_min_ent = 12000 if mode == "INTRADAY" else 500
+        min_ent = min_bars_override if min_bars_override else (_hist_min_ent if history else tf["min_bars_entry"])
         min_htf = max(4, min_bars_override // 4) if min_bars_override else tf["min_bars_htf"]
         if src["type"] == "twelvedata":
-            df_ent = fetch_twelvedata(src["symbol"], "1h", 10000 if history else 400, min_ent)
+            _td_out = (12000 if mode == "INTRADAY" else 10000) if history else 400
+            df_ent = fetch_twelvedata(src["symbol"], tf["entry"], _td_out, min_ent)
         elif src["type"] == "yfinance":
-            p_ent = "720d" if history else ("15d" if min_bars_override else tf["period_entry"])
-            df_ent = fetch_yf(src["symbol"], "1h", p_ent, min_ent)
+            # yfinance 30m dibatasi ~59 hari oleh Yahoo; 1h+ boleh 720d
+            p_ent = ("720d" if tf["entry_sec"] >= 3600 else "59d") if history else ("15d" if min_bars_override else tf["period_entry"])
+            df_ent = fetch_yf(src["symbol"], tf["entry"], p_ent, min_ent)
         elif src["type"] == "coinbase":
+            # granularity 1800s tidak didukung Coinbase -> pakai 900s lalu resample 2:1
+            _gran = tf["entry_sec"] if tf["entry_sec"] in COINBASE_GRAN.values() else 900
+            _need = min_ent if _gran == tf["entry_sec"] else min_ent * (tf["entry_sec"] // _gran)
             b_ent = 30 if history else (1 if min_bars_override else 4)
-            df_ent = fetch_coinbase(src["symbol"], 3600, min_ent, max_batches=b_ent)
+            df_ent = fetch_coinbase(src["symbol"], _gran, _need, max_batches=b_ent)
+            if df_ent is not None and _gran != tf["entry_sec"]:
+                df_ent = resample_ohlcv(df_ent, tf["entry_sec"])
         elif src["type"] == "paxg":
             # v4.9.4 (audit #3 BUG#8a): 5000 bar mentah -> ~3400 setelah filter CME
             # (weekend + jam 17 NY) = hanya 2 fold. 8500 -> ~5800 bar = 3 fold.
-            tgt = max(min_ent, 8500) if history else min_ent
-            df_ent = fetch_paxg(src["symbol"], tgt, max_batches=9 if history else 2)
+            # v4.9.9 (R-12): interval 30m utk INTRADAY (12000 raw -> ~8100 pasca-CME = 4 fold).
+            _tgt_hist = 12000 if mode == "INTRADAY" else 8500
+            tgt = max(min_ent, _tgt_hist) if history else min_ent
+            df_ent = fetch_paxg(src["symbol"], tgt, max_batches=(13 if mode == "INTRADAY" else 9) if history else 2, interval=tf["entry"])
         elif src["type"] == "kraken":
             df_ent = fetch_kraken_paxg(min_ent, interval_min=int(tf["entry_sec"] // 60))
 
@@ -1187,10 +1218,16 @@ def _fetch_from_src(
             df_ent = fetch_yf(src["symbol"], tf["entry"], p_ent, min_ent)
         elif src["type"] == "paxg":
             # v4.9.7 (audit #6 #4b): paritas SWING — PAXG kini didukung di SCALPING
+            # v4.9.9 (BUGFIX laten): fetch_paxg sebelumnya HARDCODE "1h" — SCALPING (15m)
+            # menerima bar 1h tanpa resample (bar salah label TF). Kini ikut tf["entry"].
             tgt = max(min_ent, 8500) if history else min_ent
-            df_ent = fetch_paxg(src["symbol"], tgt, max_batches=9 if history else 2)
+            df_ent = fetch_paxg(src["symbol"], tgt, max_batches=9 if history else 2, interval=tf["entry"])
         elif src["type"] == "kraken":
             df_ent = fetch_kraken_paxg(min_ent, interval_min=int(tf["entry_sec"] // 60))
+        # v4.9.9 (BUGFIX laten): paxg/kraken di cabang SCALPING tidak pernah mengisi
+        # df_htf -> source selalu None dan dilompati diam-diam. Bangun HTF dari resample.
+        if df_htf is None and df_ent is not None and src["type"] in ("paxg", "kraken"):
+            df_htf = resample_ohlcv(df_ent, tf["htf_sec"])
         df_htf = sanitize_and_drop_unclosed(df_htf, tf["htf"], tf["htf_sec"], min_htf, instrument, check_stale)
         # v4.9.7 (audit #6 #4b): paritas penuh — CME filter + kalibrasi spot di SCALPING
         # (dulu SCALPING memakai PAXG mentah tanpa kalibrasi & tanpa filter CME)
@@ -2506,7 +2543,14 @@ def evaluate_signal(
 
     tier = "A+" if (score >= 82 and regime == "TREND" and (xau_5layer is None or xau_5layer.get("verdict") == "EKSEKUSI")) else "A"
     tier_mult = 1.0 if tier == "A+" else 0.85
-    base_risk_pct = (ACCOUNT["risk_pct_scalp"] if mode == "SCALPING" else ACCOUNT["risk_pct_swing"])
+    # v4.9.9 (R-12): INTRADAY punya slot risiko sendiri (default = swing 0.75%,
+    # tidak melonggarkan rem; env BOT_RISK_INTRADAY untuk keputusan pemilik).
+    if mode == "SCALPING":
+        base_risk_pct = ACCOUNT["risk_pct_scalp"]
+    elif mode == "INTRADAY":
+        base_risk_pct = ACCOUNT["risk_pct_intraday"]
+    else:
+        base_risk_pct = ACCOUNT["risk_pct_swing"]
     risk_pct = base_risk_pct * tier_mult
     risk_pct *= float(GLOBAL.get("live_risk_scale", 1.0))
     bal_use = float(bal_override if bal_override is not None else ACCOUNT["balance"])
@@ -2866,7 +2910,7 @@ def run_committee_calibration(mode: str = "SWING") -> None:
         # v4.9.4 (audit #3 BUG#8b): nilai tp <= sl_min*1.35 di bawah gerbang
         # `tpm <= slm*1.35: continue` adalah DEAD CODE (tak pernah diuji) — dihapus.
         # sl_grid SWING min 2.0 -> ambang 2.7; SCALPING min 1.7 -> ambang 2.295.
-        tp_grid = (3.0, 3.8, 4.8, 6.0) if mode == "SWING" else (3.0, 3.8, 4.8)
+        tp_grid = (3.0, 3.8, 4.8, 6.0) if mode in ("SWING", "INTRADAY") else (3.0, 3.8, 4.8)
     out: Dict[str, Any] = {}
     lines: List[str] = []
     for inst in _active_instruments():
@@ -3005,7 +3049,7 @@ def run_calibration(mode: str = "SWING", plot_chart: bool = True) -> None:
     curves: Dict[str, List[float]] = {}
     summary_lines: List[str] = []
     tf = TIMEFRAMES[mode]
-    sl_grid = (1.7, 2.0, 2.3) if mode == "SCALPING" else (2.0, 2.3, 2.6)
+    sl_grid = (1.7, 2.0, 2.3) if mode == "SCALPING" else ((1.8, 2.0, 2.3) if mode == "INTRADAY" else (2.0, 2.3, 2.6))
     tp_grid = (3.0, 3.8) if mode == "SCALPING" else (3.8, 4.8)
     if str(EXIT_STYLE) == "manual":
         # v4.9.4 (audit #3 BUG#8b): dead code di bawah gerbang R:R 1.35 dihapus
@@ -3233,6 +3277,8 @@ def run_daily_calibration_if_due(conn: sqlite3.Connection) -> None:
         run_calibration("SWING", plot_chart=True)
         if ENABLE_SCALPING:
             run_calibration("SCALPING", plot_chart=False)
+        if ENABLE_INTRADAY:
+            run_calibration("INTRADAY", plot_chart=False)
         state_set(conn, "last_cal_ts", now_utc_iso())
         cal = load_calibrated_params()
         lines = [f"🧪 <b>Bot {BOT_VERSION} Daily Calibration</b> | {now_utc_iso()}"]
@@ -3900,9 +3946,12 @@ def run_live(conn: sqlite3.Connection) -> None:
     candidates: List[Dict[str, Any]] = []
 
     for inst in _active_instruments():
-        for mode in ("SCALPING", "SWING"):
+        for mode in ("SCALPING", "INTRADAY", "SWING"):
             if mode == "SCALPING" and not ENABLE_SCALPING:
                 note_reject("scalping_off")
+                continue
+            if mode == "INTRADAY" and not ENABLE_INTRADAY:
+                note_reject("intraday_off")
                 continue
             if not market_open(inst, for_monitoring=False, mode=mode):
                 continue
@@ -4835,7 +4884,8 @@ def main() -> None:
         )
         _risk_note = (
             f"risiko/trade: scalp {ACCOUNT['risk_pct_scalp']:g}% (~${ACCOUNT['balance'] * ACCOUNT['risk_pct_scalp'] / 100:.2f}), "
-            f"swing {ACCOUNT['risk_pct_swing']:g}% (~${ACCOUNT['balance'] * ACCOUNT['risk_pct_swing'] / 100:.2f})"
+            f"swing {ACCOUNT['risk_pct_swing']:g}% (~${ACCOUNT['balance'] * ACCOUNT['risk_pct_swing'] / 100:.2f}), "
+            f"intraday {ACCOUNT['risk_pct_intraday']:g}% (~${ACCOUNT['balance'] * ACCOUNT['risk_pct_intraday'] / 100:.2f})"
         )
         logging.info(f"[startup] saldo dasar: {ACCOUNT['balance']:.2f} USD | {_risk_note} | SL lebih lebar dari anggaran min-lot akan ditolak jujur (overshoot)")
         logging.info(f"[startup] spesifikasi kontrak (cocokkan dgn broker MT5 Anda!): {_specs}")
@@ -4867,6 +4917,8 @@ def main() -> None:
             run_calibration("SWING", plot_chart=True)
             if ENABLE_SCALPING:
                 run_calibration("SCALPING", plot_chart=False)
+            if ENABLE_INTRADAY:
+                run_calibration("INTRADAY", plot_chart=False)
     except Exception as e:
         logging.error(f"[fatal] {e}\n{traceback.format_exc()}")
         # v4.9.8: anti-spam — error identik dalam 60 menit tak dikirim ulang

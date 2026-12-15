@@ -389,3 +389,73 @@ digabung + dibandingkan. Prinsip yang sama dgn RN-007: adopsi ide, tolak tubuh.
 
 ### Status
 - 205 tes hijau + self-test PASS. CI push wajib hijau.
+
+
+## RN-009 — Assessment dokumen eksternal "ALGO TRADING / Institutional XAUUSD Trading Strategies" (2026-12-14)
+
+Sumber: tautan Scribd #934941042 dari pemilik (isi penuh terblokir paywall; analisa
+dari cuplikan resmi hasil pencarian — dianggap PRELIMINER). Dokumen saudari terindikasi
+hasil generate AI (ada potongan percakapan chat di dalamnya) -> diperlakukan skeptis.
+
+### Vonis per metodologi (dipetakan ke bot, TANPA menyalin teks)
+1. Zona likuiditas institusional (EQH/EQL, sweep, OB) — SUDAH ADA (BSL/SSL, pemicu
+   Sweep, OB di mesin 5-lapis & analyst).
+2. Filter makro (DXY, imbal hasil riil) — SUDAH ADA (impuls DXY 1h + DFII10).
+3. Hedge makro GC futures/TIPS — TOLAK (margin di luar skala modal $1.853,10).
+4. Dark pool / block trade CME — TOLAK (butuh feed Bloomberg/L2 berbayar; tidak ada
+   sumber keyless).
+5. Meta-order detection / delta flip — TOLAK utk data (order flow L2 tak tersedia
+   keyless); konsep sweep->pembalikan sudah ditiru mesin 5-lapis.
+6. Sentimen kontrarian retail (StockTwits/Reddit) — antrian riset PRIORITAS RENDAH
+   (bising, reliabilitas data rendah). = R-16.
+7. Posisi komersial COT (CFTC, gratis & keyless) — KANDIDAT RISET KUAT sebagai filter
+   bias SWING mingguan. = R-15 (baru).
+8. Volume CME via GC=F — SUDAH terpakai (briefing D1, fallback, rasio volume).
+9. VWAP/TPO per sesi — VWAP 24j sudah ada; TPO per sesi = R-17 (prioritas sedang).
+
+Status: catatan permanen; tidak ada kode berubah dari bacaan cuplikan. Isi penuh bila
+kelak diberikan -> verifikasi baris per baris dulu sebelum vonis baru.
+
+
+## RN-010 — R-12 SELESAI: Mode INTRADAY (4h HTF -> 30m entry) — dari riset ke kode (2026-12-14/15)
+
+### Riset (data asli keyless, MESIN kalibrasi bot sendiri)
+- Data: Dukascopy BID XAUUSD (xau-paper/data): M1 2024-12-16..2026-12-11 di-resample
+  30m (label left, closed left) = 24.960 bar; HTF = H4 asli (4.650 bar).
+- Skrip: xau-paper/research/run_r12_intraday_m30.py; hasil JSON:
+  xau-paper/reports/R12_INTRADAY_M30.json.
+- TIMEFRAMES riset: SL 2.0 ATR, trail 1.30, hold 64 bar (32 jam), cooldown 90/180 mnt;
+  grid sl (1.8, 2.0, 2.3) x tp (3.0, 3.8, 4.8, 6.0); threshold 66/70/74.
+
+### Hasil (gates 100% identik run_calibration)
+- WF 4-fold: 3/4 lulus (fold-4 OOS PF 0.92 GAGAL — dilaporkan apa adanya).
+- OOS stitched: n=64, PF=1.55 | Full: n=149, PF=1.38, WR 33%, SQN 1.68, MDD 11.4%.
+- Stress 2x pada OOS stitched: PF=1.60 | Monte Carlo (OOS): prob profit 95%.
+- Gerbang bot: strict_pass=True. Gerbang R-12 (syarat pemilik n>=40): LULUS.
+- Realitas floor lot di $1.853,10 (budget 0.75% = $13.90, batas overshoot 1.5x = $20.85):
+  median SL $17.05; ~31% sinyal mentah melewati batas -> akan ditolak calc_lot (jujur;
+  taut R-5: simulator lot-floor belum memodelkan ini).
+- Catatan paritas: riset memakai SL ATR murni TANPA 5 filter live (5-lapis, DXY, DFII10)
+  — celah paritas yang sama dgn SWING, tetap tercatat di R-9b.
+
+### Adopsi terukur -> bot.py v4.9.9
+1. TIMEFRAMES["INTRADAY"] (4h HTF / 30m entry, hasil riset di atas). Status PRELIMINER:
+   kalibrasi WF+MC+stress tetap penentu enabled/disabled per instrumen.
+2. Kill-switch env BOT_ENABLE_INTRADAY (default ON — kebijakan RN-007: flag = kill-switch).
+3. Slot risiko sendiri: BOT_RISK_INTRADAY default 0.75% (SAMA dgn swing — TIDAK
+   melonggarkan rem; usulan 0.65% v5.0.0-XAU tetap ditolak, RN-008).
+4. Lapisan fetch: fetch_paxg param interval (default "1h" — SWING tak berubah);
+   twelvedata iv_map +30m; coinbase INTRADAY via 900s + resample 2:1; yfinance 30m
+   period "59d" (batas Yahoo); tgt histori paxg INTRADAY 12.000 bar (13 batch).
+5. BUGFIX laten #1: fetch_paxg HARDCODE "1h" — SCALPING (15m) via PAXG menerima bar 1h
+   tanpa resample (bar salah label TF) -> kini ikut tf["entry"].
+6. BUGFIX laten #2: paxg/kraken di cabang SCALPING tak pernah mengisi df_htf ->
+   source dilompati diam-diam -> kini HTF dibangun via resample.
+7. run_live + kalibrasi harian/CLI + MAX_SIGNAL_AGE_MIN(45 mnt) + pesan startup.
+
+### Status
+- 140 tes hijau (termasuk 14 tes baru test_v499_r12_intraday.py) + self-test PASS.
+- Mode INTRADAY mulai hidup setelah kalibrasi harian berikutnya menilai sumber data
+  produksi (twelvedata/paxg); sampai saat itu dilaporkan disabled (jujur, by design).
+- Antrian lanjutan: R-5 (lot-floor di backtest) makin penting dgn INTRADAY aktif;
+  R-15 (COT), R-16 (sentimen), R-17 (TPO) dari RN-009.
