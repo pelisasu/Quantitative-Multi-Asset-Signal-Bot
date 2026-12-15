@@ -1,13 +1,11 @@
 """
 ================================================================================
-ZF_XAU_NAS_ENGINE.PY — V16.5 (Khusus bot.py v4.9.15)
-Fokus eksklusif : XAUUSD & NAS100 (menghapus BTCUSD & ETHUSD dengan aman)
-Fitur utama     :
-  1. Pruning aman BTCUSD/ETHUSD + guard KeyError utk DB open_trades & JSON lama
-  2. Fix NAS100:INTRADAY (30m 59d + HTF 4h dari 1h 720d) agar tak insufficient history
-  3. Zuhri Formalism V16.4 (XAUUSD) & V16.5 Momentum-Drift (NAS100) — paritas 100%
-     antara precompute_signals_for_threshold (WF) dan evaluate_bar_pair_arrays (Live)
-  4. Ekspansi sl_grid adaptif saldo $1,853.10 (min_lot 0.01) tanpa menaikkan risiko USD
+ZF_XAU_NAS_ENGINE.PY — V16.5-FINAL (Drop-in 1 File untuk bot.py v4.9.15)
+Fokus eksklusif : XAUUSD & NAS100 (menghapus BTCUSD & ETHUSD secara aman)
+
+Cara pakai di bot.py v4.9.15 (cukup 2 baris di main() tepat setelah setup_logging()):
+    import zf_xau_nas_engine
+    zf_xau_nas_engine.install_into_bot(globals())
 ================================================================================
 """
 from __future__ import annotations
@@ -15,31 +13,34 @@ from __future__ import annotations
 import os
 import json
 import math
-import time
 import logging
 from typing import Any, Dict, List, Optional, Tuple
-from datetime import datetime
 
 import numpy as np
 
 ENGINE_VERSION = "ZF-XAU-NAS-V16.5"
 
-# Env kontrol perilaku (semua punya default aman & deterministik)
-ZF_ENABLE_SNAPBACK = os.getenv("BOT_ZF_ALLOW_SNAPBACK", "1") == "1"
-ZF_MACRO_PARITY    = os.getenv("BOT_ZF_MACRO_PARITY", "1") == "1"
+# Env knobs (aman dengan default produksi yang terkalibrasi)
+ZF_ENGINE_ENABLED  = os.getenv("BOT_ZF_ENGINE", "1") == "1"
+ZF_ALLOW_SNAPBACK  = os.getenv("BOT_ZF_ALLOW_SNAPBACK", "1") == "1"
 ZF_LIVE_SIZING     = os.getenv("BOT_ZF_LIVE_SIZING", "1") == "1"
 
+# Bobot Gaussian kausal 5-bar ternormalisasi (sigma=1.2) — nol alokasi ulang per bar
+_ZF_GAUSS_RAW = tuple(math.exp(-0.5 * (d / 1.2) ** 2) for d in (4, 3, 2, 1, 0))
+_ZF_GAUSS_W   = tuple(w / sum(_ZF_GAUSS_RAW) for w in _ZF_GAUSS_RAW)
 
-def _gaussian_smooth_causal(arr: np.ndarray, idx: int, sigma: float = 1.2) -> float:
-    """Smoothing kausal 5-bar terakhir [idx-4 .. idx] untuk menekan noise d2P/dt2."""
+
+def _zf_gaussian_smooth_causal(arr: Any, idx: int) -> float:
+    """Smoothing kausal 5-bar terakhir [idx-4..idx] untuk meredam noise d2P/dt2."""
     if idx < 4:
         return float(arr[idx])
-    k = np.array([math.exp(-0.5 * (d / sigma) ** 2) for d in (4, 3, 2, 1, 0)], dtype=float)
-    k /= np.sum(k)
-    win = np.asarray(arr[idx - 4 : idx + 1], dtype=float)
-    if not np.all(np.isfinite(win)):
-        return float(arr[idx])
-    return float(np.dot(k, win))
+    acc = 0.0
+    for j in range(5):
+        v = float(arr[idx - 4 + j])
+        if not math.isfinite(v):
+            return float(arr[idx])
+        acc += _ZF_GAUSS_W[j] * v
+    return acc
 
 
 def compute_zf_features(
@@ -48,15 +49,14 @@ def compute_zf_features(
     ent_idx: int,
     htf_idx: int,
     instrument: str,
-) -> Dict[str, float]:
+) -> Dict[str, Any]:
     """
-    Zuhri Formalism V16.4/V16.5 kausal (nol lookahead):
-      - D_res     : Deviasi topologis bertanda terhadap EMA20/EMA50 dalam satuan ATR
+    Zuhri Formalism V16.4 (XAUUSD) & V16.5 Momentum-Drift (NAS100) — 100% kausal:
+      - d_res_ent : Topological Drift bertanda (P - EMA20_ent) / ATR_ent
+      - d_res_htf : Topological Drift HTF bertanda (P_htf - EMA50_htf) / ATR_htf
       - vel       : Kecepatan harga terhalus (dP_tilde / dt) / ATR
       - accel     : Akselerasi harga terhalus (d2P_tilde / dt2) / ATR
-      - decay     : Peluruhan eksponensial berbasis Efficiency Ratio (tanpa divergensi)
-      - zf_bull   : Skor konfluensi resonansi BUY [0..100]
-      - zf_bear   : Skor konfluensi resonansi SELL [0..100]
+      - decay     : Peluruhan eksponensial stabil berbasis Efficiency Ratio [0.15..1.0]
       - snap_dir  : +1 (OU SnapBack BUY), -1 (OU SnapBack SELL), 0 (none)
     """
     ec = float(ent_a["Close"][ent_idx])
@@ -74,76 +74,73 @@ def compute_zf_features(
     adx = float(htf_a["adx14"][htf_idx]) if math.isfinite(htf_a["adx14"][htf_idx]) else 20.0
     er = float(htf_a["er20"][htf_idx]) if math.isfinite(htf_a["er20"][htf_idx]) else 0.2
 
-    # 1. Signed Topological Drift (D_res)
     d_res_ent = (ec - ee20) / atr
     d_res_htf = (hc - he50) / hatr
 
-    # 2. Causal smoothed velocity & acceleration
     closes = ent_a["Close"]
     if ent_idx >= 7:
-        p0 = _gaussian_smooth_causal(closes, ent_idx)
-        p1 = _gaussian_smooth_causal(closes, ent_idx - 1)
-        p2 = _gaussian_smooth_causal(closes, ent_idx - 2)
+        p0 = _zf_gaussian_smooth_causal(closes, ent_idx)
+        p1 = _zf_gaussian_smooth_causal(closes, ent_idx - 1)
+        p2 = _zf_gaussian_smooth_causal(closes, ent_idx - 2)
         vel = (p0 - p1) / atr
         accel = (p0 - 2.0 * p1 + p2) / atr
     else:
         vel = 0.0
         accel = 0.0
 
-    # 3. Stable Efficiency Decay (0.15 .. 1.0)
     decay = max(0.15, min(1.0, 0.35 + 0.65 * er))
-
-    # 4. Resonant trend score (0..22 bonus/penalty points integrated cleanly)
-    zf_bull_pts = 0
-    zf_bear_pts = 0
+    bull_pts = 0
+    bear_pts = 0
 
     if instrument == "XAUUSD":
-        # Zona pullback sehat searah tren HTF + dorongan kecepatan positif
         if he20 > he50 and hc > he200:
             if -1.10 <= d_res_ent <= 0.75 and vel > 0 and accel >= -0.25:
-                zf_bull_pts += 10
+                bull_pts += 10
             elif d_res_ent > 1.85:
-                zf_bull_pts -= 8  # overstretched chasing
+                bull_pts -= 8
             if -0.40 <= d_res_htf <= 1.80:
-                zf_bull_pts += 4
+                bull_pts += 4
         if he20 < he50 and hc < he200:
             if -0.75 <= d_res_ent <= 1.10 and vel < 0 and accel <= 0.25:
-                zf_bear_pts += 10
+                bear_pts += 10
             elif d_res_ent < -1.85:
-                zf_bear_pts -= 8
+                bear_pts -= 8
             if -1.80 <= d_res_htf <= 0.40:
-                zf_bear_pts += 4
+                bear_pts += 4
     else:
-        # NAS100: indeks tech merespons momentum kontinu + struktur EMA lebih baik
+        # NAS100: responsif terhadap kontinuitas momentum & akselerasi EMA
         if he20 > he50 and hc > he200:
             if -0.80 <= d_res_ent <= 1.15 and vel > 0.05:
-                zf_bull_pts += 10
+                bull_pts += 10
             if accel > 0 and ee20 > ee50:
-                zf_bull_pts += 4
+                bull_pts += 4
             elif d_res_ent > 2.05:
-                zf_bull_pts -= 6
+                bull_pts -= 6
         if he20 < he50 and hc < he200:
             if -1.15 <= d_res_ent <= 0.80 and vel < -0.05:
-                zf_bear_pts += 10
+                bear_pts += 10
             if accel < 0 and ee20 < ee50:
-                zf_bear_pts += 4
+                bear_pts += 4
             elif d_res_ent < -2.05:
-                zf_bear_pts -= 6
+                bear_pts -= 6
 
-    # 5. OU SnapBack (mean-reversion ekstrem yang sudah berbalik momentum)
-    # Ketat: hanya saat tidak ada breakdown struktural HTF berlawanan kuat (adx < 34)
     snap_dir = 0
-    if ZF_ENABLE_SNAPBACK and ent_idx >= 3 and adx < 34.0:
+    if ZF_ALLOW_SNAPBACK and ent_idx >= 3 and adx < 34.0:
         eo = float(ent_a["Open"][ent_idx])
         eh = float(ent_a["High"][ent_idx])
         el = float(ent_a["Low"][ent_idx])
-        rng = max(eh - el, 1e-9)
-        cpos = (ec - el) / rng
-        # Oversold snapback BUY (tetap hormati macro EMA200 HTF agar tak lawan kereta)
-        if hc >= he200 * 0.996 and d_res_ent <= -1.45 and mad_z <= -1.85 and rsi <= 34.0 and vel > -0.15 and accel > 0.08 and ec > eo and cpos >= 0.62:
+        c_rng = max(eh - el, 1e-9)
+        cpos = (ec - el) / c_rng
+        # Toleransi vel -0.45/+0.45 memperhitungkan phase-lag filter Gaussian 5-bar pada reversal tajam pertama
+        if (
+            hc >= he200 * 0.996 and d_res_ent <= -1.45 and mad_z <= -1.85
+            and rsi <= 34.0 and vel > -0.45 and accel > 0.08 and ec > eo and cpos >= 0.62
+        ):
             snap_dir = 1
-        # Overbought snapback SELL
-        elif hc <= he200 * 1.004 and d_res_ent >= 1.45 and mad_z >= 1.85 and rsi >= 66.0 and vel < 0.15 and accel < -0.08 and ec < eo and cpos <= 0.38:
+        elif (
+            hc <= he200 * 1.004 and d_res_ent >= 1.45 and mad_z >= 1.85
+            and rsi >= 66.0 and vel < 0.45 and accel < -0.08 and ec < eo and cpos <= 0.38
+        ):
             snap_dir = -1
 
     return {
@@ -152,27 +149,21 @@ def compute_zf_features(
         "vel": round(vel, 3),
         "accel": round(accel, 3),
         "decay": round(decay, 3),
-        "zf_bull_pts": int(round(zf_bull_pts * decay)),
-        "zf_bear_pts": int(round(zf_bear_pts * decay)),
+        "zf_bull_pts": int(round(bull_pts * decay)),
+        "zf_bear_pts": int(round(bear_pts * decay)),
         "snap_dir": snap_dir,
     }
 
 
-def _ny_cash_window_nas100(dt_utc: datetime, ny_tz: Any) -> bool:
-    """Window eksekusi likuiditas utama NAS100: 09:30–16:00 NY (hindari bar menit penutupan tipis)."""
-    ny = dt_utc.astimezone(ny_tz)
-    if ny.weekday() >= 5:
-        return False
-    mins = ny.hour * 60 + ny.minute
-    return (9 * 60 + 30) <= mins <= (15 * 60 + 45)
-
-
 def install_into_bot(ns: Dict[str, Any]) -> None:
-    """Menyuntikkan fokus XAUUSD+NAS100 & engine ZF ke namespace bot.py v4.9.15 secara aman."""
+    """
+    Suntikkan modul XAUUSD+NAS100 & Zuhri Formalism ke namespace bot.py v4.9.15.
+    Aman dipanggil berulang (idempotent) dan mempertahankan seluruh bugfix v4.9.15.
+    """
     if ns.get("_ZF_XAU_NAS_INSTALLED"):
         return
 
-    # 1. Hapus BTCUSD & ETHUSD secara bersih dari INSTRUMENTS & GLOBAL
+    # 1. Hapus BTCUSD & ETHUSD dari INSTRUMENTS dan GLOBAL costs
     instruments = ns.get("INSTRUMENTS", {})
     for dead_inst in ("BTCUSD", "ETHUSD"):
         instruments.pop(dead_inst, None)
@@ -184,11 +175,11 @@ def install_into_bot(ns: Dict[str, Any]) -> None:
             d.pop("BTCUSD", None)
             d.pop("ETHUSD", None)
 
-    # Sinkronkan opsi live sizing jika BOT_ZF_LIVE_SIZING=1 diset
     if ZF_LIVE_SIZING:
         ns["CALIB_LIVE_SIZING"] = True
+    ns["BOT_VERSION"] = f"{ns.get('BOT_VERSION', 'v4.9.15')}+{ENGINE_VERSION}"
 
-    # 2. Wrap load_calibrated_params agar key BTCUSD/ETHUSD lama di state-data tidak memicu KeyError
+    # 2. Guard load_calibrated_params agar key BTCUSD/ETHUSD lama tidak memicu KeyError di shadow/eval
     _orig_load_cal = ns["load_calibrated_params"]
 
     def _safe_load_calibrated_params() -> Dict[str, Any]:
@@ -196,18 +187,14 @@ def install_into_bot(ns: Dict[str, Any]) -> None:
         if not isinstance(raw, dict):
             return {}
         active_set = set(ns["INSTRUMENTS"].keys())
-        cleaned: Dict[str, Any] = {}
-        for k, v in raw.items():
-            if isinstance(k, str) and ":" in k:
-                inst = k.split(":", 1)[0]
-                if inst not in active_set:
-                    continue
-            cleaned[k] = v
-        return cleaned
+        return {
+            k: v for k, v in raw.items()
+            if not (isinstance(k, str) and ":" in k and k.split(":", 1)[0] not in active_set)
+        }
 
     ns["load_calibrated_params"] = _safe_load_calibrated_params
 
-    # 3. Wrap monitor_open_trades agar posisi OPEN BTCUSD/ETHUSD lama dari state-data dilewati tanpa KeyError
+    # 3. Guard monitor_open_trades agar posisi OPEN BTCUSD/ETHUSD lama di DB diarsipkan aman
     _orig_monitor = ns["monitor_open_trades"]
 
     def _safe_monitor_open_trades(conn: Any) -> None:
@@ -219,7 +206,7 @@ def install_into_bot(ns: Dict[str, Any]) -> None:
             for tid, inst, mode in legacy_rows:
                 if inst not in active_set:
                     logging.warning(
-                        f"[monitor-legacy] #{tid} {inst} {mode} di-skip aman (instrumen sudah dihapus; tutup/arsipkan manual di DB bila perlu)"
+                        f"[monitor-legacy] #{tid} {inst} {mode} diarsipkan (instrumen sudah dihapus)"
                     )
                     conn.execute(
                         "UPDATE open_trades SET status='ARCHIVED_REMOVED', closed_ts=? WHERE id=?",
@@ -255,8 +242,8 @@ def install_into_bot(ns: Dict[str, Any]) -> None:
                 df_1h = ns["fetch_twelvedata"](src["symbol"], "1h", 5000, min_htf * 2)
                 df_htf = ns["resample_ohlcv"](df_1h, tf["htf_sec"]) if df_1h is not None else None
 
-            df_ent = ns["sanitize_and_drop_unclosed"](df_ent, "30m", 1800, min_ent, instrument, check_stale=False)
-            df_htf = ns["sanitize_and_drop_unclosed"](df_htf, "4h", 14400, min_htf, instrument, check_stale=False)
+            df_ent = ns["sanitize_and_drop_unclosed"](df_ent, tf["entry"], tf["entry_sec"], min_ent, instrument, False)
+            df_htf = ns["sanitize_and_drop_unclosed"](df_htf, tf["htf"], tf["htf_sec"], min_htf, instrument, False)
             if df_htf is not None and df_ent is not None:
                 mul, off = src.get("multiplier", 1.0), src.get("offset", 0.0)
                 if mul != 1.0 or off != 0.0:
@@ -270,7 +257,7 @@ def install_into_bot(ns: Dict[str, Any]) -> None:
 
     ns["_fetch_from_src"] = _zf_fetch_from_src
 
-    # 5. Bungkus evaluate_bar_pair_arrays dengan Zuhri Formalism Dual-Engine (paritas penuh WF & Live)
+    # 5. Bungkus evaluate_bar_pair_arrays dgn ZF Dual-Engine (100% paritas WF & Live)
     _orig_eval_bar = ns["evaluate_bar_pair_arrays"]
 
     def _zf_evaluate_bar_pair_arrays(
@@ -283,69 +270,74 @@ def install_into_bot(ns: Dict[str, Any]) -> None:
         inst = instrument or "XAUUSD"
         res, diag = _orig_eval_bar(
             htf_a, htf_sh, htf_sl, htf_idx, ent_a, ent_idx,
-            max(58, threshold - 6),  # beri ruang agar ZF score +/- bisa mengangkat setup berkualitas
+            max(58, threshold - 6),
             instrument=instrument, live_spread_pts=live_spread_pts, compute_diag=compute_diag,
         )
 
-        # Jika inti sudah cukup kuat untuk dihitung skor ZF
-        if htf_idx >= 80 and ent_idx >= 60:
-            atr = float(ent_a["atr14"][ent_idx])
+        if not ZF_ENGINE_ENABLED or htf_idx < 80 or ent_idx < 60:
+            if res is not None and res[1] >= threshold:
+                return res, diag
+            return None, diag
+
+        atr = float(ent_a["atr14"][ent_idx])
+        if not (math.isfinite(atr) and atr > 0):
+            return None, diag
+
+        zf = compute_zf_features(ent_a, htf_a, ent_idx, htf_idx, inst)
+        if res is not None:
+            direction, base_score, regime, setup_name, ctx = res
+            adj = zf["zf_bull_pts"] if direction == "BUY" else zf["zf_bear_pts"]
+            final_score = max(0, min(100, int(base_score) + adj))
+            if final_score >= threshold:
+                ctx_out = dict(ctx)
+                ctx_out["zf_d_res"] = zf["d_res_ent"]
+                ctx_out["zf_vel"] = zf["vel"]
+                return (direction, final_score, regime, setup_name, ctx_out), f"{diag} [ZF {adj:+d} -> {final_score}]"
+            return None, f"{diag} [ZF {adj:+d} -> {final_score}<{threshold}]"
+
+        # Jalur OU SnapBack (hanya saat bukan chop / spread spike / climax / low atr)
+        _hard_blocks = (
+            "warmup", "spike_guard", "awaiting_swing", "invalid_atr",
+            "spread_spike", "low_atr", "CHOPPY", "adx_collapsing",
+            "htf_tight_chop", "climax_candle",
+        )
+        if ZF_ALLOW_SNAPBACK and zf["snap_dir"] != 0 and not any(b in diag for b in _hard_blocks):
+            ec = float(ent_a["Close"][ent_idx])
+            snap_dir = "BUY" if zf["snap_dir"] == 1 else "SELL"
+            # Guard ruang terhadap swing HTF terdekat agar SnapBack tidak menabrak tembok
+            if snap_dir == "BUY" and math.isfinite(htf_sh[htf_idx]) and htf_sh[htf_idx] > ec:
+                if (float(htf_sh[htf_idx]) - ec) / atr < 0.90:
+                    return None, f"{diag} [ZF_SNAPBACK blocked_by_htf_sh]"
+            if snap_dir == "SELL" and math.isfinite(htf_sl[htf_idx]) and htf_sl[htf_idx] < ec:
+                if (ec - float(htf_sl[htf_idx])) / atr < 0.90:
+                    return None, f"{diag} [ZF_SNAPBACK blocked_by_htf_sl]"
+
             rsi = float(ent_a["rsi14"][ent_idx])
             adx = float(htf_a["adx14"][htf_idx]) if math.isfinite(htf_a["adx14"][htf_idx]) else 20.0
             er = float(htf_a["er20"][htf_idx]) if math.isfinite(htf_a["er20"][htf_idx]) else 0.2
             mad_z = float(ent_a["mad_zscore20"][ent_idx]) if math.isfinite(ent_a["mad_zscore20"][ent_idx]) else 0.0
             vwap_z = float(ent_a["vwap_z"][ent_idx]) if math.isfinite(ent_a["vwap_z"][ent_idx]) else 0.0
-            ec = float(ent_a["Close"][ent_idx])
-
-            if math.isfinite(atr) and atr > 0:
-                zf = compute_zf_features(ent_a, htf_a, ent_idx, htf_idx, inst)
-                if res is not None:
-                    direction, base_score, regime, setup_name, ctx = res
-                    adj = zf["zf_bull_pts"] if direction == "BUY" else zf["zf_bear_pts"]
-                    final_score = max(0, min(100, int(base_score) + adj))
-                    if final_score >= threshold:
-                        ctx_out = dict(ctx)
-                        ctx_out["zf_d_res"] = zf["d_res_ent"]
-                        ctx_out["zf_vel"] = zf["vel"]
-                        return (direction, final_score, regime, setup_name, ctx_out), f"{diag} [ZF {adj:+d} -> {final_score}]"
-                    return None, f"{diag} [ZF {adj:+d} -> {final_score}<{threshold}]"
-
-                # Jalur OU SnapBack (hanya saat setup trend normal None, bukan spread_spike / chop)
-                if (
-                    ZF_ENABLE_SNAPBACK
-                    and zf["snap_dir"] != 0
-                    and "CHOPPY" not in diag
-                    and "spread_spike" not in diag
-                    and "climax_candle" not in diag
-                    and "low_atr_vs_cost" not in diag
-                ):
-                    snap_direction = "BUY" if zf["snap_dir"] == 1 else "SELL"
-                    # Hitung batas ruang HTF agar tetap aman terhadap OB/swing berlawanan
-                    snap_score = min(92, max(threshold, 72) + int(round(4.0 * zf["decay"])))
-                    ctx_snap = {
-                        "atr": atr, "rsi": rsi, "mad_z": mad_z, "vwap_z": vwap_z,
-                        "adx": adx, "er": er, "entry": ec,
-                        "zf_d_res": zf["d_res_ent"], "zf_vel": zf["vel"],
-                    }
-                    return (
-                        snap_direction, snap_score, "RANGE", "ZF_SNAPBACK", ctx_snap
-                    ), f"{diag} [ZF_SNAPBACK d_res={zf['d_res_ent']:+.2f} accel={zf['accel']:+.2f}]"
+            snap_score = min(92, max(threshold, 72) + int(round(4.0 * zf["decay"])))
+            ctx_snap = {
+                "atr": atr, "rsi": rsi, "mad_z": mad_z, "vwap_z": vwap_z,
+                "adx": adx, "er": er, "entry": ec,
+                "zf_d_res": zf["d_res_ent"], "zf_vel": zf["vel"],
+            }
+            return (
+                snap_dir, snap_score, "RANGE", "ZF_SNAPBACK", ctx_snap
+            ), f"{diag} [ZF_SNAPBACK d_res={zf['d_res_ent']:+.2f} accel={zf['accel']:+.2f}]"
 
         return None, diag
 
     ns["evaluate_bar_pair_arrays"] = _zf_evaluate_bar_pair_arrays
 
-    # 6. Ekspansi sl_grid di run_calibration agar saldo $1,853.10 pada XAUUSD SWING tidak habis tercekik min_lot
-    _orig_run_calibration = ns["run_calibration"]
-
+    # 6. Ekspansi run_calibration per instrumen utk saldo $1,853.10 + pruning JSON lama
     def _zf_run_calibration(mode: str = "SWING", plot_chart: bool = True) -> None:
         calibrated = _safe_load_calibrated_params()
         curves: Dict[str, List[float]] = {}
         summary_lines: List[str] = []
         tf = ns["TIMEFRAMES"][mode]
 
-        # Grid SL per instrumen: XAUUSD butuh SL lebih rapat untuk modal $1,853.10 min_lot 0.01;
-        # NAS100 bebas overshoot min_lot jadi boleh fokus 1.6..2.3 ATR
         sl_grid_by_inst = {
             "XAUUSD": (1.25, 1.50, 1.75, 2.0) if mode == "SCALPING" else (
                 (1.30, 1.55, 1.80, 2.0) if mode == "INTRADAY" else (1.35, 1.55, 1.80, 2.0, 2.3)
@@ -355,6 +347,8 @@ def install_into_bot(ns: Dict[str, Any]) -> None:
             ),
         }
         tp_grid = (2.6, 3.2, 3.8, 4.8) if mode == "SCALPING" else (3.0, 3.8, 4.8, 6.0)
+        if str(ns["EXIT_STYLE"]) != "manual":
+            tp_grid = (3.0, 3.8) if mode == "SCALPING" else (3.8, 4.8)
         sw_lb = int(glob["swing_lookback"])
         live_sz = bool(ns.get("CALIB_LIVE_SIZING", False))
 
