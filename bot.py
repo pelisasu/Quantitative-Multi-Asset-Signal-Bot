@@ -60,7 +60,7 @@ except Exception:
 # ==============================================================================
 # CENTRAL CONFIG
 # ==============================================================================
-BOT_VERSION = "v4.9.17-XAU-NAS"
+BOT_VERSION = "v4.9.18-XAU-NAS"
 # v4.9.1: jurnal OP Pribadi (Revo Analyst) — dibaca audit utk laporan untung/rugi gabungan
 ANALYST_JOURNAL_PATH = Path(__file__).resolve().parent / "analyst_journal.jsonl"
 
@@ -5130,6 +5130,15 @@ def run_xau_brief() -> None:
         )
     msg = "\n".join(lines)
     logging.info(msg)
+    # v4.9.18: briefing juga ditulis ke file agar langkah penjelasan AI
+    # (gemini_brief.py, dipanggil workflow audit setelah step ini) bisa
+    # menerjemahkannya ke bahasa sederhana utk pemilik. Tidak fatal.
+    try:
+        _plain = re.sub(r"<[^>]+>", "", msg)
+        with open("xau_brief_last.txt", "w", encoding="utf-8") as _f:
+            _f.write(_plain)
+    except OSError as _e:
+        logging.warning(f"[brief] gagal menulis xau_brief_last.txt: {_e}")
     if not send_telegram(msg):
         raise RuntimeError("Gagal mengirim briefing 5 lapis XAUUSD ke Telegram.")
 

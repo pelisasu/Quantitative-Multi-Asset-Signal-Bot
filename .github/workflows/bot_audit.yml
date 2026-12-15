@@ -106,6 +106,18 @@ jobs:
           # yfinance) TIDAK boleh menjatuhkan run audit yang sudah sukses.
           python bot.py --mode xau-brief || echo "::warning::xau-brief gagal (tidak fatal, cek log)"
 
+      - name: Penjelasan AI briefing (Gemini — penerjemah, BUKAN sinyal) — v4.9.18
+        if: always()
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+        run: |
+          set -euo pipefail
+          # v4.9.18: AI HANYA menerjemahkan briefing bot sendiri (xau_brief_last.txt)
+          # ke bahasa sederhana utk pemilik. Tanpa kunci / gagal API -> rapi, non-fatal.
+          python gemini_brief.py || echo "::warning::gemini_brief gagal (tidak fatal)"
+
       - name: Dead-man's switch (stale production OR consecutive failures)
         if: always()  # v4.9.0b: alarm WAJIB jalan walau step lain gagal
         env:
