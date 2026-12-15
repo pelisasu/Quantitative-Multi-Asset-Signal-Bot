@@ -459,3 +459,45 @@ kelak diberikan -> verifikasi baris per baris dulu sebelum vonis baru.
   produksi (twelvedata/paxg); sampai saat itu dilaporkan disabled (jujur, by design).
 - Antrian lanjutan: R-5 (lot-floor di backtest) makin penting dgn INTRADAY aktif;
   R-15 (COT), R-16 (sentimen), R-17 (TPO) dari RN-009.
+
+
+## RN-011 — Keputusan Pemilik: Sistem Baru TERPISAH "SENTINEL" (Blueprint-native) (2026-12-15)
+
+Sumber: "Complete AI Trading Analyst & Bot Master Blueprint" + keputusan pemilik
+lewat sesi tanya-jawab terstruktur. Sistem lama (bot.py v4.9.9 + revo_analyst) TIDAK
+tersentuh dan tetap produksi. Prinsip "adopsi ide, tolak tubuh" TIDAK dipakai di sini
+karena pemilik secara eksplisit memilih bangun dari nol di folder terpisah — hak pemilik.
+
+### Keputusan terkunci
+1. Lokasi: folder mandiri `/sentinel` di repo yang sama (pemilik tidak ingin repo baru).
+2. Pasar: XAUUSD fokus. 3. Eksekusi: paper + notifikasi Telegram (OP manual pemilik;
+   tidak ada jalur order live — guardrail #7 Blueprint: mode "live" bahkan tidak ada
+   di enum config sampai semua tahap lulus).
+4. Nama: SENTINEL.
+
+### Guardrail Blueprint -> status implementasi awal
+1. Point-in-time: sentinel/analysis/data.py (bar tertutup saja, as_of discipline,
+   provenance wajib) — TERUJI (tes as_of memotong bar berjalan).
+2. No blind AI signals: tidak ada LLM di jalur sinyal (by design).
+3. Bull + Bear case wajib: sentinel/analysis/report.py — TERUJI (kedua kasus tidak
+   boleh kosong + level invalidasi). Catatan: versi v0 di SENTINEL dulu, adopsi balik
+   ke laporan lama = antrian R-18 (keputusan pemilik: masuk antrian).
+4. Friction: sentinel/backtest/friction.py (spread+slippage+fee, stress 2x first-class).
+5. Hard risk engine FIRST: sentinel/risk/engine.py — TERUJI 8 skenario (sizing presisi,
+   overshoot min-lot 1.5x DITOLAK jujur, SL wajib, sisi SL, kill-switch harian LATCH,
+   cap exposure, drift guard 0.30).
+6. Secrets: .env.example saja, tanpa kredensial.
+7. Staged: backtest -> paper -> (belum ada) live.
+
+### Katalog Blueprint: yang diambil vs ditolak
+- Diambil (keputusan pemilik): VectorBT untuk ablasi cepat -> antrian R-19.
+- Ditolak dengan alasan: penggantian sistem lama oleh framework eksternal
+  (Freqtrade/Nautilus/LEAN/dll) — sistem lama tetap tubuh produksi; SENTINEL adalah
+  satu-satunya jalur "dari nol" yang disetujui.
+- Riset berikutnya sesuai keputusan pemilik: R-15 (filter COT CFTC keyless).
+
+### Status
+- 152 tes hijau (140 lama + 14 R-12 + 12 SENTINEL baru - overlap penomoran sebelumnya)
+  + self-test PASS; smoke test laporan SENTINEL pada 43.824 bar H1 Dukascopy asli.
+- Phase berikut: strategi deterministik (Phase 3) -> backtest engine + stress (Phase 4)
+  -> paper broker + Telegram penuh (Phase 5). Semua lewat lantai tes yang sama.
