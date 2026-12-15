@@ -51,7 +51,7 @@ def _retry_conn():
     conn = sqlite3.connect(":memory:")
     conn.execute(
         "CREATE TABLE signals (id INTEGER PRIMARY KEY, ts TEXT, bar_ts TEXT, instrument TEXT, "
-        "mode TEXT, message TEXT, signal_id TEXT, entry REAL, sl REAL, "
+        "mode TEXT, message TEXT, signal_id TEXT, entry REAL, sl REAL, direction TEXT, "
         "notified INTEGER DEFAULT 0)"
     )
     conn.execute("CREATE TABLE open_trades (id INTEGER PRIMARY KEY, signal_id TEXT, status TEXT)")

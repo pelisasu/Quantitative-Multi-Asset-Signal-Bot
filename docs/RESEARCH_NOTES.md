@@ -729,3 +729,31 @@ Semua varian memilih th=66 sl=2.6 tp=6.0 di seluruh fold.
 - 7 tes unit baru (`tests/test_r17_filter_parity.py`) termasuk uji kausalitas
   (korupsi bar masa depan tidak mengubah vonis masa lalu) & slice HTF bar-tutup-saja.
   Total: 267 tes hijau. bot.py tidak disentuh — tidak ada bump versi.
+
+## RN-018 — Audit Eksternal v4.9.12: 8 Klaim Diverifikasi ke Kode → v4.9.13 (2026-12-15)
+**Status: TERADOPSI (6 klaim valid diperbaiki; sisanya temuan bagian 3 sudah tercakup RN-002/RN-013/RN-017 — bukan bug baru).**
+
+### Metode
+Setiap klaim dicek ke baris kode `bot.py` v4.9.12 sebelum ditegakkan. Rangkuman R-17
+(RN-017) dirilis di commit yang sama sebelumnya (`7346570`) — melengkapi jawaban
+audit soal "4 gate live tidak pernah di-backtest": kini ada bukti empiris 5 tahun
+(filter 5-lapis veto 18% dgn arah positif; DXY/DFII10 zero-veto → kandidat
+informasional, keputusan pemilik).
+
+### Vonis per klaim
+| # | Klaim | Vonis | Bukti / Tindakan |
+|---|---|---|---|
+| 1 | `fetch_twelvedata` akses `r.status_code` tanpa cek None (host cooldown 403/451 → AttributeError tertelan → fetch gugur SENYAP) | **VALID** | `_http_get` return None saat cooldown/timeout/exception. FIX: `if r is None: break` + log eksplisit sebelum fallback sumber berikutnya. |
+| 2 | `retry_pending_notifications` drift vs `float(sig_entry)` (ber-spread+slippage), SELECT tanpa `direction` | **VALID** | Tabel signals tidak simpan mid_entry → referensi mid direkonstruksi jalur legacy `_sig_mid_reference` (butuh direction → ditambah di SELECT). Paritas penuh dgn drift guard run_live v4.9.12. |
+| 3a | Double-count penolakan: `cooldown_ok` note_reject("portfolio") + `run_live` note_reject("cooldown") | **VALID** | `cooldown_ok` kini return `(ok, alasan)` ('open'/'dup_bar'/'portfolio'/'cooldown_age'); pencatatan pindah ke pemanggil — tepat 1x per penolakan. |
+| 3b | `scalping_off`/`intraday_off` dicatat sebelum `_set_reject_ctx` → breakdown menempel ke (inst,mode) iterasi sebelumnya | **VALID** | `_set_reject_ctx(inst, mode)` dipindah ke atas iterasi loop kandidat. |
+| 3c | `htf_idx < 80` di evaluate_signal return None senyap | **VALID (minor)** | Tambah `note_reject("warmup")` — penolakan warmup HTF kini terlihat di breakdown. |
+| 4 | Fallback `_ent_sec` 5-lapis `"INTRADAY": 900`, harusnya 1800 | **VALID (minor)** | FIX: 1800 (entry_sec M30 di TIMEFRAMES) — sesi/label 5-lapis tidak lagi meleset 1 bar saat diff timestamp gagal. |
+| — | Bagian 3: CALIB_LIVE_SIZING=0, lot-floor $1,853.10, filter stacking, bucket korelasi, reset shadow per versi | **BUKAN BUG BARU** | Semua sudah terdokumentasi & tersegregasi: R-5 (v4.9.10) menyediakan `BOT_CALIB_LIVE_SIZING` (default OFF = keputusan pemilik RN-013), R-17 (RN-017) kini memberi bukti historis gate 5-lapis/DXY/DFII10, breakdown penolakan v4.9.12 adalah alat ukur yang disarankan audit sendiri. Keputusan menyalakannya / menurunkan status gate = milik pemilik. |
+
+### Hasil
+8 tes baru (`tests/test_v4913_audit8_fixes.py`): None-safety TwelveData, drift mid di
+retry (2 tes), kontrak (ok, alasan) + tanpa pencatatan internal, urutan ctx off-flags,
+kategori warmup, fallback _ent_sec. Fixture 3 file tes lama ditambah kolom `direction`
+(skema kanonik memang selalu memilikinya). Total: **275 tes hijau + self-test PASS**.
+Tidak ada perubahan logika sinyal/sizing/risk — hanya integritas data & observabilitas.

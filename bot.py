@@ -60,7 +60,7 @@ except Exception:
 # ==============================================================================
 # CENTRAL CONFIG
 # ==============================================================================
-BOT_VERSION = "v4.9.12"
+BOT_VERSION = "v4.9.13"
 # v4.9.1: jurnal OP Pribadi (Revo Analyst) — dibaca audit utk laporan untung/rugi gabungan
 ANALYST_JOURNAL_PATH = Path(__file__).resolve().parent / "analyst_journal.jsonl"
 
@@ -896,7 +896,14 @@ def fetch_twelvedata(symbol: str, interval: str, outputsize: int, min_bars: int)
                 params["end_date"] = end_date_str
             payload = None
             for attempt in range(2):
+                # v4.9.13 (audit #8 #1): _http_get bisa mengembalikan None (host
+                # cooldown 403/451, timeout, koneksi gagal) — dulu r.status_code
+                # langsung diakses -> AttributeError tertelan except besar ->
+                # seluruh fetch TwelveData gugur SENYAP tanpa log.
                 r = _http_get("https://api.twelvedata.com/time_series", params=params, timeout=18)
+                if r is None:
+                    logging.info("[twelvedata] _http_get None (timeout/cooldown/koneksi) -> fallback sumber berikutnya")
+                    break
                 if r.status_code == 429:
                     time.sleep(2.5 if attempt == 0 else 0.2)
                     continue
@@ -2310,7 +2317,10 @@ def analyze_xau_5layer_df(
         _diffs = [d for d in _diffs if d > 0]
         _ent_sec = int(max(60, min(_diffs))) if _diffs else 3600
     except Exception:
-        _ent_sec = {"SCALPING": 900, "INTRADAY": 900, "SWING": 3600}.get(mode, 3600)
+        # v4.9.13 (audit #8 #4): fallback INTRADAY harus 1800 (entry_sec M30 di
+        # TIMEFRAMES) — dulu 900 (M15) sehingga sesi/label 5-lapis meleset 1 bar
+        # saat bar entri tidak bisa dihitung dari diff timestamp.
+        _ent_sec = {"SCALPING": 900, "INTRADAY": 1800, "SWING": 3600}.get(mode, 3600)
     _bar_close_dt = pd.Timestamp(df_ent.index[-1]) + pd.Timedelta(seconds=_ent_sec)
     ny = _bar_close_dt.tz_convert(NY_TZ)
     ldn = _bar_close_dt.tz_convert(LDN_TZ)
@@ -2483,6 +2493,9 @@ def evaluate_signal(
     eval_idx = len(df_ent) - 1
     htf_idx = align_htf_idx(htf_close_ts, float(ent_close_ts[eval_idx]))
     if htf_idx < 80:
+        # v4.9.13 (audit #8 #3c): dulu return None senyap — penolakan warmup HTF
+        # tidak pernah masuk breakdown penolakan di laporan audit.
+        note_reject("warmup")
         return None
 
     res, diag = evaluate_bar_pair_arrays(
@@ -3557,11 +3570,11 @@ def retry_pending_notifications(conn: sqlite3.Connection) -> None:
     if not (TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID) and not DISCORD_WEBHOOK_URL:
         return
     rows = conn.execute(
-        "SELECT id, ts, bar_ts, instrument, mode, message, signal_id, entry, sl FROM signals "
+        "SELECT id, ts, bar_ts, instrument, mode, message, signal_id, entry, sl, direction FROM signals "
         "WHERE notified=0 ORDER BY id DESC LIMIT 10"
     ).fetchall()
     now_dt = now_utc()
-    for sid, ts_str, bar_ts, inst, mode, msg, sig_id, sig_entry, sig_sl in rows:
+    for sid, ts_str, bar_ts, inst, mode, msg, sig_id, sig_entry, sig_sl, sig_dir in rows:
         # v4.9.4 (audit #3 BUG#7): batas umur retry = umur valid sinyal per mode
         # (sebelumnya 30 menit flat — LEBIH TUA dari umur valid SCALPING 18 menit),
         # plus tahan pengiriman saat news/rollover blackout. Sinyal lewat umur
@@ -3604,7 +3617,16 @@ def retry_pending_notifications(conn: sqlite3.Connection) -> None:
             _px = float(_micro.get("price") or 0.0)
             _sl_dist = abs(float(sig_entry) - float(sig_sl)) if (sig_entry is not None and sig_sl is not None) else 0.0
             if _px > 0 and _sl_dist > 0:
-                _drift = abs(_px - float(sig_entry)) / _sl_dist
+                # v4.9.13 (audit #8 #2): drift retry pakai referensi MID (paritas
+                # dgn run_live v4.9.12) — dulu vs float(sig_entry) yang sudah
+                # termasuk spread/2 + slippage, sehingga toleransi drift
+                # terpotong biaya transaksi itu sendiri. Tabel signals tidak
+                # menyimpan mid_entry -> rekonstruksi jalur legacy sama seperti
+                # _sig_mid_reference utk payload lama (pakai GLOBAL spread/slip).
+                _mid_ref = _sig_mid_reference(
+                    {"entry": sig_entry, "sl": sig_sl, "direction": sig_dir or ""}, str(inst)
+                )
+                _drift = abs(_px - _mid_ref) / _sl_dist
                 if _drift > float(MAX_ENTRY_DRIFT_FRAC):
                     conn.execute("UPDATE signals SET notified=-1 WHERE id=?", (sid,))
                     conn.commit()
@@ -4035,28 +4057,33 @@ def portfolio_heat_ok(conn: sqlite3.Connection, new_risk_usd: float) -> bool:
     return (total_open + new_risk_usd) <= (max_heat_usd + 1e-6)
 
 
-def cooldown_ok(conn: sqlite3.Connection, inst: str, mode: str, direction: str, bar_ts: str, risk_usd: float) -> bool:
+def cooldown_ok(conn: sqlite3.Connection, inst: str, mode: str, direction: str, bar_ts: str, risk_usd: float) -> Tuple[bool, str]:
+    """v4.9.13 (audit #8 #3a): kembalikan (ok, alasan) — dulu bool saja dan
+    mencatat note_reject('portfolio') di dalam sementara pemanggil run_live
+    selalu memanggil note_reject('cooldown') lagi -> 1 penolakan terhitung
+    2x di breakdown. Pencatatan kini tanggung jawab PEMANGGIL (tepat 1x).
+    alasan: 'open' | 'dup_bar' | 'portfolio' | 'cooldown_age' | 'ok'."""
     if conn.execute("SELECT COUNT(*) FROM open_trades WHERE instrument=? AND mode=? AND status='OPEN'", (inst, mode)).fetchone()[0] > 0:
-        return False
+        return False, "open"
     if conn.execute("SELECT COUNT(*) FROM signals WHERE instrument=? AND mode=? AND bar_ts=?", (inst, mode, bar_ts)).fetchone()[0] > 0:
-        return False
+        return False, "dup_bar"
     if not correlation_cap_ok(conn, inst, risk_usd):
         logging.info(f"[corr-cap] skip {inst} {mode}: correlation bucket exposure would exceed cap")
-        note_reject("portfolio")
-        return False
+        return False, "portfolio"
     if not portfolio_heat_ok(conn, risk_usd):
         logging.info(f"[heat-cap] skip {inst} {mode}: total portfolio heat cap reached")
-        note_reject("portfolio")
-        return False
+        return False, "portfolio"
     row = conn.execute("SELECT direction, last_ts, last_bar_ts FROM cooldown WHERE instrument=? AND mode=?", (inst, mode)).fetchone()
     if not row:
-        return True
+        return True, "ok"
     last_dir, last_ts, last_bar = row
     if last_bar and last_bar == bar_ts:
-        return False
+        return False, "dup_bar"
     tf = TIMEFRAMES[mode]
     age_min = (now_utc() - _parse_ts(last_ts)).total_seconds() / 60.0
-    return age_min >= (tf["cooldown_same_min"] if last_dir == direction else tf["cooldown_flip_min"])
+    if age_min < (tf["cooldown_same_min"] if last_dir == direction else tf["cooldown_flip_min"]):
+        return False, "cooldown_age"
+    return True, "ok"
 
 
 def run_live(conn: sqlite3.Connection) -> None:
@@ -4080,6 +4107,10 @@ def run_live(conn: sqlite3.Connection) -> None:
 
     for inst in _active_instruments():
         for mode in ("SCALPING", "INTRADAY", "SWING"):
+            # v4.9.13 (audit #8 #3b): set ctx SEBELUM note_reject off-flags —
+            # dulu penolakan scalping_off/intraday_off menempel ke (inst, mode)
+            # iterasi sebelumnya (konteks basi) di breakdown penolakan.
+            _set_reject_ctx(inst, mode)
             if mode == "SCALPING" and not ENABLE_SCALPING:
                 note_reject("scalping_off")
                 continue
@@ -4100,8 +4131,12 @@ def run_live(conn: sqlite3.Connection) -> None:
     for sig in candidates:
         inst, mode = sig["instrument"], sig["mode"]
         _set_reject_ctx(inst, mode)  # v4.9.12 (audit #7 #8): breakdown per inst:mode
-        if not cooldown_ok(conn, inst, mode, sig["direction"], sig["bar_ts"], sig["risk_usd"]):
-            note_reject("cooldown")
+        # v4.9.13 (audit #8 #3a): cooldown_ok kini return (ok, alasan);
+        # catat TEPAT 1x — 'portfolio' utk corr-cap/heat-cap, 'cooldown' utk sisanya
+        # (posisi terbuka, bar duplikat, jeda cooldown belum lewat).
+        _cd_ok, _cd_reason = cooldown_ok(conn, inst, mode, sig["direction"], sig["bar_ts"], sig["risk_usd"])
+        if not _cd_ok:
+            note_reject("portfolio" if _cd_reason == "portfolio" else "cooldown")
             continue
 
         # v4.9.7 (audit #6 #3): umur dari BAR CLOSE (bukan open) — cron telat
