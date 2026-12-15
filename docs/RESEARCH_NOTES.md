@@ -501,3 +501,41 @@ karena pemilik secara eksplisit memilih bangun dari nol di folder terpisah — h
   + self-test PASS; smoke test laporan SENTINEL pada 43.824 bar H1 Dukascopy asli.
 - Phase berikut: strategi deterministik (Phase 3) -> backtest engine + stress (Phase 4)
   -> paper broker + Telegram penuh (Phase 5). Semua lewat lantai tes yang sama.
+
+## RN-012 — R-15: Filter Mingguan COT CFTC (Komersial & Spekulan) XAUUSD — VONIS: TIDAK DIADOPSI (2026-12-15)
+
+### Sumber data (keyless, terverifikasi)
+- Socrata API resmi CFTC `publicreporting.cftc.gov/resource/6dca-aqww.json`
+  (futures-only), kontrak GOLD - COMMODITY EXCHANGE INC. (088691, CMX, 100 oz).
+- 1.946 laporan mingguan (1986-01 .. 2026-12); cache `xau-paper/data/cot_gold_088691_futonly.csv`.
+- Point-in-time fail-safe: nilai laporan (data Selasa) baru efektif = Selasa + 7 hari
+  00:00 UTC (lewat dari rilis Jumat/Senin — telat boleh, lebih awal tidak boleh).
+- z52 kausal: mean/std dari 52 laporan SEBELUM laporan berjalan (shift(1).rolling(52)).
+- Cakupan di bar entry H1: 99,7% (43.680/43.824).
+
+### Layer 1 — Event study (2021-12 .. 2026-11, n=258 laporan efektif)
+- Korelasi linear ~nol: corr(spec_z, fwd20d ATR) = -0,004; corr(comm_z, fwd20d) = +0,007.
+- Satu-satunya pola non-linear: spekulan SANGAT ramai long (spec_z >= +1,31; Q5):
+  fwd20d median -2,0 ATR, WR 44% (n=52). Menarik sebagai observasi, TIDAK cukup
+  sebagai edge (tidak linear, tidak lulus uji level strategi di bawah).
+
+### Layer 2 — WF 4-fold di mesin kalibrasi bot (SWING H4->H1, gerbang identik)
+| Varian | Veto | OOS n | OOS PF | Fold lulus | Full PF | Stress2x OOS | MC |
+|---|---|---|---|---|---|---|---|
+| baseline | — | 83 | 0,86 | 1/4 | 0,97 | 0,81 | 23% |
+| G_spec (anti-kemasaan) | 16% sinyal | 74 | 0,81 | 1/4 | 0,97 | 0,78 | 18% |
+| G_comm (ekstrem komersial) | 17% sinyal | 77 | 0,79 | 1/4 | 0,98 | 0,82 | 16% |
+
+- Kedua gerbang justru MENURUNKAN PF OOS stitched vs baseline — sinyal yang diveto
+  ternyata proporsional memuat pemenang. Vonis keduanya FALSE (syarat adopsi:
+  OOS n>=40, PF > baseline, >=2 fold lulus).
+- Catatan penting (bukan vonis): baseline SWING pada dataset Dukascopy riset ini
+  sendiri GAGAL gerbang bot (OOS PF 0,86, 1/4 fold) — konsisten dengan sifat bot
+  yang sangat selektif; angka riset ini memakai data BID historis, bukan feed live.
+
+### Keputusan
+- R-15 DITUTUP: TIDAK DIADOPSI ke produksi. Tidak ada wiring, tidak ada flag baru.
+- Artefak: `xau-paper/research/run_r15_cot_filter.py`, `xau-paper/reports/R15_COT_FILTER.json`.
+- Observasi Q5 (kemasaan spekulan ekstrem) disimpan sebagai catatan; jika suatu saat
+  diuji ulang, wajib lewat lantai penuh lagi dgn n OOS jauh lebih besar (mis. multi-
+  instrumen/log multi-dekade), bukan hanya 5 tahun emas.
