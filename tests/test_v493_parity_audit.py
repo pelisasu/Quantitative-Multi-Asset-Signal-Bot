@@ -81,10 +81,11 @@ def test_replay_uses_instrument_costs():
     # -> tidak kena SL di open; high+half_sp=100.675 >= 100.6 -> kena SL
     r_xau = bot._replay_signal_manual(df, "2026-01-01T00:00:00+00:00", "SELL",
                                       100.0, 100.6, 99.0, instrument="XAUUSD")
-    # BTC spread 12.0: open+6 = 106 >= 100.6 -> langsung kena SL di open (lebih buruk)
-    r_btc = bot._replay_signal_manual(df, "2026-01-01T00:00:00+00:00", "SELL",
-                                      100.0, 100.6, 99.0, instrument="BTCUSD")
-    assert r_xau is not None and r_btc is not None and r_xau != r_btc
+    # NAS100 spread 1.5: open+0.75 = 100.75 >= 100.6 -> langsung kena SL di open (lebih buruk)
+    # v4.9.16: BTCUSD/ETHUSD dihapus — biaya per-instrumen kini diuji dgn NAS100.
+    r_nas = bot._replay_signal_manual(df, "2026-01-01T00:00:00+00:00", "SELL",
+                                      100.0, 100.6, 99.0, instrument="NAS100")
+    assert r_xau is not None and r_nas is not None and r_xau != r_nas
 
 
 def test_shadow_eval_cache_passes_instrument_and_hold():

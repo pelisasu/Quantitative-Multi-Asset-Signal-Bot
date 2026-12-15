@@ -27,7 +27,8 @@ sys.path.insert(0, ".")
 
 
 def _ver(v: str):
-    return tuple(int(x) for x in v.lstrip("v").split("."))
+    # v4.9.16: versi ber-suffix ("v4.9.16-XAU-NAS") — ambil bagian numerik saja
+    return tuple(int(x) for x in v.lstrip("v").split("-")[0].split("."))
 
 
 def test_version_bumped_numeric():

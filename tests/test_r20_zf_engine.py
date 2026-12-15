@@ -212,11 +212,14 @@ def test_evaluator_deterministic():
 # ------------------------------------------------------------------
 
 def test_bot_untouched_research_only_isolation():
+    # v4.9.16: pemilik memerintahkan integrasi Zuhri Formalism ke bot.py (RN-022),
+    # sehingga simbol ZF kini boleh ada di bot.py — yang TETAP dilarang adalah
+    # arsitektur monkeypatch eksternal (import modul drop-in / install_into_bot).
     with open(os.path.join(_REPO, "bot.py"), "r", encoding="utf-8") as f:
         src = f.read()
     assert "zf_engine_lib" not in src
     assert "xauusd_zf_engine" not in src
     assert "install_into_bot" not in src
-    assert "ZF_SNAPBACK" not in src
+    assert "ZF_SNAPBACK" in src  # jalur reversion ekstrem kini bagian mesin produksi
     m = importlib.reload(bot)
-    assert m.BOT_VERSION == "v4.9.15"
+    assert m.BOT_VERSION.startswith("v4.9.16")

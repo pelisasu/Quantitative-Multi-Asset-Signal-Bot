@@ -2,7 +2,7 @@
 ==============================================================================
 AUTO TRADING SIGNAL BOT — FORENSIC-HARDENED QUANTITATIVE ENGINE
 Versi berjalan selalu = konstanta BOT_VERSION di bagian CENTRAL CONFIG.
-Instrumen : XAUUSD, NAS100, BTCUSD, ETHUSD
+Instrumen : XAUUSD, NAS100
 Mode      : SCALPING (1h HTF / 15m Entry), INTRADAY (4h HTF / 30m Entry), SWING (4h HTF / 1h Entry)
 CLI       : --mode live | --mode backtest | --mode both | --mode check |
             --mode audit | --mode committee | --mode xau-brief | --mode self-test
@@ -60,7 +60,7 @@ except Exception:
 # ==============================================================================
 # CENTRAL CONFIG
 # ==============================================================================
-BOT_VERSION = "v4.9.15"
+BOT_VERSION = "v4.9.16-XAU-NAS"
 # v4.9.1: jurnal OP Pribadi (Revo Analyst) — dibaca audit utk laporan untung/rugi gabungan
 ANALYST_JOURNAL_PATH = Path(__file__).resolve().parent / "analyst_journal.jsonl"
 
@@ -102,7 +102,7 @@ CALIBRATE_INTERVAL_H = float(os.getenv("BOT_CALIBRATE_INTERVAL_H", "24.0"))
 EXIT_STYLE           = os.getenv("BOT_EXIT_STYLE", "manual").strip().lower()
 # v4.9.7 (audit #6 #8): flag = kill-switch, BUKAN gerbang kelayakan. Kelayakan
 # instrumen/mode diputuskan kalibrasi (WF+MC+stress) di calibrated_params.
-# Status: XAUUSD:SCALPING & BTCUSD:SCALPING enabled=True (PRELIMINER, n kecil —
+# Status: kelayakan instrumen/mode diputuskan kalibrasi (PRELIMINER bila n kecil
 # diumumkan jujur). Matikan kapan pun via env BOT_ENABLE_SCALPING=0.
 ENABLE_SCALPING      = os.getenv("BOT_ENABLE_SCALPING", "1") == "1"
 # v4.9.9 (R-12): kill-switch mode INTRADAY (4h HTF -> 30m entry). Default ON sesuai
@@ -122,6 +122,16 @@ CALIB_LIVE_SIZING    = os.getenv("BOT_CALIB_LIVE_SIZING", "0") == "1"
 # Kill-switch utk memulihkan perilaku hard-veto: BOT_DXY_VETO=1 / BOT_DFII10_VETO=1.
 DXY_VETO             = os.getenv("BOT_DXY_VETO", "0") == "1"
 DFII10_VETO          = os.getenv("BOT_DFII10_VETO", "0") == "1"
+# v4.9.16 (RN-022): Zuhri Formalism dual-engine (XAUUSD-ZF V16.4 + NAS100-ZF V16.5).
+# Poin resonansi dihitung KAUSAL (drift ternormalisasi ATR, kecepatan & akselerasi
+# pada kurva Gaussian 5-bar, peluruhan dari ER) dan ditambahkan ke skor sb/ss di
+# evaluate_bar_pair_arrays — sehingga Walk-Forward (precompute) dan Live
+# (evaluate_signal) otomatis 100% sinkron (paritas backtest-vs-live by construction).
+# ZF_5LAYER_VETO default 0: analisa 5-lapis tetap dihitung utk Telegram & tier A+
+# tetapi TIDAK memblokir sinyal yang sudah tervalidasi backtest (paritas live-vs-WF).
+ZF_ENGINE_ENABLED    = os.getenv("BOT_ZF_ENGINE", "1") == "1"
+ZF_ALLOW_SNAPBACK    = os.getenv("BOT_ZF_ALLOW_SNAPBACK", "1") == "1"
+ZF_5LAYER_VETO       = os.getenv("BOT_ZF_5LAYER_VETO", "0") == "1"
 TRACK_EQUITY         = os.getenv("BOT_TRACK_EQUITY", "0").strip().lower() in ("1", "true", "yes")
 NEWS_FEED_URL        = os.getenv("BOT_NEWS_FEED_URL", "https://nfs.faireconomy.media/ff_calendar_thisweek.xml")
 NEWS_BLOCK_MIN       = float(os.getenv("BOT_NEWS_BLOCK_MIN", "45"))
@@ -149,7 +159,6 @@ _NEWS_FALLBACK: Dict[str, Any] = {"mode": "unknown", "age_h": 0.0}
 _MICRO_CACHE: Dict[str, Dict[str, Any]] = {}
 _FRED_CACHE: Dict[str, Tuple[float, List[Tuple[str, float]]]] = {}
 _DXY_CACHE: Dict[str, Any] = {}
-_BTC_CACHE: Dict[str, Any] = {}
 _TD_BAD_SYMBOLS: set = set()
 _state_conn_ref: Dict[str, Any] = {}
 
@@ -174,9 +183,9 @@ GLOBAL: Dict[str, Any] = {
     "stale_max_min":          {"1m": 10, "5m": 20, "15m": 45, "30m": 90, "1h": 180, "4h": 480},
     "closed_stale_extra_min": 5 * 24 * 60,
     "spike_mad_threshold":    9.0,
-    "spread_pts":   {"XAUUSD": 0.35, "NAS100": 1.5, "BTCUSD": 12.0, "ETHUSD": 1.0},
-    "slippage_pts": {"XAUUSD": 0.15, "NAS100": 0.5, "BTCUSD":  5.0, "ETHUSD": 0.4},
-    "taker_fee_bps": {"XAUUSD": 0.0, "NAS100": 0.0, "BTCUSD":  5.0, "ETHUSD": 5.0},
+    "spread_pts":   {"XAUUSD": 0.35, "NAS100": 1.5},
+    "slippage_pts": {"XAUUSD": 0.15, "NAS100": 0.5},
+    "taker_fee_bps": {"XAUUSD": 0.0, "NAS100": 0.0},
     "bt_risk_pct":            0.005,
     "bt_min_equity":          2000.0,
     "bt_max_dd_stop":         0.30,
@@ -219,32 +228,6 @@ INSTRUMENTS: Dict[str, Dict[str, Any]] = {
         "session_filter": True,
         "kind": "index",
         "corr_bucket": "US_EQUITY",
-    },
-    "BTCUSD": {
-        "source_groups": [
-            {"name": "coinbase_btc", "type": "coinbase", "symbol": "BTC-USD", "multiplier": 1.0, "offset": 0.0},
-            {"name": "yahoo_btc",    "type": "yfinance", "symbol": "BTC-USD", "multiplier": 1.0, "offset": 0.0},
-        ],
-        "contract": {
-            "pip_value_per_lot": float(os.getenv("BTC_PIP_VALUE", "1.0")),
-            "min_lot": 0.01, "max_lot": 5.0, "lot_step": 0.01, "decimals": 2,
-        },
-        "session_filter": False,
-        "kind": "crypto",
-        "corr_bucket": "CRYPTO_BETA",
-    },
-    "ETHUSD": {
-        "source_groups": [
-            {"name": "coinbase_eth", "type": "coinbase", "symbol": "ETH-USD", "multiplier": 1.0, "offset": 0.0},
-            {"name": "yahoo_eth",    "type": "yfinance", "symbol": "ETH-USD", "multiplier": 1.0, "offset": 0.0},
-        ],
-        "contract": {
-            "pip_value_per_lot": float(os.getenv("ETH_PIP_VALUE", "1.0")),
-            "min_lot": 0.01, "max_lot": 50.0, "lot_step": 0.01, "decimals": 2,
-        },
-        "session_filter": False,
-        "kind": "crypto",
-        "corr_bucket": "CRYPTO_BETA",
     },
 }
 
@@ -502,6 +485,126 @@ def weekend_gap_blackout(inst: str, now: Optional[datetime] = None) -> bool:
 
 
 # ==============================================================================
+# ZUHRI FORMALISM (v4.9.16) — KAUSAL DUAL-ENGINE FEATURE HELPER
+# ==============================================================================
+# Bobot Gaussian ternormalisasi (sigma=1.2), window 5-bar KAUSAL: bobot terpusat
+# di elemen ke-3 dari 5 bar terakhir (idx-4..idx), NOL lookahead.
+_w_gauss = [math.exp(-(x * x) / (2.0 * 1.2 * 1.2)) for x in range(-2, 3)]
+_w_gauss_sum = sum(_w_gauss)
+ZF_GAUSS5_CAUSAL: Tuple[float, float, float, float, float] = tuple(w / _w_gauss_sum for w in _w_gauss)
+
+
+def _zf_gaussian_smooth_causal(arr, idx: int) -> float:
+    """Rata-rata Gaussian 5-bar terakhir (window [idx-4, idx], terpusat idx-2).
+    Bar di luar batas array memakai bar pertama — kausal penuh, tanpa lookahead."""
+    w = ZF_GAUSS5_CAUSAL
+    out = 0.0
+    for k, wk in enumerate(w):
+        j = idx - 4 + k
+        out += wk * (float(arr[j]) if j >= 0 else float(arr[0]))
+    return out
+
+
+def _compute_zf_features(
+    ent_a: Dict[str, Any], htf_a: Dict[str, Any],
+    ent_idx: int, htf_idx: int, instrument: Optional[str],
+) -> Dict[str, Any]:
+    """Zuhri Formalism dual-engine (XAUUSD-ZF V16.4 / NAS100-ZF V16.5).
+
+    Kausal 100%: drift bertanda ternormalisasi ATR (entry & HTF), kecepatan
+    (turunan pertama) dan akselerasi (turunan kedua) pada kurva Gaussian 5-bar,
+    peluruhan stabil dari Efficiency Ratio. Poin resonansi dikali decay lalu
+    dibulatkan. snap_dir = jalur reversion ekstrem ZF_SNAPBACK (0/BUY/SELL).
+    """
+    atr = max(float(ent_a["atr14"][ent_idx]), 1e-9)
+    hatr = max(float(htf_a["atr14"][htf_idx]), 1e-9)
+    ec = float(ent_a["Close"][ent_idx])
+    eo = float(ent_a["Open"][ent_idx])
+    eh = float(ent_a["High"][ent_idx])
+    el = float(ent_a["Low"][ent_idx])
+    ee20 = float(ent_a["ema20"][ent_idx])
+    ee50 = float(ent_a["ema50"][ent_idx])
+    rsi = float(ent_a["rsi14"][ent_idx])
+    _mz_raw = float(ent_a["mad_zscore20"][ent_idx])
+    mad_z = _mz_raw if math.isfinite(_mz_raw) else 0.0
+    hc = float(htf_a["Close"][htf_idx])
+    he20 = float(htf_a["ema20"][htf_idx])
+    he50 = float(htf_a["ema50"][htf_idx])
+    he200 = float(htf_a["ema200"][htf_idx])
+    adx = float(htf_a["adx14"][htf_idx])
+    er = float(htf_a["er20"][htf_idx])
+    c_rng = max(eh - el, 1e-9)
+    close_pos = (ec - el) / c_rng
+
+    d_res_ent = (ec - ee20) / atr
+    d_res_htf = (hc - he50) / hatr
+    p0 = _zf_gaussian_smooth_causal(ent_a["Close"], ent_idx)
+    p1 = _zf_gaussian_smooth_causal(ent_a["Close"], ent_idx - 1)
+    p2 = _zf_gaussian_smooth_causal(ent_a["Close"], ent_idx - 2)
+    vel = (p0 - p1) / atr
+    accel = (p0 - 2.0 * p1 + p2) / atr
+    decay = max(0.15, min(1.0, 0.35 + 0.65 * er))
+
+    bull_pts = 0
+    bear_pts = 0
+    if he20 > he50 and hc > he200:
+        if instrument == "NAS100":
+            # NAS100-ZF V16.5: toleransi drift entry lebih luas (indeks trendier)
+            if -0.80 <= d_res_ent <= 1.15 and vel > 0.05:
+                bull_pts += 10
+            if accel > 0 and ee20 > ee50:
+                bull_pts += 4
+            if d_res_ent > 2.05:
+                bull_pts -= 6
+        else:  # XAUUSD-ZF V16.4 (default utk instrumen lain)
+            if -1.10 <= d_res_ent <= 0.75 and vel > 0 and accel >= -0.25:
+                bull_pts += 10
+            if -0.40 <= d_res_htf <= 1.80:
+                bull_pts += 4
+            if d_res_ent > 1.85:
+                bull_pts -= 8
+    elif he20 < he50 and hc < he200:
+        if instrument == "NAS100":
+            if -1.15 <= d_res_ent <= 0.80 and vel < -0.05:
+                bear_pts += 10
+            if accel < 0 and ee20 < ee50:
+                bear_pts += 4
+            if d_res_ent < -2.05:
+                bear_pts -= 6
+        else:
+            if -0.75 <= d_res_ent <= 1.10 and vel < 0 and accel <= 0.25:
+                bear_pts += 10
+            if -1.80 <= d_res_htf <= 0.40:
+                bear_pts += 4
+            if d_res_ent < -1.85:
+                bear_pts -= 8
+
+    snap_dir = 0
+    if ZF_ALLOW_SNAPBACK and adx < 34.0:
+        # BUY: pembalikan ekstrem pertama di area oversold dekat/di atas EMA200 HTF.
+        # vel > -0.45 (bukan > 0): phase-lag filter Gaussian 5-bar pada bar pembalikan
+        # tajam pertama masih menyeret vel negatif ringan.
+        if (
+            hc >= he200 * 0.996 and d_res_ent <= -1.45 and mad_z <= -1.85 and rsi <= 34.0
+            and vel > -0.45 and accel > 0.08 and ec > eo and close_pos >= 0.62
+        ):
+            snap_dir = 1
+        elif (
+            hc <= he200 * 1.004 and d_res_ent >= 1.45 and mad_z >= 1.85 and rsi >= 66.0
+            and vel < 0.45 and accel < -0.08 and ec < eo and close_pos <= 0.38
+        ):
+            snap_dir = -1
+
+    return {
+        "zf_bull_pts": int(round(bull_pts * decay)),
+        "zf_bear_pts": int(round(bear_pts * decay)),
+        "snap_dir": snap_dir,
+        "decay": decay,
+        "d_res_ent": d_res_ent,
+    }
+
+
+# ==============================================================================
 # LIVE MICROSTRUCTURE & MACRO HELPERS (WITH PER-RUN CACHING)
 # ==============================================================================
 def _fetch_kraken_quote(pair: str) -> Optional[Tuple[float, float, float]]:
@@ -685,53 +788,7 @@ def fetch_live_microstructure(inst: str, use_cache: bool = True) -> Dict[str, An
         "source": "default", "cross_venue": "none", "cross_ok": False,
     }
     try:
-        if inst in ("BTCUSD", "ETHUSD"):
-            cb_sym = "BTC-USD" if inst == "BTCUSD" else "ETH-USD"
-            kr_sym = "XBTUSD" if inst == "BTCUSD" else "ETHUSD"
-            ok_sym = "BTC" if inst == "BTCUSD" else "ETH"
-            bn_sym = "BTCUSDT" if inst == "BTCUSD" else "ETHUSDT"
-
-            try:
-                r_cb = _http_get(
-                    f"https://api.exchange.coinbase.com/products/{cb_sym}/ticker",
-                    timeout=6, headers={"User-Agent": f"signal-bot/{BOT_VERSION}"},
-                )
-                if r_cb.ok:
-                    d = r_cb.json()
-                    bid = float(d.get("bid", 0) or 0)
-                    ask = float(d.get("ask", 0) or 0)
-                    px = float(d.get("price", 0) or 0)
-                    if bid > 0 and ask >= bid and px > 0:
-                        out["price"], out["bid"], out["ask"] = px, bid, ask
-                        out["spread_pts"] = max(ask - bid, 0.01)
-                        out["source"] = f"coinbase:{cb_sym}"
-            except Exception:
-                pass
-
-            refs: List[Tuple[str, float, float, float]] = []
-            for venue, fn, arg in (
-                ("kraken", _fetch_kraken_quote, kr_sym),
-                ("okx", _fetch_okx_quote, ok_sym),
-                ("binance", _fetch_binance_quote, bn_sym),
-            ):
-                q = fn(arg)
-                if q is not None:
-                    refs.append((venue, q[0], q[1], q[2]))
-
-            if out["price"] is None and refs:
-                v0, mid0, bid0, ask0 = refs[0]
-                out["price"], out["bid"], out["ask"] = mid0, bid0, ask0
-                out["spread_pts"] = max(ask0 - bid0, default_sp)
-                out["source"] = f"{v0}:fallback"
-
-            if out["price"] and refs:
-                divs = [(v, abs(out["price"] - m) / m * 10000.0) for v, m, _, _ in refs]
-                _, worst_div = max(divs, key=lambda x: x[1])
-                out["div_bps"] = round(worst_div, 2)
-                out["cross_venue"] = ",".join(v for v, _, _, _ in refs)
-                out["cross_ok"] = len(refs) >= 1
-
-        elif inst == "XAUUSD":
+        if inst == "XAUUSD":
             spot = _fetch_spot_xau()
             if spot:
                 out["price"], out["bid"], out["ask"] = spot["mid"], spot["bid"], spot["ask"]
@@ -1222,10 +1279,22 @@ def _fetch_from_src(
         # v4.9.9 (R-12): INTRADAY (30m) ikut rantai SWING dengan parameter dari tf;
         # SWING 100% tidak berubah (interval & tgt sama seperti sebelumnya).
         _hist_min_ent = 12000 if mode == "INTRADAY" else 500
-        min_ent = min_bars_override if min_bars_override else (_hist_min_ent if history else tf["min_bars_entry"])
+        if instrument == "NAS100" and mode == "INTRADAY" and history:
+            # v4.9.16: NAS100:INTRADAY selalu 'insufficient history' — 30m yfinance
+            # dibatasi ~59 hari (~650 bar kerja) sementara syarat lama minta 12000 bar.
+            # 650 bar = ±50 hari perdagangan (cukup utk WF 2-3 fold); HTF diambil
+            # TERPISAH dari 1h 720d lalu di-resample H4 agar EMA200 & struktur H4
+            # matang penuh (bukan hasil resample dari 59 hari 30m yang bojong).
+            min_ent = min_bars_override if min_bars_override else 650
+        else:
+            min_ent = min_bars_override if min_bars_override else (_hist_min_ent if history else tf["min_bars_entry"])
         min_htf = max(4, min_bars_override // 4) if min_bars_override else tf["min_bars_htf"]
         if src["type"] == "twelvedata":
-            _td_out = (12000 if mode == "INTRADAY" else 10000) if history else 400
+            if instrument == "NAS100" and mode == "INTRADAY" and history:
+                # v4.9.16: ikut jendela NAS100:INTRADAY (min_ent 650, bukan 12000)
+                _td_out = 5000
+            else:
+                _td_out = (12000 if mode == "INTRADAY" else 10000) if history else 400
             df_ent = fetch_twelvedata(src["symbol"], tf["entry"], _td_out, min_ent)
         elif src["type"] == "yfinance":
             # yfinance 30m dibatasi ~59 hari oleh Yahoo; 1h+ boleh 720d
@@ -1252,8 +1321,25 @@ def _fetch_from_src(
         # v4.9.7 (audit #6 #4b): seluruh rantai pasca-fetch dipindah ke helper bersama
         # _finalize_xau_entry_df (paritas penuh dgn cabang SCALPING).
         df_ent = _finalize_xau_entry_df(df_ent, src, tf, min_ent, instrument, history, check_stale)
+        # v4.9.16: NAS100:INTRADAY (history, sumber yfinance/twelvedata) — HTF diambil
+        # terpisah dari 1h 720d (bukan resample dari 30m 59 hari) supaya EMA200 dan
+        # struktur H4 matang penuh. Sanitize dilakukan utk keduanya; multiplier/offset
+        # tetap diterapkan di ekor fungsi seperti jalur standar.
+        if (
+            instrument == "NAS100" and mode == "INTRADAY" and history
+            and src["type"] in ("yfinance", "twelvedata")
+        ):
+            if src["type"] == "twelvedata":
+                _nas_1h = fetch_twelvedata(src["symbol"], "1h", 5000, min_htf * 2)
+            else:
+                _nas_1h = fetch_yf(src["symbol"], "1h", "720d", min_htf * 2)
+            _nas_1h = sanitize_and_drop_unclosed(
+                _nas_1h, "1h", 3600, max(4, (min_htf * 2) // 6), instrument, check_stale
+            )
+            df_htf = resample_ohlcv(_nas_1h, tf["htf_sec"]) if _nas_1h is not None else None
         if df_ent is not None:
-            df_htf = resample_ohlcv(df_ent, tf["htf_sec"])
+            if df_htf is None:
+                df_htf = resample_ohlcv(df_ent, tf["htf_sec"])
             df_htf = sanitize_and_drop_unclosed(df_htf, tf["htf"], tf["htf_sec"], min_htf, instrument, check_stale)
     else:
         min_ent = min_bars_override if min_bars_override else (450 if history else tf["min_bars_entry"])
@@ -1556,41 +1642,6 @@ def _dxy_intraday_impulse(ttl_sec: float = 900.0) -> Optional[Dict[str, Any]]:
         return None
 
 
-def _btc_intraday_impulse(ttl_sec: float = 600.0) -> Optional[Dict[str, Any]]:
-    """Evaluasi momentum leader BTCUSD 1h (gratis via Coinbase) sebagai konfluensi ETHUSD."""
-    if not HAS_DATA_LIBS:
-        return None
-    now_s = time.time()
-    cached = _BTC_CACHE.get("1h")
-    if cached and (now_s - float(cached.get("ts", 0.0))) < ttl_sec:
-        return cached.get("data")
-    df = fetch_coinbase("BTC-USD", 3600, 60, max_batches=1)
-    if df is None:
-        _BTC_CACHE["1h"] = {"ts": now_s, "data": None}
-        return None
-    try:
-        df = compute_indicators(df)
-        c = float(df["Close"].iloc[-1])
-        e20 = float(df["ema20"].iloc[-1])
-        e50 = float(df["ema50"].iloc[-1])
-        atr = float(df["atr14"].iloc[-1])
-        adx = float(df["adx14"].iloc[-1])
-        if not (math.isfinite(c) and math.isfinite(e20) and math.isfinite(e50) and math.isfinite(atr) and atr > 0):
-            return None
-        z = (c - e20) / atr
-        if c > e20 > e50:
-            trend = "BULL"
-        elif c < e20 < e50:
-            trend = "BEAR"
-        else:
-            trend = "NEUTRAL"
-        res = {"trend": trend, "z": round(z, 2), "adx": round(adx, 1), "close": round(c, 1)}
-        _BTC_CACHE["1h"] = {"ts": now_s, "data": res}
-        return res
-    except Exception:
-        return None
-
-
 def evaluate_bar_pair_arrays(
     htf_a: Dict[str, Any], htf_sh: Any, htf_sl: Any, htf_idx: int,
     ent_a: Dict[str, Any], ent_idx: int, threshold: int,
@@ -1829,14 +1880,33 @@ def evaluate_bar_pair_arrays(
     if (bear_brk or bear_pb or bear_ob_sweep) and (bear_sweep or in_bear_ob):
         ss += 6
 
+    # v4.9.16 (RN-022): Zuhri Formalism dual-engine — poin resonansi kausal
+    # ditambahkan ke skor sb/ss SEBELUM seleksi threshold (setelah semua kontribusi skor lain), sehingga Walk-Forward
+    # (precompute_signals_for_threshold) dan Live (evaluate_signal) memakai
+    # mesin yang identik (paritas 100% by construction).
+    _zf: Optional[Dict[str, Any]] = None
+    if ZF_ENGINE_ENABLED:
+        _zf = _compute_zf_features(ent_a, htf_a, ent_idx, htf_idx, instrument)
+        sb += max(0, _zf["zf_bull_pts"])
+        ss += max(0, _zf["zf_bear_pts"])
+
     hu = _hurst_exponent(ent_a["Close"][max(0, ent_idx - 299) : ent_idx + 1]) if compute_diag else None
     hu_s = f"{hu:.2f}" if hu is not None else "n/a"
-    diag = f"regime={regime} adx={adx:.1f} er={er:.2f} hu={hu_s} rsi={rsi:.1f} vwap_z={vwap_z:+.1f} sb={sb} ss={ss}"
+    _zf_s = f" zf={_zf['zf_bull_pts']:+d}/{_zf['zf_bear_pts']:+d}" if _zf is not None else ""
+    diag = f"regime={regime} adx={adx:.1f} er={er:.2f} hu={hu_s} rsi={rsi:.1f} vwap_z={vwap_z:+.1f} sb={sb} ss={ss}{_zf_s}"
 
+    _zf_snap_path = False
     if htf_trend == 1 and sb >= threshold and sb >= ss + 10:
         direction, score = "BUY", sb
     elif htf_trend == -1 and ss >= threshold and ss >= sb + 10:
         direction, score = "SELL", ss
+    elif _zf is not None and _zf["snap_dir"] != 0:
+        # v4.9.16 (RN-022): jalur reversion ekstrem ZF_SNAPBACK — dipakai HANYA bila
+        # sinyal tren normal tidak terpenuhi. Skor konservatif: dasar max(threshold,72)
+        # + bonus decay (maks 92), sehingga tidak pernah menang tier A+ otomatis.
+        direction = "BUY" if _zf["snap_dir"] == 1 else "SELL"
+        score = min(92, max(threshold, 72) + int(round(4.0 * _zf["decay"])))
+        _zf_snap_path = True
     else:
         return None, f"{diag} (score<{threshold})"
 
@@ -1855,18 +1925,26 @@ def evaluate_bar_pair_arrays(
         )
 
     if setup_name is None:
-        return None, f"{diag} (no breakout/pullback)"
+        if _zf_snap_path:
+            setup_name = "ZF_SNAPBACK"
+        else:
+            return None, f"{diag} (no breakout/pullback)"
     if setup_name == "BREAKOUT":
         _hu_chk = hu if hu is not None else _hurst_exponent(ent_a["Close"][max(0, ent_idx - 299) : ent_idx + 1])
         _fx_hurst_min = float(os.getenv("BOT_FX_HURST_MIN", "0.44"))  # R-19 (RN-020): knob riset
         if _hu_chk is not None and _hu_chk < _fx_hurst_min:
             return None, f"{diag} (fakeout_hurst {_hu_chk:.2f}<{_fx_hurst_min:.2f})"
-    if (direction == "BUY" and (hc <= he200 or hc <= he50)) or (direction == "SELL" and (hc >= he200 or hc >= he50)):
-        return None, f"{diag} (counter-HTF EMA50/200)"
-    if direction == "BUY" and (rsi > GLOBAL["rsi_max_buy"] or mad_z > GLOBAL["mad_z_max_abs"] or vwap_z > GLOBAL["vwap_z_max_abs"]):
-        return None, f"{diag} (overextended BUY)"
-    if direction == "SELL" and (rsi < GLOBAL["rsi_min_sell"] or mad_z < -GLOBAL["mad_z_max_abs"] or vwap_z < -GLOBAL["vwap_z_max_abs"]):
-        return None, f"{diag} (overextended SELL)"
+    if setup_name != "ZF_SNAPBACK":
+        # v4.9.16 (RN-022): filter kontra-tren & overextended hanya utk setup
+        # tren/breakout normal. ZF_SNAPBACK memang reversion-ekstrem (by design
+        # melawan momentum jangka pendek) — tetapi TETAP dijegal bila menabrak
+        # tembok HTF (OB block & room block di bawah tetap berlaku utk semua setup).
+        if (direction == "BUY" and (hc <= he200 or hc <= he50)) or (direction == "SELL" and (hc >= he200 or hc >= he50)):
+            return None, f"{diag} (counter-HTF EMA50/200)"
+        if direction == "BUY" and (rsi > GLOBAL["rsi_max_buy"] or mad_z > GLOBAL["mad_z_max_abs"] or vwap_z > GLOBAL["vwap_z_max_abs"]):
+            return None, f"{diag} (overextended BUY)"
+        if direction == "SELL" and (rsi < GLOBAL["rsi_min_sell"] or mad_z < -GLOBAL["mad_z_max_abs"] or vwap_z < -GLOBAL["vwap_z_max_abs"]):
+            return None, f"{diag} (overextended SELL)"
 
     if direction == "BUY" and bear_ob is not None and 0.0 < (bear_ob[0] - ec) < 0.65 * htf_atr:
         return None, f"{diag} (blocked_by_bear_ob)"
@@ -1884,6 +1962,10 @@ def evaluate_bar_pair_arrays(
 
     return (direction, int(min(100, score)), regime, setup_name, {
         "atr": atr, "rsi": rsi, "mad_z": mad_z, "vwap_z": vwap_z, "adx": adx, "er": er, "entry": ec,
+        "zf_bull": int(_zf["zf_bull_pts"]) if _zf is not None else 0,
+        "zf_bear": int(_zf["zf_bear_pts"]) if _zf is not None else 0,
+        "zf_snap": 1 if setup_name == "ZF_SNAPBACK" else 0,
+        "zf_decay": round(float(_zf["decay"]), 3) if _zf is not None else 0.0,
     }), diag
 
 
@@ -1963,7 +2045,16 @@ def load_calibrated_params() -> Dict[str, Any]:
         try:
             with open(PARAMS_PATH, "r", encoding="utf-8") as f:
                 data = json.load(f)
-                return data if isinstance(data, dict) else {}
+                if isinstance(data, dict):
+                    # v4.9.16: buang key instrumen yang sudah dihapus dari INSTRUMENTS
+                    # (mis. BTCUSD:*/ETHUSD:* warisan file lama) agar tidak memicu
+                    # KeyError di run_shadow_evaluation & konsisten terhapus otomatis
+                    # saat run_calibration menulis ulang PARAMS_PATH.
+                    return {
+                        k: v for k, v in data.items()
+                        if (":" not in k) or (k.split(":", 1)[0] in INSTRUMENTS)
+                    }
+                return {}
         except Exception:
             pass
     return {}
@@ -2572,21 +2663,6 @@ def evaluate_signal(
 
     xau_5layer: Optional[Dict[str, Any]] = None
     dxy_macro: Optional[Dict[str, Any]] = None
-    btc_macro: Optional[Dict[str, Any]] = None
-    if instrument == "ETHUSD":
-        try:
-            btc_macro = _btc_intraday_impulse()
-            if btc_macro is not None:
-                _btc_bear = btc_macro["trend"] == "BEAR" and btc_macro["adx"] >= 20.0
-                _btc_bull = btc_macro["trend"] == "BULL" and btc_macro["adx"] >= 20.0
-                if ((direction == "BUY" and _btc_bear) or (direction == "SELL" and _btc_bull)) and score < max(threshold + 8, 76):
-                    logging.info(
-                        f"[eval] {instrument} {mode} | skip: ETH berlawanan leader BTC 1h ({btc_macro['trend']} adx={btc_macro['adx']})"
-                    )
-                    note_reject("macro")
-                    return None
-        except Exception:
-            pass
     if instrument == "XAUUSD":
         try:
             dxy_macro = _dxy_intraday_impulse()
@@ -2631,20 +2707,33 @@ def evaluate_signal(
             pass
         try:
             xau_5layer = analyze_xau_5layer_df(df_htf, df_ent, mode, spread_pts=sp_eff, news_active=False)
-            if xau_5layer.get("struktur") == "CHOPPY" or xau_5layer.get("verdict") == "LEWATI (NO TRADE)":
-                logging.info(f"[eval] {instrument} {mode} | skip: 5-layer {xau_5layer.get('struktur')} ({xau_5layer.get('verdict')})")
-                note_reject("choppy")
-                return None
-            if (direction == "BUY" and xau_5layer.get("bias") == "BEARISH") or (
+            # v4.9.16 (RN-022): hasil 5-lapis TETAP dihitung utk Telegram & tier A+,
+            # tetapi veto hanya bila ZF_5LAYER_VETO=1. Default 0 = paritas dgn
+            # backtest (filter 5-lapis tidak pernah ikut diuji WF; R-17/RN-017
+            # menunjukkan veto makro nyaris tidak pernah aktif secara historis).
+            _v5_choppy = xau_5layer.get("struktur") == "CHOPPY" or xau_5layer.get("verdict") == "LEWATI (NO TRADE)"
+            _v5_bias = (direction == "BUY" and xau_5layer.get("bias") == "BEARISH") or (
                 direction == "SELL" and xau_5layer.get("bias") == "BULLISH"
-            ):
-                logging.info(f"[eval] {instrument} {mode} | skip: {direction} berlawanan bias 5-layer ({xau_5layer.get('bias')})")
-                note_reject("gate")
-                return None
-            if setup_name == "BREAKOUT" and float(xau_5layer.get("ruang_atr", 1.0)) < 0.75:
-                logging.info(f"[eval] {instrument} {mode} | skip: ruang HTF sempit ({xau_5layer.get('ruang_atr')}xATR)")
-                note_reject("gate")
-                return None
+            )
+            _v5_room = setup_name == "BREAKOUT" and float(xau_5layer.get("ruang_atr", 1.0)) < 0.75
+            if ZF_5LAYER_VETO:
+                if _v5_choppy:
+                    logging.info(f"[eval] {instrument} {mode} | skip: 5-layer {xau_5layer.get('struktur')} ({xau_5layer.get('verdict')})")
+                    note_reject("choppy")
+                    return None
+                if _v5_bias:
+                    logging.info(f"[eval] {instrument} {mode} | skip: {direction} berlawanan bias 5-layer ({xau_5layer.get('bias')})")
+                    note_reject("gate")
+                    return None
+                if _v5_room:
+                    logging.info(f"[eval] {instrument} {mode} | skip: ruang HTF sempit ({xau_5layer.get('ruang_atr')}xATR)")
+                    note_reject("gate")
+                    return None
+            elif _v5_choppy or _v5_bias or _v5_room:
+                logging.info(
+                    f"[eval] {instrument} {mode} | info: 5-layer {xau_5layer.get('struktur')} bias={xau_5layer.get('bias')} "
+                    f"ruang={xau_5layer.get('ruang_atr')} — informasional (ZF_5LAYER_VETO=0), tidak memblokir"
+                )
             # v4.9.6 (audit #5 A / R-9a): pelebaran SL via sl_ref DIHAPUS.
             # Kalibrasi/WF/MC/stress memvalidasi SL ATR MURNI (sl_mult) — live diam-diam
             # melebarkan SL hingga 1.30x TANPA menggeser TP (R:R live menyusut vs hasil
@@ -2711,8 +2800,6 @@ def evaluate_signal(
         sig_payload["xau_5layer"] = xau_5layer
     if dxy_macro is not None:
         sig_payload["dxy_macro"] = dxy_macro
-    if btc_macro is not None:
-        sig_payload["btc_macro"] = btc_macro
     if not validate_price_order(sig_payload):
         logging.error(f"[eval] {instrument} {mode} | price-order invariant violated - signal dropped")
         note_reject("invariant")
@@ -3205,15 +3292,33 @@ def run_calibration(mode: str = "SWING", plot_chart: bool = True) -> None:
     curves: Dict[str, List[float]] = {}
     summary_lines: List[str] = []
     tf = TIMEFRAMES[mode]
-    sl_grid = (1.7, 2.0, 2.3) if mode == "SCALPING" else ((1.8, 2.0, 2.3) if mode == "INTRADAY" else (2.0, 2.3, 2.6))
+    # v4.9.16 (RN-022): SL grid per instrumen. Di saldo $1,853.10 (min_lot 0.01,
+    # pip $100, batas overshoot 1.5x = $20.85), grid lama (min 2.0-2.3) membuat
+    # mayoritas sinyal XAUUSD mati di calc_lot (lot-floor killer, R-5/RN-019).
+    # Grid rapat memungkinkan SL muat budget TANPA melonggarkan batas risiko.
+    sl_grid_by_inst: Dict[str, Dict[str, Tuple[float, ...]]] = {
+        "XAUUSD": {
+            "SCALPING": (1.25, 1.50, 1.75, 2.0),
+            "INTRADAY": (1.30, 1.55, 1.80, 2.0),
+            "SWING":    (1.35, 1.55, 1.80, 2.0, 2.3),
+        },
+        "NAS100": {
+            "SCALPING": (1.60, 1.85, 2.10),
+            "INTRADAY": (1.60, 1.90, 2.20),
+            "SWING":    (1.80, 2.05, 2.30, 2.60),
+        },
+    }
+    sl_grid_default = (1.7, 2.0, 2.3) if mode == "SCALPING" else ((1.8, 2.0, 2.3) if mode == "INTRADAY" else (2.0, 2.3, 2.6))
     tp_grid = (3.0, 3.8) if mode == "SCALPING" else (3.8, 4.8)
     if str(EXIT_STYLE) == "manual":
-        # v4.9.4 (audit #3 BUG#8b): dead code di bawah gerbang R:R 1.35 dihapus
-        # (2.2 dgn sl min 2.0 -> 2.2<=2.7 selalu dilewati; 2.0 dgn sl min 1.7/2.0 idem).
-        tp_grid = (3.0, 3.8, 4.8) if mode == "SCALPING" else (3.0, 3.8, 4.8, 6.0)
+        # v4.9.4 (audit #3 BUG#8b): dead code di bawah gerbang R:R 1.35 dihapus.
+        # v4.9.16: SCALPING manual pakai TP lebih rapat agar R:R >= 1.35 tercapai
+        # dgn SL grid baru yang lebih rapat (1.25-2.0).
+        tp_grid = (2.6, 3.2, 3.8, 4.8) if mode == "SCALPING" else (3.0, 3.8, 4.8, 6.0)
     sw_lb = int(GLOBAL["swing_lookback"])
 
     for inst in _active_instruments():
+        sl_grid = sl_grid_by_inst.get(inst, {}).get(mode, sl_grid_default)
         df_htf, df_ent, src = fetch_pair_locked(inst, mode, history=True)
         if df_htf is None or df_ent is None or len(df_ent) < 400:
             logging.info(f"[cal-skip] {inst} {mode} insufficient history")
@@ -3238,7 +3343,9 @@ def run_calibration(mode: str = "SWING", plot_chart: bool = True) -> None:
                 (80 + int(usable * 0.875), n_ent),
             ]
             min_passes_req = 2
-        elif n_ent >= 4000:
+        elif n_ent >= 3000:
+            # v4.9.16: turun dari 4000 — NAS100:INTRADAY via yfinance hanya punya
+            # ~650 bar (59 hari 30m); 3000 bar tetap memberi 3 fold WF proporsional.
             folds = [
                 (80 + int(usable * 0.450), 80 + int(usable * 0.633)),
                 (80 + int(usable * 0.633), 80 + int(usable * 0.816)),
@@ -3267,7 +3374,10 @@ def run_calibration(mode: str = "SWING", plot_chart: bool = True) -> None:
                     for tpm in tp_grid:
                         if tpm <= slm * 1.35:
                             continue
-                        is_r = backtest_mtf_fast(ent_a, ent_open_ts, sc, inst, mode, slm, tpm, min_trades=5, start_idx=80, end_idx=is_end, live_sizing=CALIB_LIVE_SIZING)
+                        # v4.9.16: min_trades 5->4 di pencarian in-sample — fold
+                        # NAS100:INTRADAY pendek sering punya <5 sinyal IS sehingga
+                        # grid search selalu kosong (best_is None -> fold skip).
+                        is_r = backtest_mtf_fast(ent_a, ent_open_ts, sc, inst, mode, slm, tpm, min_trades=4, start_idx=80, end_idx=is_end, live_sizing=CALIB_LIVE_SIZING)
                         if best_is is None or is_r["score"] > best_is[0]:
                             best_is = (is_r["score"], th, slm, tpm)
             if best_is is None:
@@ -3737,12 +3847,9 @@ def format_signal_message(sig: Dict[str, Any]) -> str:
 
     tier_lbl = "🏆 TIER A+" if sig.get("tier") == "A+" else "✅ TIER A"
     dxy = sig.get("dxy_macro")
-    btc_m = sig.get("btc_macro")
     macro_part = ""
     if isinstance(dxy, dict):
         macro_part = f" | DXY_1h: <code>{dxy['trend']}</code> (z={dxy['z']:+.1f})"
-    elif isinstance(btc_m, dict):
-        macro_part = f" | BTC_1h: <code>{btc_m['trend']}</code> (ADX {btc_m['adx']:.0f})"
 
     _sl_dist = max(abs(float(sig["entry"]) - float(sig["sl"])), 1e-9)
     _rr2 = abs(_t[1] - float(sig["entry"])) / _sl_dist
@@ -3824,6 +3931,17 @@ def monitor_open_trades(conn: sqlite3.Connection) -> None:
         tid, opened_ts, inst, mode, direction, entry, initial_sl, sl, tp1, tp2, tp3,
         be_active, tp1_hit_val, tp2_hit_val, max_fav_val, trail_dist, last_bar_ts, bars_held, src_locked,
     ) in rows:
+        # v4.9.16: posisi warisan instrumen yang sudah dihapus dari INSTRUMENTS
+        # (mis. BTCUSD/ETHUSD lama) diarsipkan — dulu memicu KeyError di
+        # market_open/INSTRUMENTS[inst] dan meruntuhkan seluruh loop monitoring.
+        if inst not in INSTRUMENTS:
+            logging.warning(f"[monitor-legacy] #{tid} {inst} {mode} diarsipkan (instrumen sudah dihapus)")
+            conn.execute(
+                "UPDATE open_trades SET status='ARCHIVED_REMOVED', closed_ts=? WHERE id=?",
+                (now_utc_iso(), tid),
+            )
+            conn.commit()
+            continue
         if not market_open(inst, for_monitoring=True):
             continue
         _, df_ent, src_used = fetch_pair_locked(

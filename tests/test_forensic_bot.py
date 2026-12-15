@@ -75,8 +75,9 @@ class ForensicBotTests(unittest.TestCase):
         ny_rollover = datetime(2026, 6, 15, 17, 0, tzinfo=bot.NY_TZ).astimezone(timezone.utc)
         self.assertTrue(bot.rollover_blackout("XAUUSD", ny_rollover))
         self.assertTrue(bot.rollover_blackout("NAS100", ny_rollover))
-        self.assertFalse(bot.rollover_blackout("BTCUSD", ny_rollover))
         self.assertFalse(bot.market_open("XAUUSD", ny_rollover))
+        # v4.9.16: BTCUSD/ETHUSD dihapus — instrumen aktif hanya XAUUSD & NAS100.
+        self.assertEqual(set(bot.INSTRUMENTS.keys()), {"XAUUSD", "NAS100"})
 
         ny_rth = datetime(2026, 6, 15, 10, 30, tzinfo=bot.NY_TZ).astimezone(timezone.utc)
         self.assertTrue(bot.market_open("NAS100", ny_rth, mode="SCALPING"))
@@ -109,13 +110,15 @@ class ForensicBotTests(unittest.TestCase):
 
             conn.execute(
                 "INSERT INTO open_trades(opened_ts,instrument,mode,direction,entry,initial_sl,sl,tp1,tp2,tp3,lot,risk_usd,status) "
-                "VALUES('2026-12-01T00:00:00Z','BTCUSD','SWING','BUY',95000,94000,94000,96000,97000,98000,0.08,75.0,'OPEN')"
+                "VALUES('2026-12-01T00:00:00Z','XAUUSD','SWING','BUY',3700,3690,3690,3720,3730,3740,0.08,75.0,'OPEN')"
             )
             conn.commit()
             with _pinned_balance(10000.0):
-                self.assertFalse(bot.correlation_cap_ok(conn, "ETHUSD", 50.0))
-                self.assertTrue(bot.correlation_cap_ok(conn, "ETHUSD", 25.0))
-                self.assertTrue(bot.correlation_cap_ok(conn, "XAUUSD", 75.0))
+                # v4.9.16: bucket METALS = XAUUSD saja (BTCUSD/ETHUSD dihapus);
+                # NAS100 beda bucket (US_EQUITY) sehingga tidak terkena cap METALS.
+                self.assertFalse(bot.correlation_cap_ok(conn, "XAUUSD", 50.0))
+                self.assertTrue(bot.correlation_cap_ok(conn, "XAUUSD", 25.0))
+                self.assertTrue(bot.correlation_cap_ok(conn, "NAS100", 75.0))
                 self.assertTrue(bot.portfolio_heat_ok(conn, 75.0))
             conn.close()
 
@@ -143,7 +146,8 @@ class SafetyInvariantTests(unittest.TestCase):
         self.assertTrue(bot.weekend_gap_blackout("XAUUSD", sun_1900_ny))
         self.assertTrue(bot.weekend_gap_blackout("XAUUSD", mon_0100_ny))
         self.assertFalse(bot.weekend_gap_blackout("XAUUSD", tue_noon_ny))
-        self.assertFalse(bot.weekend_gap_blackout("BTCUSD", sun_1900_ny))
+        # v4.9.16: NAS100 (index, bukan kripto) ikut window weekend-gap yang sama.
+        self.assertTrue(bot.weekend_gap_blackout("NAS100", sun_1900_ny))
 
     def test_news_blackout_blocks_within_window_only(self):
         orig = bot.fetch_news_events
@@ -153,7 +157,8 @@ class SafetyInvariantTests(unittest.TestCase):
             far = datetime(2026, 12, 14, 20, 0, tzinfo=timezone.utc)
             self.assertTrue(bot.news_blackout("XAUUSD", near))
             self.assertFalse(bot.news_blackout("XAUUSD", far))
-            self.assertFalse(bot.news_blackout("BTCUSD", near))
+            # v4.9.16: NAS100 ikut news gate (bukan kripto yang di-exempt).
+            self.assertTrue(bot.news_blackout("NAS100", near))
         finally:
             bot.fetch_news_events = orig
 
@@ -643,7 +648,7 @@ class CommitteeEngineTests(unittest.TestCase):
         a["Low"][90] = 1989.0
         dts = [datetime(2026, 12, 1, tzinfo=timezone.utc)] * n
         cache = bot.precompute_signals_reversion(
-            a, dts, "BTCUSD", "SWING", rsi_hi=68.0, rsi_lo=32.0, z_min=2.2
+            a, dts, "XAUUSD", "SWING", rsi_hi=68.0, rsi_lo=32.0, z_min=2.2
         )
         self.assertEqual(cache[90], ("BUY", 5.0))
         # Anti-lookahead: tidak boleh ada sinyal di dua bar terakhir
@@ -657,7 +662,7 @@ class CommitteeEngineTests(unittest.TestCase):
         a2["High"][90] = 2001.0
         a2["Low"][90] = 1993.0
         cache2 = bot.precompute_signals_reversion(
-            a2, dts, "BTCUSD", "SWING", rsi_hi=68.0, rsi_lo=32.0, z_min=2.2
+            a2, dts, "XAUUSD", "SWING", rsi_hi=68.0, rsi_lo=32.0, z_min=2.2
         )
         self.assertEqual(cache2[90], ("SELL", 5.0))
 
@@ -676,7 +681,7 @@ class CommitteeEngineTests(unittest.TestCase):
         a["Low"][105] = base - 5.0   # di bawah min(Low) jendela = base-1.0
         a["High"][105] = base - 1.0
         dts = [datetime(2026, 12, 1, tzinfo=timezone.utc)] * n
-        cache = bot.precompute_signals_level(a, dts, "BTCUSD", "SWING", donchian=20)
+        cache = bot.precompute_signals_level(a, dts, "XAUUSD", "SWING", donchian=20)
         self.assertEqual(cache[105], ("BUY", 5.0))
         for i in range(n - 2, n):
             self.assertIsNone(cache[i])
@@ -853,8 +858,8 @@ class V486ForensicAuditTests(unittest.TestCase):
         self.assertFalse(bot.rollover_blackout("XAUUSD", now=self._ny(0, 16, 54)))
         self.assertFalse(bot.rollover_blackout("XAUUSD", now=self._ny(0, 18, 6)))
         self.assertFalse(bot.rollover_blackout("XAUUSD", now=self._ny(0, 12, 0)))
-        # kripto 24/7 tidak diblokir
-        self.assertFalse(bot.rollover_blackout("BTCUSD", now=self._ny(0, 17, 30)))
+        # v4.9.16: NAS100 (index, bukan kripto) ikut window rollover yang sama.
+        self.assertTrue(bot.rollover_blackout("NAS100", now=self._ny(0, 17, 30)))
 
     def test_vwap_is_nan_for_zero_volume_feed(self):
         import numpy as _np
@@ -901,7 +906,9 @@ class V486ForensicAuditTests(unittest.TestCase):
 
     def test_bot_version_v487(self):
         # v4.9.12: bandingkan numerik (leksikal rusak sejak v4.9.10)
-        self.assertEqual(tuple(int(x) for x in bot.BOT_VERSION.lstrip("v").split(".")), (4, 9, 15))
+        # v4.9.16: versi ber-suffix ("v4.9.16-XAU-NAS") — bandingkan bagian numerik.
+        _base = bot.BOT_VERSION.lstrip("v").split("-")[0]
+        self.assertEqual(tuple(int(x) for x in _base.split(".")), (4, 9, 16))
 
     def test_news_cache_write_back_to_state_db(self):
         # v4.8.7 (adopsi hardening): fetch sukses -> kaliber ditulis ke state DB,
@@ -1110,9 +1117,11 @@ class V489LayeredAnalysisTests(unittest.TestCase):
         self.assertEqual(bot._format_xau_5layer_telegram(sig2), "")
 
     def test_macro_gate_caches_exist(self):
-        # gerbang makro DXY/BTC pakai cache TTL — kunci cache & struktur aman
+        # gerbang makro DXY pakai cache TTL — kunci cache & struktur aman
+        # v4.9.16: cache BTC dihapus bersama instrumen BTCUSD/ETHUSD.
         self.assertIsInstance(bot._DXY_CACHE, dict)
-        self.assertIsInstance(bot._BTC_CACHE, dict)
+        self.assertFalse(hasattr(bot, "_BTC_CACHE"))
+        self.assertFalse(hasattr(bot, "_btc_intraday_impulse"))
         self.assertEqual(bot._active_instruments(), list(bot.INSTRUMENTS.keys()))
 
 

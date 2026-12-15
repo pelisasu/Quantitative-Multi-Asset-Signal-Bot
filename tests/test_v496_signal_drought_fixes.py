@@ -31,7 +31,8 @@ BAL = 1853.10
 def _ver(v: str):
     """v4.9.12: versi dibandingkan numerik — perbandingan leksikal rusak sejak
     v4.9.10 ('v4.9.11' < 'v4.9.4' secara string)."""
-    return tuple(int(x) for x in v.lstrip("v").split("."))
+    # v4.9.16: versi ber-suffix ("v4.9.16-XAU-NAS") — ambil bagian numerik saja
+    return tuple(int(x) for x in v.lstrip("v").split("-")[0].split("."))
 
 
 # ---------------- A: sl_ref display-only ----------------

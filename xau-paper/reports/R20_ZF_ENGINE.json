@@ -1,15 +1,15 @@
 {
   "riset": "R-20 ZF Engine Audit (mesin XAUUSD-ZF V16.4 vs mesin produksi)",
-  "data": "Dukascopy XAUUSD H1 (43824 bar) + H4, 5 tahun; makro ZF: DFII10 (1277 obs), DXY: yfinance DX-Y.NYB 1h (14314 bar, cakupan parsial 2 th)",
+  "data": "Dukascopy XAUUSD H1 (43824 bar) + H4, 5 tahun; makro ZF: DFII10 (1277 obs), DXY: yfinance DX-Y.NYB 1h (14315 bar, cakupan parsial 2 th)",
   "metode": "WF 4-fold stitched OOS, parameter dipilih per-fold dari in-sample; kedua mesin di fold & grid identik",
   "raw_sinyal_per_mesin": {
-    "baseline": 942,
+    "baseline": 990,
     "zf": 2689
   },
   "variants": {
     "baseline": {
-      "oos_trades": 85,
-      "oos_pf": 0.935,
+      "oos_trades": 91,
+      "oos_pf": 0.94,
       "oos_passes": 2,
       "folds": [
         {
@@ -17,9 +17,9 @@
           "th": 66,
           "sl_mult": 2.6,
           "tp_mult": 6.0,
-          "oos_trades": 18,
-          "oos_pf": 0.65,
-          "oos_max_dd": 0.038,
+          "oos_trades": 22,
+          "oos_pf": 0.76,
+          "oos_max_dd": 0.03,
           "lulus": false
         },
         {
@@ -47,16 +47,16 @@
           "th": 66,
           "sl_mult": 2.6,
           "tp_mult": 6.0,
-          "oos_trades": 22,
-          "oos_pf": 0.53,
-          "oos_max_dd": 0.05,
+          "oos_trades": 24,
+          "oos_pf": 0.5,
+          "oos_max_dd": 0.055,
           "lulus": false
         }
       ],
-      "full_pf": 1.019,
-      "full_trades": 161,
-      "stress_pf_2x": 0.891,
-      "mc_prob": 0.388,
+      "full_pf": 0.988,
+      "full_trades": 173,
+      "stress_pf_2x": 0.896,
+      "mc_prob": 0.37,
       "pick": {
         "th": 66,
         "sl": 2.6,

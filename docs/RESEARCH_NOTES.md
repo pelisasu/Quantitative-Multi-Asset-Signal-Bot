@@ -924,3 +924,59 @@ v4.9.15 tanpa perubahan. 6 tes baru (`tests/test_r20_zf_engine.py`): boundedness
 kausalitas vol_stress (nol lookahead), rumus OU persis, gerbang fracture fungsional di batas
 spread `max_spread_mult*base_sp`, determinisme, isolasi riset (bot.py bebas simbol ZF).
 Total: 298 tes hijau + self-test PASS. Tanpa bump versi (bot.py tidak berubah).
+
+## RN-022 — v4.9.16-XAU-NAS: Fokus Instrumen XAUUSD+NAS100 & Integrasi Zuhri Formalism (keputusan pemilik)
+
+**Keputusan pemilik**: fokus eksklusif XAUUSD & NAS100; BTCUSD/ETHUSD dihapus bersih;
+Zuhri Formalism dual-engine (XAUUSD-ZF V16.4 / NAS100-ZF V16.5) diintegrasikan ke mesin
+produksi dengan paritas backtest-vs-live by construction. Ini keputusan pemilik setelah
+R-20 (RN-021) — catatan jujur: hasil WF XAUUSD ZF-eksternal (lib riset) tidak mengungguli
+baseline, tetapi spesifikasi integrasi ini BEDA (poin resonansi tambahan di skor sb/ss +
+jalur ZF_SNAPBACK terkontrol skor 72-92), sehingga diukur ulang sendiri (di bawah).
+
+### Perubahan
+1. **Penghapusan BTCUSD/ETHUSD bersih**: INSTRUMENTS, GLOBAL (spread/slippage/fee),
+   `_BTC_CACHE`, cabang mikrostruktur crypto, `_btc_intraday_impulse`, gate ETH-vs-BTC
+   di evaluate_signal, tampilan btc_macro di Telegram. Handler coinbase PAXG untuk
+   XAUUSD DIPERTAHANKAN. Guard anti-crash: `load_calibrated_params` membuang key
+   instrumen yang sudah dihapus; `monitor_open_trades` mengarsipkan posisi warisan
+   (`ARCHIVED_REMOVED`) alih-alih KeyError.
+2. **NAS100:INTRADAY insufficient history diperbaiki**: history 30m yfinance dibatasi
+   ~59 hari (~650 bar) sementara syarat lama 12000 bar -> min_ent 650; HTF diambil
+   TERPISAH dari 1h 720d lalu di-resample H4 (EMA200 & struktur H4 matang penuh);
+   twelvedata ikut jendela 5000; fold-3 kini n_ent>=3000; min_trades IS 5->4.
+3. **ZF dual-engine di evaluate_bar_pair_arrays** (flags: BOT_ZF_ENGINE=1,
+   BOT_ZF_ALLOW_SNAPBACK=1, BOT_ZF_5LAYER_VETO=0): poin resonansi kausal
+   (d_res entry/HTF bertanda, vel/accel pada kurva Gaussian 5-bar sigma=1.2 kausal,
+   decay dari ER, tabel poin per-instrumen XAUUSD/NAS100) ditambahkan ke sb/ss
+   SEBELUM seleksi threshold; ZF_SNAPBACK = jalur reversion ekstrem (adx<34,
+   d_res>=1.45, mad_z>=1.85, rsi>=66, dsb.) HANYA bila sinyal tren normal gagal,
+   skor konservatif min(92, max(th,72)+4*decay); skip counter-HTF/overextended
+   TAPI tetap dijegal OB-block & room-block HTF. Karena berada di evaluator tunggal,
+   WF precompute & live evaluate_signal 100% sinkron.
+4. **Veto 5-lapis jadi env-gated** (default informasional): hasil 5-lapis tetap
+   dihitung utk Telegram & tier A+; hard-veto hanya bila BOT_ZF_5LAYER_VETO=1.
+5. **SL grid per instrumen di run_calibration** (XAUUSD lebih rapat agar lolos
+   calc_lot di $1,853.10; NAS100 sendiri) + tp_grid manual SCALPING (2.6-4.8).
+6. **Workflow**: opsi dispatch `backtest` + BOT_CALIB_LIVE_SIZING=1 otomatis saat
+   mode backtest -> calibrated_params di state-data terkalibrasi ulang bersih.
+
+### Uji dampak (WF 4-fold Dukascopy XAUUSD H1/H4 5 th, grid lama 2.0-2.6 — apple-to-apple dgn R-19/R-20)
+| Mesin | OOS n | OOS PF | Passes | Stress2x | MC | PF full |
+|---|---|---|---|---|---|---|
+| v4.9.15 (produksi lama) | 85 | 0.94 | 2/4 | 0.89 | 39% | 1.02 |
+| **v4.9.16 (ZF terintegrasi)** | 91 | 0.94 | **2/4** | 0.90 | 37% | 0.99 |
+
+**Vonis jujur: NETRAL** — +6 sinyal OOS, PF & passes identik, MC/full_pf dalam noise.
+Integrasi TIDAK menurunkan kualitas XAUUSD pada grid lama. Manfaat yang diharapkan
+ada di jalur yang sebelumnya mati total: NAS100:INTRADAY (fetch fix) dan sinyal
+XAUUSD yang selamat dari lot-floor berkat SL grid rapat + snapback — keduanya butuh
+kalibrasi ulang dgn data TwelveData dari mesin pemilik untuk diverifikasi.
+
+### Verifikasi
+- 298 tes hijau + self-test PASS + py_compile OK.
+- Tes diupdate jujur mengikuti realita baru (bucket korelasi XAUUSD/NAS100, news/
+  rollover/weekend untuk index, cache BTC dihapus, parsing versi ber-suffix,
+  biaya replay per-instrumen pakai NAS100).
+- Isolasi monkeypatch TETAP dilarang (tes r20): bot.py tidak mengimpor modul
+  drop-in eksternal; ZF diimplementasikan native di mesin produksi.

@@ -141,7 +141,8 @@ class TestR19FilterKnobs(unittest.TestCase):
         self.assertEqual(r1[0], r2[0])
 
     def test_version_bumped(self):
-        self.assertEqual(tuple(int(x) for x in bot.BOT_VERSION.lstrip("v").split(".")), (4, 9, 15))
+        _base = bot.BOT_VERSION.lstrip("v").split("-")[0]  # v4.9.16: versi ber-suffix
+        self.assertEqual(tuple(int(x) for x in _base.split(".")), (4, 9, 16))
 
 
 if __name__ == "__main__":

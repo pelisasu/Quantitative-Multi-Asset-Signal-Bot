@@ -36,7 +36,8 @@ import bot  # noqa: E402
 
 def _ver(v: str):
     # v4.9.12: versi dibandingkan numerik (leksikal rusak sejak v4.9.10)
-    return tuple(int(x) for x in v.lstrip("v").split("."))
+    # v4.9.16: versi ber-suffix ("v4.9.16-XAU-NAS") — ambil bagian numerik saja
+    return tuple(int(x) for x in v.lstrip("v").split("-")[0].split("."))
 
 
 BOT_SRC = Path(bot.__file__).read_text()
