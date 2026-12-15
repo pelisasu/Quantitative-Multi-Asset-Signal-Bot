@@ -1006,3 +1006,34 @@ Kedua sumber selalu ditolak → mode INTRADAY XAUUSD tidak pernah terkalibrasi.
 - 304 tes hijau + self-test ALL ASSERTIONS PASSED + py_compile OK.
 - Dampak kalibrasi penuh (apakah XAUUSD:INTRADAY lolos WF) diuji via workflow MODE=backtest
   BOT_CALIB_LIVE_SIZING=1 — hasil jujur dilaporkan apa adanya.
+
+## RN-024 — v4.9.17: Reliabilitas Penjadwal — repository_dispatch + Slot Cadangan (keputusan pemilik: opsi 3)
+
+### Fakta pengamatan (2026-12-15)
+- 30 run terakhir: 0 dipicu `schedule`; run terjadwal terakhir 2026-12-14T20:39Z;
+  6 slot cron berturut-turut bolong hari ini (06:03–07:18 UTC). Workflow state = active.
+- Kemarin pun eksekusi tidak pernah pas grid (17:14, 17:40, 17:56, 17:59, 20:39).
+- Penyebab: keterbatasan infrastruktur GitHub Actions — run terjadwal tertunda/di-drop
+  saat load tinggi. Bukan bug kode; workflow sehat.
+
+### Perubahan (workflow-only; bot.py & versi tidak disentuh)
+1. Trigger baru `repository_dispatch: types: [bot-tick]` — menerima tick dari penjadwal
+   eksternal (cron-job.org/UptimeRobot) via fine-grained PAT (Contents: rw).
+2. `MODE` kini `inputs.mode || client_payload.mode || 'live'` — tick eksternal selalu live.
+3. Slot cadangan cron ekstra `:09` dan `:39` (total 7 slot/jam; semua menit bukan kelipatan 5,
+   sesuai tes anti-round-minute). Repo publik → Actions minutes tidak dibatasi kuota.
+
+### Strategi berlapis
+- Lapisan dasar: cron GitHub 7 slot/jam.
+- Lapisan presisi: external scheduler 15 menit (±detik) → repository_dispatch.
+- Lapisan reaktif: workflow_run pasca-audit + push.
+- Semua satu grup concurrency `bot-pipeline-${{ github.ref }}` (cancel-in-progress: false)
+  → tidak pernah ada dua bot berjalan serentak; state DB/JSON aman.
+
+### Panduan setup pemilik
+- `docs/EXTERNAL_SCHEDULER_SETUP.md` — PAT fine-grained (hanya repo ini, Contents: rw),
+  konfigurasi cron-job.org (URL/headers/body), verifikasi, rotasi token, troubleshooting.
+
+### Verifikasi
+- Tes workflow existing tetap hijau (cron off-round-minute, `workflow_run:` ada, dead-man).
+- 304 tes passed; perubahan murni YAML — bot.py byte-identik.
