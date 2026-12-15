@@ -581,3 +581,26 @@ INTRADAY yang sudah diadopsi (R-12)?
   3. Solusi struktural akun (cent/risiko berbeda) tetap hak pemilik & tidak diusulkan
      melewati batas yang sudah ditetapkan.
 - Artefak: `xau-paper/research/run_r5_lotfloor.py`, `xau-paper/reports/R5_LOTFLOOR.json`.
+
+## RN-014 — R-18: Format Bull/Bear Case + Invalidasi ke Laporan Sistem Lama (2026-12-15)
+
+### Tujuan
+Adopsi guardrail #3 Blueprint (setiap laporan analisa WAJIB memuat Bull Case DAN Bear
+Case + level invalidasi) ke dua laporan sistem lama, tanpa mengubah logika sinyal:
+1. `bot.py` — blok "Analisa 5 Lapis XAUUSD" di pesan Telegram OP manual
+   (`analyze_xau_5layer_df` + `_format_xau_5layer_telegram`).
+2. `revo_analyst.py` — pesan OP Pribadi (`analyze` + `format_message`).
+
+### Desain (deterministik, kausal, tanpa field baru dari luar)
+- Semua kasus diturunkan dari data yang SUDAH dihitung laporan (bias HTF, BSL/SSL,
+  zona fib leg terakhir, SL rencana). Tidak ada look-ahead, tidak ada LLM.
+- Kedua kasus selalu ada (juga saat verdict NO TRADE / NONE) — guardrail menolak
+  laporan satu-sisi.
+- Invalidasi: LONG batal bila tutup candle < level support/SSL; SHORT batal bila
+  tutup candle > level resistance/BSL. Angka eksplisit di pesan.
+
+### Lantai validasi
+- Tes baru `tests/test_r18_bull_bear.py`: kedua kasus non-empty + invalidasi
+  terurut + kedua formatter memuat BULL/BEAR/Invalidasi (bot & revo, data sintetis).
+- Shadow: formatter dijalankan pada data sintetis via tes; perilaku sinyal/entry/
+  exit TIDAK berubah (murni format pesan + field dict tambahan).

@@ -60,7 +60,7 @@ except Exception:
 # ==============================================================================
 # CENTRAL CONFIG
 # ==============================================================================
-BOT_VERSION = "v4.9.10"
+BOT_VERSION = "v4.9.11"
 # v4.9.1: jurnal OP Pribadi (Revo Analyst) — dibaca audit utk laporan untung/rugi gabungan
 ANALYST_JOURNAL_PATH = Path(__file__).resolve().parent / "analyst_journal.jsonl"
 
@@ -2349,6 +2349,18 @@ def analyze_xau_5layer_df(
         "rsi_ltf": round(ersi, 1),
         "ruang_atr": ruang_atr,
         "verdict": verdict,
+        # R-18 (RN-014, guardrail Blueprint #3): Bull & Bear case WAJIB keduanya
+        # + level invalidasi eksplisit. Deterministik, dari data yang sudah dihitung.
+        "bull_case": (
+            f"BUY valid bila break BSL {last_sh:.2f} atau pullback sehat ke fib "
+            f"{min(fib50, fib618):.2f}-{max(fib50, fib618):.2f} dengan momentum LTF kembali bullish"
+        ),
+        "bear_case": (
+            f"SELL valid bila break SSL {last_sl:.2f} atau rally ke fib "
+            f"{min(fib50, fib618):.2f}-{max(fib50, fib618):.2f} dengan momentum LTF kembali bearish"
+        ),
+        "invalidation_long": round(last_sl, 2),
+        "invalidation_short": round(last_sh, 2),
     }
 
 
@@ -3564,7 +3576,11 @@ def _format_xau_5layer_telegram(sig: Dict[str, Any]) -> str:
         f"• <b>2. Zona Pantau:</b> Fib 50–61.8% <code>{x['fib_zone']}</code> | OB: <code>{_esc(x['ob'])}</code>\n"
         f"• <b>3. Likuiditas & Sesi:</b> <code>{_esc(x['sesi'])}</code> | BSL <code>{x['liq_bsl']:.2f}</code> / SSL <code>{x['liq_ssl']:.2f}</code> ({_esc(x.get('liq_tag','Normal'))})\n"
         f"• <b>4. Pemicu & Ruang:</b> <code>{_esc(x['pemicu'])}</code> | RSI LTF <code>{x['rsi_ltf']}</code> | Ruang <code>{x['ruang_atr']}xATR</code>\n"
-        f"• <b>5. Invalidasi:</b> Batal jika candle tutup melewati SL <code>{sig['sl']:.2f}</code>"
+        f"• <b>5. Invalidasi:</b> Batal jika candle tutup melewati SL <code>{sig['sl']:.2f}</code>\n"
+        # R-18 (RN-014): kedua kasus selalu tampil + level invalidasi eksplisit.
+        f"• <b>⚖️ Kasus:</b> 🐂 <code>{_esc(x.get('bull_case', 'n/a'))}</code>\n"
+        f"    🐻 <code>{_esc(x.get('bear_case', 'n/a'))}</code>\n"
+        f"    ❌ Invalidasi: BUY tutup &lt; <code>{x.get('invalidation_long', '-')}</code> | SELL tutup &gt; <code>{x.get('invalidation_short', '-')}</code>"
     )
 
 

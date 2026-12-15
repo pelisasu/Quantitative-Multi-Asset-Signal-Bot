@@ -292,11 +292,30 @@ def analyze(d1: pd.DataFrame, h4: pd.DataFrame, h1: pd.DataFrame,
 
     action = "OP" if (direction and score >= SCORE_OP and rr >= MIN_RR) else (
         "WAIT" if (direction and score >= SCORE_WAIT) else "NONE")
+
+    # R-18 (RN-014, guardrail Blueprint #3): Bull & Bear case WAJIB keduanya
+    # + invalidasi eksplisit — deterministik dari data yang sudah dihitung di atas.
+    _a_safe = a if (direction and math.isfinite(a) and a > 0) else last_px * 0.005
+    _bsl_ref = (max(eqh)[0] if eqh else leg_hi)
+    _ssl_ref = (min(eql)[0] if eql else leg_lo)
+    bull_case = (
+        f"Bias D1 {bias}; BUY valid bila break BSL {_bsl_ref:.2f} atau pullback sehat ke "
+        f"zona fib {leg_lo:.2f}-{leg_hi:.2f}; momentum 1h kembali BULL"
+    )
+    bear_case = (
+        f"Bias D1 {bias}; SELL valid bila break SSL {_ssl_ref:.2f} atau rally ke "
+        f"zona fib {leg_lo:.2f}-{leg_hi:.2f}; momentum 1h kembali BEAR"
+    )
+    inv_long = round(sl, 2) if (direction == "BUY" and sl is not None) else round(_ssl_ref - 0.5 * _a_safe, 2)
+    inv_short = round(sl, 2) if (direction == "SELL" and sl is not None) else round(_bsl_ref + 0.5 * _a_safe, 2)
+
     return {
         "action": action, "direction": direction, "entry": entry, "sl": sl, "tp": tp,
         "rr": rr, "score": round(score, 1), "session": ses, "reasons": reasons,
         "trigger": trigger, "price": last_px, "bias": bias, "mom": mom_dir,
         "atr": a if math.isfinite(a) else None,
+        "bull_case": bull_case, "bear_case": bear_case,
+        "invalidation_long": inv_long, "invalidation_short": inv_short,
     }
 
 
@@ -506,7 +525,12 @@ def format_message(res: Dict[str, Any], source: str, now: datetime,
     if res["action"] == "NONE":
         return (f"🧠 <b>OP PRIBADI — Briefing {res['session']}</b> | {wib}\n"
                 f"XAUUSD {res['bias']} | momentum {res['mom']} | skor {res['score']}\n"
-                f"➡️ <b>TIDAK ADA SETUP layak</b> — saya memilih diam. Diam juga posisi.")
+                f"➡️ <b>TIDAK ADA SETUP layak</b> — saya memilih diam. Diam juga posisi.\n"
+                # R-18 (RN-014): guardrail #3 — kedua kasus + invalidasi selalu ada.
+                f"🐂 BULL CASE: {res.get('bull_case', 'n/a')}\n"
+                f"🐻 BEAR CASE: {res.get('bear_case', 'n/a')}\n"
+                f"❌ Invalidasi: BUY tutup &lt; {res.get('invalidation_long', '-')} / "
+                f"SELL tutup &gt; {res.get('invalidation_short', '-')}")
     arrow = "🟢 BUY" if res["direction"] == "BUY" else "🔴 SELL"
     if res["action"] == "OP":
         head = f"{arrow} <b>SEKARANG</b> — XAUUSD @ <code>{res['entry']:.2f}</code>"
@@ -517,6 +541,11 @@ def format_message(res: Dict[str, Any], source: str, now: datetime,
             f"📌 {res['trigger']}\n")
     for rz in res["reasons"][:5]:
         body += f"• {rz}\n"
+    # R-18 (RN-014): guardrail #3 — kedua kasus + invalidasi selalu ada.
+    body += (f"🐂 BULL CASE: {res.get('bull_case', 'n/a')}\n"
+             f"🐻 BEAR CASE: {res.get('bear_case', 'n/a')}\n"
+             f"❌ Invalidasi: BUY tutup &lt; {res.get('invalidation_long', '-')} / "
+             f"SELL tutup &gt; {res.get('invalidation_short', '-')}\n")
     if st is not None:
         body += stats_line(st) + "\n"
     if extra_warn:
