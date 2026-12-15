@@ -1092,3 +1092,28 @@ setelah P&L harga aktual, semua jatuh di bawah 1.0). Implikasi:
 
 **Replikasi:** `python3 xau-paper/research/run_r25_synthetic_dice_lab.py` (butuh numpy).
 Laporan: `xau-paper/reports/R25_SYNTHETIC_DICE_LAB.json`.
+
+## RN-026 — R-26 Premium Flow Lab: PAXG vs GC=F (2026-12-15)
+
+**Pertanyaan:** apakah premium PAXG (emas tokenized, permintaan sisi kripto) terhadap futures
+emas GC=F memiliki daya ramal terhadap arah emas 1–4 jam ke depan?
+
+**Metode:** PAXGUSDT 15m (Binance, 60d, paginated) digabung GC=F 15m (Yahoo, 60d, 4.491 bar)
+→ 3.942 bar bersama. prem = (PAXG−GC)/GC; z-score rolling 24h/48h; IC Spearman terhadap
+fwd return GC 1h/4h; analisis kuintil; plasebo permutasi 200×.
+
+**Hasil:**
+- IC z48h→fwd4h = **−0.0544** (n=3735), plasebo p95 = +0.0243 → terlihat di luar kebisingan.
+- Arah konsisten negatif pada semua konfigurasi; maknanya: PAXG melonjak relatif terhadap
+  futures → emas cenderung mendingin 4h ke depan (dan sebaliknya) — aliran emas-tokenized
+  mendahului emas konvensional.
+- Kuintil: Q0 (prem tertekan) +7.15 bps/4h vs Q4 (prem memanas) −12.11 bps/4h.
+
+**Verdict: PROMISING (belum terbukti).** Kekhawatiran: hanya 60 hari/1 rezim, 4 konfigurasi
+(multiple-comparisons), basis GC=F. Margin terhadap spread XAUUSD (~5–10 bps) ada tapi tipis.
+
+**Langkah lanjut (R-27, berjalan otomatis):** perpanjang riwayat, walk-forward OOS, dan — hanya
+jika lolos — usulan faktor informasional `BOT_PAXG_PREMIUM` (default OFF) ke pemilik dengan bukti.
+
+**Replikasi:** `python3 xau-paper/research/run_r26_premium_flow_lab.py`.
+Laporan: `xau-paper/reports/R26_PREMIUM_FLOW.json`.

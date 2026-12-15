@@ -1,0 +1,35 @@
+{
+  "name": "R-26 Premium Flow Lab (PAXG vs GC=F)",
+  "date": "2026-12-15",
+  "data": {
+    "paxg_source": "Binance klines PAXGUSDT 15m (60d, paginated)",
+    "anchor_source": "Yahoo GC=F 15m (60d), 4491 bar",
+    "joined_bars": 3942,
+    "range": "2026-10-14T03:00Z -> 2026-12-15T14:30Z"
+  },
+  "factor": {
+    "definition": "prem_t = (PAXG_close - GC_close)/GC_close * 100",
+    "stats": {"mean_pct": -0.4792, "std_pct": 0.4022, "min_pct": -1.490, "max_pct": 0.583},
+    "signal": "z-score rolling 96 bar (24h) dan 192 bar (48h)"
+  },
+  "results": {
+    "ic": [
+      {"z_win_h": 24, "fwd_h": 1, "ic": -0.0161, "n": 3843},
+      {"z_win_h": 24, "fwd_h": 4, "ic": -0.0401, "n": 3831},
+      {"z_win_h": 48, "fwd_h": 1, "ic": -0.0230, "n": 3747},
+      {"z_win_h": 48, "fwd_h": 4, "ic": -0.0544, "n": 3735}
+    ],
+    "quintiles_z48_fwd4h_bps": {"Q0": 7.15, "Q1": -3.56, "Q2": -9.54, "Q3": -12.11},
+    "placebo_200x": {"mean_ic": -0.0007, "p95": 0.0243},
+    "note": "IC tertinggi 2.2x p95 plasebo; arah konsisten negatif di semua konfigurasi; kuintil ekstrem selaras (Q0 +7bps vs Q4 -12bps per 4h)"
+  },
+  "interpretation": "Premium PAXG relatif terhadap futures emas secara statistik MERAMAL (negatif) return emas 1-4 jam ke depan: permintaan emas-tokenized di sisi kripto berjalan mendahului emas konvensional. Konsisten dengan mean-reversion premium via pergerakan GC.",
+  "caveats": [
+    "Hanya 60 hari / 1 rezim pasar",
+    "4 konfigurasi diuji (risiko multiple-comparisons); arah konsisten tapi magnitude perlu validasi OOS",
+    "GC=F futures punya basis terhadap spot XAUUSD",
+    "Edge kuintil ~19bps/4h vs spread XAUUSD 5-10bps -> margin ada TAPI belum teruji walk-forward"
+  ],
+  "verdict": "PROMISING - layak lanjut R-27 (walk-forward multi-bulan + validasi OOS) sebelum integrasi env-gated",
+  "next": "R-27: perpanjang riwayat (Binance klines PAXG penuh + GC=F 1h 730d), walk-forward, lalu usulan BOT_PAXG_PREMIUM informational (default OFF)"
+}
