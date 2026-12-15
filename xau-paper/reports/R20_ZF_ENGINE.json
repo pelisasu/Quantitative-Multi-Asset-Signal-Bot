@@ -1,0 +1,124 @@
+{
+  "riset": "R-20 ZF Engine Audit (mesin XAUUSD-ZF V16.4 vs mesin produksi)",
+  "data": "Dukascopy XAUUSD H1 (43824 bar) + H4, 5 tahun; makro ZF: DFII10 (1277 obs), DXY: yfinance DX-Y.NYB 1h (14314 bar, cakupan parsial 2 th)",
+  "metode": "WF 4-fold stitched OOS, parameter dipilih per-fold dari in-sample; kedua mesin di fold & grid identik",
+  "raw_sinyal_per_mesin": {
+    "baseline": 942,
+    "zf": 2689
+  },
+  "variants": {
+    "baseline": {
+      "oos_trades": 85,
+      "oos_pf": 0.935,
+      "oos_passes": 2,
+      "folds": [
+        {
+          "fold": 1,
+          "th": 66,
+          "sl_mult": 2.6,
+          "tp_mult": 6.0,
+          "oos_trades": 18,
+          "oos_pf": 0.65,
+          "oos_max_dd": 0.038,
+          "lulus": false
+        },
+        {
+          "fold": 2,
+          "th": 66,
+          "sl_mult": 2.6,
+          "tp_mult": 6.0,
+          "oos_trades": 26,
+          "oos_pf": 1.09,
+          "oos_max_dd": 0.02,
+          "lulus": true
+        },
+        {
+          "fold": 3,
+          "th": 66,
+          "sl_mult": 2.6,
+          "tp_mult": 6.0,
+          "oos_trades": 19,
+          "oos_pf": 1.62,
+          "oos_max_dd": 0.02,
+          "lulus": true
+        },
+        {
+          "fold": 4,
+          "th": 66,
+          "sl_mult": 2.6,
+          "tp_mult": 6.0,
+          "oos_trades": 22,
+          "oos_pf": 0.53,
+          "oos_max_dd": 0.05,
+          "lulus": false
+        }
+      ],
+      "full_pf": 1.019,
+      "full_trades": 161,
+      "stress_pf_2x": 0.891,
+      "mc_prob": 0.388,
+      "pick": {
+        "th": 66,
+        "sl": 2.6,
+        "tp": 6.0
+      }
+    },
+    "zf": {
+      "oos_trades": 168,
+      "oos_pf": 0.954,
+      "oos_passes": 1,
+      "folds": [
+        {
+          "fold": 1,
+          "th": 74,
+          "sl_mult": 2.3,
+          "tp_mult": 3.8,
+          "oos_trades": 37,
+          "oos_pf": 0.95,
+          "oos_max_dd": 0.037,
+          "lulus": false
+        },
+        {
+          "fold": 2,
+          "th": 74,
+          "sl_mult": 2.3,
+          "tp_mult": 3.8,
+          "oos_trades": 48,
+          "oos_pf": 0.89,
+          "oos_max_dd": 0.046,
+          "lulus": false
+        },
+        {
+          "fold": 3,
+          "th": 74,
+          "sl_mult": 2.3,
+          "tp_mult": 3.8,
+          "oos_trades": 41,
+          "oos_pf": 1.05,
+          "oos_max_dd": 0.025,
+          "lulus": true
+        },
+        {
+          "fold": 4,
+          "th": 74,
+          "sl_mult": 2.3,
+          "tp_mult": 3.8,
+          "oos_trades": 42,
+          "oos_pf": 0.92,
+          "oos_max_dd": 0.071,
+          "lulus": false
+        }
+      ],
+      "full_pf": 0.946,
+      "full_trades": 341,
+      "stress_pf_2x": 0.875,
+      "mc_prob": 0.338,
+      "pick": {
+        "th": 74,
+        "sl": 2.3,
+        "tp": 3.8
+      }
+    }
+  },
+  "catatan": "Vonis layak-klaim ZF menggantikan produksi: OOS n>=40, PF stitched > baseline, tidak ditopang 1 fold, stress2x >= 1.0. DXY cakupan parsial 2 th (dilaporkan jujur). Modul ZF TIDAK dipasang ke bot.py (monkeypatch ditolak, RN-021); integrasi produksi hanya jika bukti OOS memenuhi syarat + keputusan pemilik."
+}

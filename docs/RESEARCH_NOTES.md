@@ -867,3 +867,60 @@ sehingga sinyal seret. Selama ini ditolak diperbaiki tanpa bukti. R-19 menjawabn
 - Perilaku produksi v4.9.15 identik v4.9.14 (knob default off); bump versi mengikuti
   preseden R-5 (fitur riset yang mengubah angka gerbang bila dinyalakan).
 - Total: 292 tes hijau + self-test PASS.
+
+## RN-021 — R-20: Audit Modul Eksternal "XAUUSD-ZF ENGINE (V16.4-XAU)" (v4.9.15, riset-only)
+
+**Konteks.** Pemilik menerima modul drop-in eksternal ("kolabarsaikan atau buat bot baru")
+yang mengklaim: (a) tambalan bug v4.9.12, (b) paritas penuh live<->backtest dgn gerbang makro,
+(c) mesin sinyal baru (drift ternormalisasi ATR `D_res`, indeks kerapuhan `ZF_xau`,
+OU snap-back, turunan kedua kausal EMA5, setup `ZF_SNAPBACK`), dipasang via
+`install_into_bot(globals())` (monkeypatch namespace bot).
+
+### Vonis klaim per klaim (diverifikasi ke kode aktual)
+
+| Klaim modul | Vonis | Bukti |
+|---|---|---|
+| Patch `fetch_twelvedata` guard `r is None` | SUDAH DIPERBAIKI sejak v4.9.13 | bot.py:912-913 |
+| Patch `retry_pending_notifications` pakai `_sig_mid_reference` | SUDAH DIPERBAIKI sejak v4.9.13 | bot.py:3645-3647 |
+| Patch anti double-count portfolio/cooldown | SUDAH DIPERBAIKI sejak v4.9.13 (`cooldown_ok -> Tuple[bool,str]`) | bot.py:4080/4157 |
+| Patch fallback `_ent_sec` INTRADAY 1800 | SUDAH DIPERBAIKI sejak v4.9.13 | bot.py:2331 |
+| Menghapus hard-gate 5-lapis | KONTRA keputusan pemilik R-17/RN-017 | 5-lapis satu-satunya filter dgn bukti arah positif di WF 5 th |
+| Hard gate DXY/DFII10 di evaluator | KONTRA keputusan pemilik RN-019 | DXY/DFII10 sudah didemosi jadi informasional default |
+| `BOT_ZF_LIVE_SIZING` default ON | KONTRA kebijakan kill-switch | fitur perubahan angka gerbang wajib default-off (RN-008/013) |
+| Arsitektur monkeypatch `install_into_bot` | DITOLAK | meregres 292 tes hijau & jalur produksi terverifikasi |
+| Sizing fallback (retry tanpa tier_mult saat reject) | BUTUH KEPUTUSAN PEMILIK | melonggarkan risiko efektif secara implisit |
+
+### Uji head-to-head (R-20, `xau-paper/research/run_r20_zf_engine.py`)
+
+Metodologi identik R-15/R-17/R-19: WF 4-fold Dukascopy H1/H4 5 tahun, grid & fold sama
+persis utk kedua mesin, parameter dipilih in-sample saja, OOS di-stitch, semua varian
+dilaporkan. Modul ditranskrip verbatim ke `xau-paper/research/zf_engine_lib.py`
+(dgn `set_bot_namespace()` menggantikan monkeypatch) — **bot.py TIDAK disentuh**.
+
+| Mesin | OOS n | OOS PF | Passes | Stress2x | MC | PF full-periode | Raw |
+|---|---|---|---|---|---|---|---|
+| Produksi (`evaluate_bar_pair_arrays`) | 85 | 0.94 | **2/4** | **0.89** | **39%** | **1.02** | 942 |
+| ZF (V16.4-XAU) | 168 (+83) | 0.95 (+0.02) | **1/4** | 0.88 | 34% | 0.95 | 2689 (~2.9×) |
+
+Detail fold ZF (th=74, sl=2.3, tp=3.8): GAGAL (n=37 pf=0.95), GAGAL (n=48 pf=0.89),
+LULUS (n=41 pf=1.05), GAGAL (n=42 pf=0.92).
+
+### Vonis
+
+**KLAIM "ZF ENGINE LEBIH BAIK" DIBANTAH OLEH DATA.**
+1. PF OOS +0.02 pada +83 sinyal = statistik identik (jauh di bawah ambang layak-klaim;
+   kriteria R-20 mensyaratkan PF > baseline, passes tidak lebih buruk, stress2x >= 1.0 —
+   ZF gagal 2 dari 3).
+2. Passes fold 1/4 < 2/4 produksi; PF full-periode 0.95 < 1.02.
+3. Frekuensi sinyal ~2.9× dgn PF sama = untuk akun $1,853.10 murni kerugian: biaya
+   transaksi 2.9× lipat dan jauh lebih banyak sinyal mati di lot-floor calc_lot.
+4. Gerbang fracture `zf>0.92` memang terjangkau secara matematis
+   (max zf = 0.45 + 0.35 + 0.20*(2.8-1)/2 = 0.98) — diverifikasi tes — tetapi itu tidak
+   menyelamatkan performa OOS-nya.
+
+**Keputusan integrasi: TIDAK DIPASANG.** Mesin produksi saat inilah yang ditopang bukti.
+`zf_engine_lib.py` + runner disimpan sebagai pustaka riset (research-only), bot.py tetap
+v4.9.15 tanpa perubahan. 6 tes baru (`tests/test_r20_zf_engine.py`): boundedness & label,
+kausalitas vol_stress (nol lookahead), rumus OU persis, gerbang fracture fungsional di batas
+spread `max_spread_mult*base_sp`, determinisme, isolasi riset (bot.py bebas simbol ZF).
+Total: 298 tes hijau + self-test PASS. Tanpa bump versi (bot.py tidak berubah).
