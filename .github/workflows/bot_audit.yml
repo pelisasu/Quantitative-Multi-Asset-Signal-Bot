@@ -11,10 +11,10 @@ on:
     # v4.9.1 (permintaan pemilik): slot pagi 05:05 WIB (22:05 UTC) — cek kesehatan,
     # perbaikan otomatis (Dokter Internal), dan laporan untung/rugi OP dlm jendela 05:00-06:00 WIB.
     - cron: "5 22 * * *"
-  push:
-    branches:
-      - main
   workflow_dispatch:
+  # v4.9.17 (keluhan pemilik 2026-12-15): pemicu push DIHAPUS — setiap push ke main
+  # dulunya menyalakan audit penuh + kirim Telegram (spam saat fase riset aktif).
+  # Dead-man's switch tetap terjaga oleh 3 slot schedule di atas.
 
 permissions:
   contents: write
