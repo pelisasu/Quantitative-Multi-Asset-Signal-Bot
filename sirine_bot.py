@@ -22,12 +22,31 @@ COOLDOWN_HOURS = 20
 
 # ---------------------------------------------------------------- data
 def fetch_ohlcv():
+    """Ambil OHLC 1h emas (GC=F). None bila gagal — pemanggil wajib tangani."""
     import warnings; warnings.filterwarnings("ignore")
-    import yfinance as yf
-    df = yf.download("GC=F", interval="1h", period="60d", progress=False).dropna()
-    df.columns = [c[0] if isinstance(c, tuple) else c for c in df.columns]
-    df.index = df.index.tz_convert("UTC")
-    return df.iloc[:-1]  # buang bar terakhir yang mungkin belum tutup
+    try:
+        import yfinance as yf
+        df = yf.download("GC=F", interval="1h", period="60d", progress=False).dropna()
+        df.columns = [c[0] if isinstance(c, tuple) else c for c in df.columns]
+        df.index = df.index.tz_convert("UTC")
+        return df.iloc[:-1]  # buang bar terakhir yang mungkin belum tutup
+    except Exception as e:
+        print(f"[sirine][ERROR] data emas gagal: {str(e)[:120]} — coba lagi jam depan")
+        return None
+
+def fetch_dxy_context():
+    """Konteks fundamental: perubahan DXY 24 jam (bps). None bila gagal — wajib tak fatal."""
+    import warnings; warnings.filterwarnings("ignore")
+    try:
+        import yfinance as yf
+        d = yf.download("DX-Y.NYB", interval="1h", period="5d", progress=False)["Close"].squeeze("columns").dropna()
+        if len(d) < 30:
+            return None
+        chg = (float(d.iloc[-1]) / float(d.iloc[-25]) - 1.0) * 1e4
+        arah = "menguat" if chg > 0 else "melemah"
+        return f"DXY 24j: {chg:+.0f} bps (dolar {arah})"
+    except Exception:
+        return None
 
 # ---------------------------------------------------------------- indikator
 def rsi(close, n=14):
@@ -66,6 +85,21 @@ def detect(df):
     return out, i, rv, c
 
 # ---------------------------------------------------------------- state + notif
+def select_new(alerts, state, now, cooldown_hours=COOLDOWN_HOURS):
+    """Saring alert vs cooldown. Return (fired, state_baru). Fungsi murni — mudah diuji."""
+    fired, st = [], dict(state)
+    for key, desc in alerts.items():
+        last = st.get(key)
+        if last:
+            try:
+                if datetime.fromisoformat(last) > now - timedelta(hours=cooldown_hours):
+                    continue
+            except Exception:
+                pass
+        fired.append((key, desc))
+        st[key] = now.isoformat()
+    return fired, st
+
 def load_state():
     try:
         return json.loads(urllib.request.urlopen(STATE_BRANCH_URL, timeout=20).read())
@@ -90,32 +124,30 @@ def send_telegram(text):
 def main():
     now = datetime.now(timezone.utc)
     df = fetch_ohlcv()
-    alerts, bar_ts, rsi_v, close_v = detect(df)
     state = load_state()
-    fired = []
-    for key, desc in alerts.items():
-        last = state.get(key)
-        if last:
-            try:
-                if datetime.fromisoformat(last) > now - timedelta(hours=COOLDOWN_HOURS):
-                    continue  # masih dalam cooldown
-            except Exception:
-                pass
-        fired.append((key, desc))
-        state[key] = now.isoformat()
+    if df is None or len(df) < 60:
+        # jangan crash: keluar rapi, detak berikutnya mencoba lagi (heartbeat tidak diperbarui)
+        json.dump(state, open("sirine_state.json", "w"), indent=1)
+        print("[sirine] keluar rapi tanpa evaluasi (data kurang)")
+        return
+    alerts, bar_ts, rsi_v, close_v = detect(df)
+    fired, state = select_new(alerts, state, now)
     if fired:
+        dxy = fetch_dxy_context()
         lines = [f"🚨 <b>{BOT_NAME} · ALERT PASAR</b> (bukan sinyal trading)",
                  f"⏰ {now.strftime('%Y-%m-%d %H:%M UTC')} | XAUUSD/GC=F 1h | RSI14 {rsi_v:.1f}",
                  ""]
         for k, d in fired:
             lines.append(f"• <b>{k.upper()}</b>: {d}")
+        if dxy:
+            lines.append(f"💵 {dxy}")
         lines += ["", "ℹ️ Alert kejadian objektif dari SIRINE-1 (bot terpisah).",
                   "Keputusan entry tetap melalui sinyal resmi bot utama v4.9.17."]
         ok = send_telegram("\n".join(lines))
         print(f"[sirine] {len(fired)} alert: {[k for k,_ in fired]} | telegram={ok}")
     else:
         print("[sirine] tidak ada kejadian baru (atau masih cooldown)")
-    # simpan state agar workflow mendorong ke state-data
+    state["_heartbeat"] = now.isoformat()  # denyut jantung: run sukses terakhir
     json.dump(state, open("sirine_state.json", "w"), indent=1)
     print("[sirine] state tersimpan lokal: sirine_state.json")
 

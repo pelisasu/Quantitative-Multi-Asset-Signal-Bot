@@ -32,3 +32,32 @@ def test_honesty_disclaimer_in_source():
     src = open("sirine_bot.py", encoding="utf-8").read()
     assert "bukan sinyal trading" in src.lower(), "wajib jujur: alert bukan sinyal"
     assert "sinyal resmi bot utama" in src
+
+
+def test_select_new_cooldown_logic():
+    from datetime import datetime, timezone, timedelta
+    m = _load_module()
+    now = datetime.now(timezone.utc)
+    alerts = {"oversold": "tes oversold", "break_up": "tes break"}
+    # state kosong -> semua alert terbang
+    fired, st = m.select_new(alerts, {}, now)
+    assert {k for k, _ in fired} == {"oversold", "break_up"}
+    assert st["oversold"] == now.isoformat()
+    # baru saja alert 5 jam lalu -> ditahan cooldown (20 jam)
+    fresh = {"oversold": (now - timedelta(hours=5)).isoformat()}
+    fired2, _ = m.select_new(alerts, fresh, now)
+    assert {k for k, _ in fired2} == {"break_up"}
+    # alert 21 jam lalu -> boleh bunyi lagi
+    old = {"oversold": (now - timedelta(hours=21)).isoformat()}
+    fired3, _ = m.select_new(alerts, old, now)
+    assert {k for k, _ in fired3} == {"oversold", "break_up"}
+    # state korup (format aneh) -> tidak crash, alert tetap terbang
+    fired4, _ = m.select_new(alerts, {"oversold": "tanggal-rusak"}, now)
+    assert {k for k, _ in fired4} == {"oversold", "break_up"}
+
+
+def test_heartbeat_written_on_run():
+    src = open("sirine_bot.py", encoding="utf-8").read()
+    assert "_heartbeat" in src, "denyut jantung wajib ada di state"
+    assert "keluar rapi tanpa evaluasi" in src, "kegagalan data wajib keluar rapi (anti-crash)"
+    assert "fetch_dxy_context" in src, "konteks DXY wajib ada"
