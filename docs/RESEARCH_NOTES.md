@@ -1141,3 +1141,33 @@ kerugian ±7.800 bps / 802 trade. Gerbang walk-forward bekerja sesuai fungsinya.
 
 **Replikasi:** `python3 xau-paper/research/run_r27_premium_walkforward.py`
 (butuh pandas, numpy, scipy, yfinance). Laporan: `xau-paper/reports/R27_PREMIUM_WALKFORWARD.json`.
+
+## RN-028 — R-28 Plafon Data NAS100 (2026-12-15)
+
+**Pertanyaan:** seberapa dalam data gratis untuk NAS100, dan apa penghalang sesungguhnya
+yang membuat 3 mode NAS100 dinonaktifkan kalibrasi?
+
+**Pengukuran (Yahoo NQ=F, diukur langsung 2026-12-15):**
+- 30m (TF entry INTRADAY): **2.248 bar** — cocok dengan ent=2185 pada cal-scan produksi.
+  Ini plafon struktural Yahoo untuk interval 30m (maks ~60 hari) — TIDAK bisa diperdalam
+  dari sumber yang sama.
+- 1h: 13.732 bar (SWING aman secara kedalaman — kegagalannya fold-instability, bukan data).
+- 15m (TF entry SCALPING): 4.492 bar (~47 hari) — cukup untuk n, tapi fold tidak stabil
+  (oos_PF 1.04–1.49, OOS_MC 48–69% pada cal-scan terakhir).
+
+**Sumber alternatif diuji dari sandbox:** Stooq 404 (tak terjangkau), Kaggle direct download
+404 (butuh login). Dukascopy lokal kosong (hanya .gitkeep).
+
+**Kesimpulan & opsi ke pemilik:**
+1. **Terima status quo (disarankan sementara):** NAS100 tetap disabled oleh gerbang kalibrasi —
+   keputusan yang benar untuk data sekarang; tidak ada risiko.
+2. **Buka jalur data dalam (owner-side, 5 menit, browser saja):** unduh dataset NAS100
+   multi-timeframe dari Kaggle (novandraanugrah/nasdaq-100-nas100-historical-price-data)
+   setelah login browser, lalu upload CSV ke repo (Add file → Upload files). Setelah file ada,
+   R-29 akan memverifikasi kualitasnya (gap/price-sanity) sebelum dipakai kalibrasi ulang.
+3. TwelveData berbayar untuk indeks (perlu pengecekan cakupan simbol sebelum dibeli —
+   jangan beli berdasarkan klaim).
+
+**Verdict:** kegagalan NAS100:INTRADAY = **kekurangan data struktural** (2.248 bar < kebutuhan
+kalibrasi adil); NAS100:SWING = **instabilitas strategi**, bukan data. Keduanya ditangani
+gerbang secara benar.
