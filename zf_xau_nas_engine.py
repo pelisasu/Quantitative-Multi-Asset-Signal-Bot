@@ -229,6 +229,32 @@ def install_into_bot(ns: Dict[str, Any]) -> None:
         history: bool,
         min_bars_override: Optional[int] = None,
     ) -> Tuple[Optional[Any], Optional[Any]]:
+        # v4.9.17: XAUUSD:INTRADAY history — jangan jatuh ke _hist_min_ent=12000
+        # milik bot.py (TwelveData mentok ~9999; PAXG pasca-filter CME ~8100 dari
+        # 12000 raw; keduanya < 12000 -> selalu 'insufficient history').
+        if instrument == "XAUUSD" and mode == "INTRADAY" and history and src.get("type") in ("twelvedata", "paxg"):
+            tf = ns["TIMEFRAMES"]["INTRADAY"]
+            min_ent = min_bars_override if min_bars_override else 5500
+            min_htf = max(4, min_bars_override // 4) if min_bars_override else tf["min_bars_htf"]
+            if src["type"] == "twelvedata":
+                df_ent = ns["fetch_twelvedata"](src["symbol"], "30m", 10000, min_ent)
+            else:
+                tgt = max(min_ent, 11000)
+                df_ent = ns["fetch_paxg"](src["symbol"], tgt, max_batches=12, interval="30m")
+            df_ent = ns["_finalize_xau_entry_df"](df_ent, src, tf, min_ent, instrument, history, False)
+            if df_ent is None:
+                return None, None
+            df_htf = ns["resample_ohlcv"](df_ent, tf["htf_sec"])
+            df_htf = ns["sanitize_and_drop_unclosed"](df_htf, tf["htf"], tf["htf_sec"], min_htf, instrument, False)
+            if df_htf is not None and df_ent is not None:
+                mul, off = src.get("multiplier", 1.0), src.get("offset", 0.0)
+                if mul != 1.0 or off != 0.0:
+                    for df_x in (df_htf, df_ent):
+                        for col in ("Open", "High", "Low", "Close"):
+                            df_x[col] = df_x[col] * mul + off
+                return df_htf, df_ent
+            return None, None
+
         if instrument == "NAS100" and mode == "INTRADAY" and history and src.get("type") in ("yfinance", "twelvedata"):
             tf = ns["TIMEFRAMES"]["INTRADAY"]
             min_ent = min_bars_override if min_bars_override else 650

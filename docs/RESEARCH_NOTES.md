@@ -980,3 +980,29 @@ kalibrasi ulang dgn data TwelveData dari mesin pemilik untuk diverifikasi.
   biaya replay per-instrumen pakai NAS100).
 - Isolasi monkeypatch TETAP dilarang (tes r20): bot.py tidak mengimpor modul
   drop-in eksternal; ZF diimplementasikan native di mesin produksi.
+
+## RN-023 — v4.9.17-XAU-NAS: XAUUSD:INTRADAY History Fetch (5500 bar) — instruksi pemilik
+
+### Akar masalah
+Kalibrasi CI (run 49481731904) menunjukkan XAUUSD:INTRADAY gagal karena syarat lama
+`min_ent = 12000` bar 30m mustahil dipenuhi:
+- TwelveData: paginasi plan mentok ~9.999 bar (SWING H1 dapat 9.999; 30m 12.000 tak tercapai).
+- PAXG (Binance): 12.000 raw → ~8.100 pasca-filter CME (weekend + jam 17 NY) — tetap < 12.000.
+Kedua sumber selalu ditolak → mode INTRADAY XAUUSD tidak pernah terkalibrasi.
+
+### Perbaikan (native di bot.py `_fetch_from_src`, pola sama dgn fix NAS100 v4.9.16)
+- `min_ent = min_bars_override if min_bars_override else 5500` (±114 hari 30m, cukup 4 fold WF).
+- TwelveData: `outputsize = 10000` (paginasi 3×5000).
+- PAXG: `tgt = max(min_ent, 11000)` raw (±7.400 pasca-CME ≥ 5500) dgn `max_batches = 12`.
+- HTF tetap di-resample dari `df_ent` TERKALIBRASI di ekor fungsi (sanitize + multiplier/offset baku).
+- SWING/SCALPING/NAS100/live-path (history=False) TIDAK berubah; `fetch_twelvedata` tidak disentuh.
+- Catatan arsitektur: permintaan pemilik menyasar `_zf_fetch_from_src` di `zf_xau_nas_engine.py`
+  (modul drop-in INERT — tidak diimpor bot.py). Sesuai preseden RN-022 (integrasi native),
+  fix diimplementasikan native di bot.py; arsip drop-in ikut disinkronkan agar konsisten.
+
+### Verifikasi
+- 6 tes baru (`tests/test_v4917_xau_intraday_fetch.py`): TD out=10000/min=5500, PAXG tgt=11000/
+  batches=12, min_bars_override dihormati, NAS100 & non-history & SWING tak berubah.
+- 304 tes hijau + self-test ALL ASSERTIONS PASSED + py_compile OK.
+- Dampak kalibrasi penuh (apakah XAUUSD:INTRADAY lolos WF) diuji via workflow MODE=backtest
+  BOT_CALIB_LIVE_SIZING=1 — hasil jujur dilaporkan apa adanya.

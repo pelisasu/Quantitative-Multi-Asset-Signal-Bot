@@ -60,7 +60,7 @@ except Exception:
 # ==============================================================================
 # CENTRAL CONFIG
 # ==============================================================================
-BOT_VERSION = "v4.9.16-XAU-NAS"
+BOT_VERSION = "v4.9.17-XAU-NAS"
 # v4.9.1: jurnal OP Pribadi (Revo Analyst) — dibaca audit utk laporan untung/rugi gabungan
 ANALYST_JOURNAL_PATH = Path(__file__).resolve().parent / "analyst_journal.jsonl"
 
@@ -1286,6 +1286,13 @@ def _fetch_from_src(
             # TERPISAH dari 1h 720d lalu di-resample H4 agar EMA200 & struktur H4
             # matang penuh (bukan hasil resample dari 59 hari 30m yang bojong).
             min_ent = min_bars_override if min_bars_override else 650
+        elif instrument == "XAUUSD" and mode == "INTRADAY" and history:
+            # v4.9.17: XAUUSD:INTRADAY juga selalu 'insufficient history' — 12000 bar
+            # 30m mustahil: TwelveData mentok ~9999 (paginasi plan) dan PAXG pasca-
+            # filter CME hanya ~8100 dari 12000 raw; keduanya < 12000 -> ditolak.
+            # 5500 bar pasca-CME (±114 hari 30m) = cukup utk 4 fold WF; HTF tetap
+            # di-resample dari df_ent TERKALIBRASI (jalur baku di ekor fungsi).
+            min_ent = min_bars_override if min_bars_override else 5500
         else:
             min_ent = min_bars_override if min_bars_override else (_hist_min_ent if history else tf["min_bars_entry"])
         min_htf = max(4, min_bars_override // 4) if min_bars_override else tf["min_bars_htf"]
@@ -1293,6 +1300,9 @@ def _fetch_from_src(
             if instrument == "NAS100" and mode == "INTRADAY" and history:
                 # v4.9.16: ikut jendela NAS100:INTRADAY (min_ent 650, bukan 12000)
                 _td_out = 5000
+            elif instrument == "XAUUSD" and mode == "INTRADAY" and history:
+                # v4.9.17: tarik maksimal plan (10000, paginasi 3x5000) — 12000 tak tercapai
+                _td_out = 10000
             else:
                 _td_out = (12000 if mode == "INTRADAY" else 10000) if history else 400
             df_ent = fetch_twelvedata(src["symbol"], tf["entry"], _td_out, min_ent)
@@ -1312,9 +1322,15 @@ def _fetch_from_src(
             # v4.9.4 (audit #3 BUG#8a): 5000 bar mentah -> ~3400 setelah filter CME
             # (weekend + jam 17 NY) = hanya 2 fold. 8500 -> ~5800 bar = 3 fold.
             # v4.9.9 (R-12): interval 30m utk INTRADAY (12000 raw -> ~8100 pasca-CME = 4 fold).
-            _tgt_hist = 12000 if mode == "INTRADAY" else 8500
-            tgt = max(min_ent, _tgt_hist) if history else min_ent
-            df_ent = fetch_paxg(src["symbol"], tgt, max_batches=(13 if mode == "INTRADAY" else 9) if history else 2, interval=tf["entry"])
+            # v4.9.17: XAUUSD:INTRADAY history -> tgt 11000 raw (±7400 pasca-CME >=
+            # min_ent 5500) dgn max_batches=12; 12000 raw tak pernah tercapai PAXG.
+            if instrument == "XAUUSD" and mode == "INTRADAY" and history:
+                tgt = max(min_ent, 11000)
+                df_ent = fetch_paxg(src["symbol"], tgt, max_batches=12, interval=tf["entry"])
+            else:
+                _tgt_hist = 12000 if mode == "INTRADAY" else 8500
+                tgt = max(min_ent, _tgt_hist) if history else min_ent
+                df_ent = fetch_paxg(src["symbol"], tgt, max_batches=(13 if mode == "INTRADAY" else 9) if history else 2, interval=tf["entry"])
         elif src["type"] == "kraken":
             df_ent = fetch_kraken_paxg(min_ent, interval_min=int(tf["entry_sec"] // 60))
 

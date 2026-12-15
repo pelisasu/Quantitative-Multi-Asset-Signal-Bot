@@ -114,7 +114,8 @@ def test_scalping_branch_supports_paxg_kraken():
     src = BOT_SRC[BOT_SRC.index("def _fetch_from_src("):]
     src = src[: src.index("\ndef ", 500)]
     # cabang SCALPING (else:) kini memanggil fetch_paxg & fetch_kraken_paxg
-    assert src.count("fetch_paxg(") == 2  # SWING + SCALPING
+    # v4.9.17: +1 panggilan fetch_paxg utk jalur XAUUSD:INTRADAY history (tgt 11000)
+    assert src.count("fetch_paxg(") == 3  # SWING/INTRADAY-standar + SCALPING + INTRADAY-history
     assert src.count("fetch_kraken_paxg(") == 2
     assert "_finalize_xau_entry_df(" in src
 
