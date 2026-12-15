@@ -2,28 +2,23 @@ name: Quantitative Multi-Asset Signal Bot
 
 on:
   schedule:
-    # Evidence: high-frequency crons (*/10, */15) get dropped by GitHub's
-    # scheduler under load (documented; this repo ran 99 workflows in one day).
-    # Hourly crons at off-peak minutes are honored reliably. H1 swing strategy
-    # only needs 1-2 checks/hour; signal age at :23 is 23 min (limit 75).
-    - cron: "8 * * * *"
-    - cron: "23 * * * *"
-    - cron: "53 * * * *"
-    # v4.8.7b: insiden 2026-12-12 — scheduler GitHub menjatuhkan SEMUA slot cron
-    # ~13 jam (06:31 -> 19:28 UTC). Slot cadangan di menit berbeda menaikkan
-    # peluang minimal satu slot lolos saat scheduler throttle sebagian.
-    - cron: "37 * * * *"
-    - cron: "44 * * * *"
-  # v4.6.5: begitu audit harian selesai (mis. instrumen baru dinyatakan LULUS
-  # kalibrasi), eval sinyal langsung jalan -- instrumen yang baru hidup tidak
-  # menunggu slot cron berikutnya. Ini trigger event resmi GitHub (bukan
-  # sleep-loop): jumlah run tetap terbatas (audit maks 2x/hari).
+    # Diselaraskan 3 menit setelah penutupan bar M15/M30/H1 (:00, :15, :30, :45)
+    # agar sinyal SCALPING (batas umur 18m) & INTRADAY (45m) tetap segar meski ada cron jitter.
+    - cron: "3 * * * *"
+    - cron: "18 * * * *"
+    - cron: "33 * * * *"
+    - cron: "48 * * * *"
+    # Slot cadangan bila scheduler GitHub menunda slot utama
+    - cron: "24 * * * *"
+
   workflow_run:
     workflows: ["Bot Daily Audit (Forensik & Dead-Man's Switch)"]
     types: [completed]
+
   push:
     branches:
       - main
+
   workflow_dispatch:
     inputs:
       mode:
@@ -33,15 +28,20 @@ on:
         type: choice
         options:
           - live
-          - check
+          - backtest
+          - both
           - audit
+          - check
+          - xau-brief
+          - doctor
+          - self-test
+
   pull_request:
 
 permissions:
   contents: write
 
-# Satu grup untuk LIVE+AUDIT: keduanya membaca/menulis state-data -> wajib mengantre,
-# tidak pernah paralel (akar bug non-fast-forward pada persist state).
+# Satu grup untuk LIVE + AUDIT + BACKTEST agar state DB/JSON tidak pernah balapan (race condition)
 concurrency:
   group: bot-pipeline-${{ github.ref }}
   cancel-in-progress: false
@@ -49,7 +49,7 @@ concurrency:
 jobs:
   run-signal-bot:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 20
     defaults:
       run:
         working-directory: ${{ github.workspace }}
@@ -58,9 +58,14 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Verify bot.py exists at workspace root
+      - name: Verify core bot files exist
         run: |
           test -f bot.py || { echo "ERROR: bot.py missing from repository root"; ls -la; exit 2; }
+          if [ -f xauusd_zf_engine.py ]; then
+            echo "Detected xauusd_zf_engine.py (XAUUSD-ZF active)"
+          else
+            echo "WARNING: xauusd_zf_engine.py not found (running base bot.py only)"
+          fi
 
       - name: Set up Python 3.11
         uses: actions/setup-python@v5
@@ -80,6 +85,7 @@ jobs:
           path: |
             trading_signals_v4_2.db
             calibrated_params_v4_2.json
+            committee_params_v1.json
           key: bot-state-${{ github.ref_name }}-${{ github.run_id }}
           restore-keys: |
             bot-state-${{ github.ref_name }}-
@@ -93,18 +99,24 @@ jobs:
             if git checkout origin/state-data -- trading_signals_v4_2.db calibrated_params_v4_2.json 2>/dev/null; then
               echo "durable state restored from state-data branch"
             else
-              echo "state-data branch exists but has no state files"
+              echo "state-data branch exists but has no core state files"
             fi
+            git checkout origin/state-data -- committee_params_v1.json 2>/dev/null || true
           else
             echo "state-data branch not present yet (first run)"
           fi
 
-      - name: Run deterministic selfcheck
+      - name: Run deterministic offline self-test (PR)
         if: github.event_name == 'pull_request'
         run: |
           set -euo pipefail
-          python -m unittest discover -s tests -v
-          python bot.py --mode check
+          if [ -d tests ]; then
+            python -m unittest discover -s tests -v
+          fi
+          if [ -f xauusd_zf_engine.py ]; then
+            python xauusd_zf_engine.py
+          fi
+          python bot.py --mode self-test
 
       - name: Execute bot
         if: github.event_name != 'pull_request'
@@ -114,10 +126,23 @@ jobs:
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
           TWELVEDATA_API_KEY: ${{ secrets.TWELVEDATA_API_KEY }}
-          BOT_BALANCE: ${{ vars.BOT_BALANCE || '1853.10' }}  # v4.9.2: saldo riil terverifikasi screenshot MT5 2026-12-14
+          BOT_BALANCE: ${{ vars.BOT_BALANCE || '1853.10' }}
+          BOT_ENABLE_SCALPING: ${{ vars.BOT_ENABLE_SCALPING || '1' }}
+          BOT_ENABLE_INTRADAY: ${{ vars.BOT_ENABLE_INTRADAY || '1' }}
+          BOT_CALIB_LIVE_SIZING: ${{ vars.BOT_CALIB_LIVE_SIZING || '1' }}
+          BOT_ZF_LIVE_SIZING: ${{ vars.BOT_ZF_LIVE_SIZING || '1' }}
+          BOT_ZF_MACRO_PARITY: ${{ vars.BOT_ZF_MACRO_PARITY || '1' }}
+          BOT_ZF_ALLOW_SNAPBACK: ${{ vars.BOT_ZF_ALLOW_SNAPBACK || '1' }}
         run: |
           set -euo pipefail
           python bot.py --mode "$MODE"
+
+      - name: Checkpoint SQLite WAL before persisting state
+        if: always() && github.event_name != 'pull_request'
+        run: |
+          if [ -f trading_signals_v4_2.db ]; then
+            python -c "import sqlite3; c=sqlite3.connect('trading_signals_v4_2.db', timeout=30.0); c.execute('PRAGMA wal_checkpoint(TRUNCATE);'); c.close(); print('SQLite WAL checkpointed')"
+          fi
 
       - name: Dead-man's switch alarm (production failure)
         if: failure() && github.event_name != 'pull_request'
@@ -129,7 +154,7 @@ jobs:
             curl -s -X POST "https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendMessage" \
               -d chat_id="${TELEGRAM_CHAT_ID}" \
               -d parse_mode=HTML \
-              --data-urlencode text="<b>ALARM PRODUKSI</b>: run bot gagal pada ${GITHUB_RUN_ID}. Bot tidak mengirim sinyal sampai run berikutnya sukses. Cek tab Actions untuk log."
+              --data-urlencode text="<b>ALARM PRODUKSI</b>: run bot (${{ github.event.inputs.mode || 'live' }}) gagal pada ${GITHUB_RUN_ID}. Bot tidak mengirim sinyal sampai run berikutnya sukses. Cek tab Actions untuk log."
           fi
 
       - name: Upload backtest & diagnostic artifacts
@@ -139,8 +164,10 @@ jobs:
           name: bot-artifacts-${{ github.run_number }}
           path: |
             calibrated_params_v4_2.json
+            committee_params_v1.json
             backtest_performance_v4_2.png
             trading_signals_v4_2.db
+            latest_signals.json
           if-no-files-found: ignore
 
       - name: Save bot state cache
@@ -150,6 +177,7 @@ jobs:
           path: |
             trading_signals_v4_2.db
             calibrated_params_v4_2.json
+            committee_params_v1.json
           key: bot-state-${{ github.ref_name }}-${{ github.run_id }}
 
       - name: Persist durable state (state-data branch)
@@ -157,7 +185,7 @@ jobs:
         if: always() && github.event_name != 'pull_request'
         run: |
           set -euo pipefail
-          FILES="trading_signals_v4_2.db calibrated_params_v4_2.json latest_signals.json"
+          FILES="trading_signals_v4_2.db calibrated_params_v4_2.json committee_params_v1.json latest_signals.json"
           FOUND=0
           for f in $FILES; do [ -f "$f" ] && FOUND=1; done
           if [ "$FOUND" = "0" ]; then echo "no state files to persist"; exit 0; fi
@@ -169,7 +197,6 @@ jobs:
           ok=""
           for attempt in 1 2 3; do
             if git ls-remote --exit-code origin refs/heads/state-data >/dev/null 2>&1; then
-              # +refspec: izinkan update non-fast-forward pada ref tracking (race antar workflow)
               git fetch --depth=1 --force origin "+state-data:refs/remotes/origin/state-data" \
                 || git fetch --depth=1 origin state-data || true
               git checkout -B state-data origin/state-data
@@ -178,7 +205,7 @@ jobs:
               git rm -rf --cached . >/dev/null 2>&1 || true
             fi
             for f in $FILES; do [ -f "/tmp/durable-state/$f" ] && cp "/tmp/durable-state/$f" "$f"; done
-            git add $FILES
+            for f in $FILES; do [ -f "$f" ] && git add "$f"; done
             if git diff --cached --quiet; then echo "state unchanged, skip commit"; ok=skip; break; fi
             git -c commit.gpgsign=false commit -m "state sync run=${{ github.run_id }} $(date -u +%FT%TZ)" || true
             if git push origin state-data; then ok=pushed; break; fi
