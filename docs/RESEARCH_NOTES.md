@@ -1171,3 +1171,36 @@ yang membuat 3 mode NAS100 dinonaktifkan kalibrasi?
 **Verdict:** kegagalan NAS100:INTRADAY = **kekurangan data struktural** (2.248 bar < kebutuhan
 kalibrasi adil); NAS100:SWING = **instabilitas strategi**, bukan data. Keduanya ditangani
 gerbang secara benar.
+
+## RN-030 — R-30: Validasi Faktor Makro Emas + Deliberasi Gemini (2026-12-15)
+
+**Konteks**: pemilik memberi kunci Gemini (AI Studio), TwelveData, DeepSeek, MetaApi
+untuk dipakai KUSUS riset — runtime bot wajib 100% keyless (batasan pemilik, anti-limit).
+
+**Metode**: XAU/USD harian 5.000 bar sejak 2007-10-30 (TwelveData, riset-saja);
+faktor keyless Yahoo 12 thn (3.014 hari terselaraskan); faktor di-lag 1 hari
+(publication lag), target = forward log-return 20 hari; Spearman IC; 5 fold;
+uji monotonik kuintil. Protokol gerbang mengikuti cetak biru deliberasi Gemini.
+
+**Hasil (IC / konsistensi fold / monotonik)**:
+| Faktor | IC | Fold | Mono | Keputusan |
+|---|---|---|---|---|
+| Impuls DXY (−Δ20 DX-Y.NYB) | +0.090 | 4/5 | YA | **LOLOS** — bobot 0.6 |
+| Rasio Au/Ag (Δ20 GC/SLV) | +0.092 | 4/5 | tidak | **LOLOS** — bobot 0.4 (non-monotonik) |
+| Kurva yield (Δ20 TNX−IRX) | +0.015 | 3/5 | tidak | GUGUR |
+| Cu/Au (Δ20 HG/GC) | +0.016 | 3/5 | tidak | GUGUR |
+| Momentum GC=20h (kontrol) | +0.082 | 2/5 | tidak | GUGUR (tak stabil) |
+
+**Deliberasi Gemini (2 ronde)** — dipakai: protokol validasi (IC>0.04, 4/5 fold,
+monotonik, horison 20h), anti look-ahead FRED (pakai seri market-derived), pelajaran
+regime decoupling 2022-24 (real yield naik tapi emas ATH — jangan pakai beta statis),
+COT decay utk data mingguan. Poin-5 (CDS proxy ETF) = kandidat eksperimen R-31.
+Gemini ronde-2 gagal jalan (503/timeout) — desain final diputuskan internal.
+
+**FUND-1 v1 (hasil)**: bot rezim fundamental KEYLESS — komposit 0.6·z(−ΔDXY20) +
+0.4·z(ΔAuAg20), z rolling-252 point-in-time, bucket ±0.35 (GOLD-FRIENDLY/NETRAL/
+GOLD-HOSTILE), flip butuh persistensi 2 hari. Cron harian 07:15 UTC. Pesan berlabel
+"bukan sinyal trading". 6 guard test (keyless dijaga: hanya env TELEGRAM + domain
+raw.githubusercontent/api.telegram.org). Dry-run nyata: skor −0.20 → NETRAL.
+DeepSeek: kunci valid tapi saldo kosong (402) — diabaikan per pemilik.
+**Real yield (DFII10) = R-31**: validasi di runner (FRED diblokir sandbox), belum masuk skor.
