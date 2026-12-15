@@ -113,7 +113,8 @@ class TestSentinelDataPointInTime(unittest.TestCase):
         import tempfile
 
         with tempfile.TemporaryDirectory() as td:
-            p = Path(td) / "xauusd_1h.parquet"
+            # loader convention (sentinel/analysis/data.py _FILE_ALIAS): "1h" -> xauusd_h1.parquet
+            p = Path(td) / "xauusd_h1.parquet"
             df.rename(columns={c: c.lower() for c in df.columns}).reset_index().to_parquet(p)
             full = sdata.load_parquet("1h", data_dir=td)
             cut = full.df.index[250]  # this bar is OPEN at its own open timestamp
