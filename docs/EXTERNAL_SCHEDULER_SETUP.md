@@ -12,8 +12,11 @@ Fine-Grained PAT cukup dengan izin minimal **Actions: Read and write**
 
 Strategi berlapis:
 1. Cron GitHub 7 slot/jam (3,9,18,24,33,39,48) — cadangan pasif, tetap ada.
-2. cron-job.org tiap slot `1,16,31,46` UTC — lapisan presisi, selaras penutupan
-   candle M15 (:00/:15/:30/:45) + 1 menit buffer.
+2. cron-job.org `*/5 * * * *` UTC (tiap 5 menit, menit :00/:05/:10/...) — lapisan
+   presisi. Konfigurasi aktual produksi (terverifikasi dari 12+ run
+   `workflow_dispatch` beruntun pada 2026-12-16, v4.9.20; jitter nyata 12–30 detik
+   setelah menit). Rapat 5 menit menjaga sinyal SCALPING (umur maks 18 mnt) dan
+   INTRADAY (45 mnt) tetap segar.
 3. `workflow_run` (pasca-audit) + `push` — lapisan reaktif.
 
 Semua masuk grup `concurrency: bot-pipeline-${{ github.ref }}` dengan
@@ -47,10 +50,10 @@ Semua masuk grup `concurrency: bot-pipeline-${{ github.ref }}` dengan
    - **Method**: `POST` (atau `POST/GET` dropdown → pilih POST)
    - **Schedule**: tab *Cron Expression* (atau "Advanced") → masukkan:
      ```
-     1,16,31,46 * * * *
+     */5 * * * *
      ```
-     (jalur menit 1,16,31,46 — selaras penutupan candle M15 dengan buffer 1 menit;
-     timezone cron-job.org set **UTC** di pengaturan akun.)
+     (jalur tiap 5 menit pada menit :00/:05/:10/... — konfigurasi aktual produksi
+     sejak v4.9.20; timezone cron-job.org set **UTC** di pengaturan akun.)
 3. **Advanced → Headers** → tambah 3 header:
    | Header | Value |
    |---|---|
@@ -69,7 +72,7 @@ Semua masuk grup `concurrency: bot-pipeline-${{ github.ref }}` dengan
    pemicu **`workflow_dispatch`** pada commit terbaru (`main`).
 2. Di log step *Execute bot*, baris `[run] v4.9.17-XAU-NAS mode=live ...` → rantai
    lengkap: cron-job.org → workflow_dispatch → bot live → Telegram.
-3. Selanjutnya run akan muncul otomatis tiap :01, :16, :31, :46 UTC.
+3. Selanjutnya run akan muncul otomatis tiap 5 menit (`:00, :05, :10, :15, ...` UTC).
 
 ## Catatan Operasional
 
