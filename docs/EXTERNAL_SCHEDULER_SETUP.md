@@ -91,3 +91,40 @@ Semua masuk grup `concurrency: bot-pipeline-${{ github.ref }}` dengan
   Respons kosong HTTP 204 = sukses.
 - Bot tetap punya **dead-man's switch** di audit harian + guard stale-state, jadi
   kegagalan scheduler eksternal tidak membuat bot diam tanpa jejak.
+
+---
+
+## Langkah 4 — Cronjob kedua: FUND-1 Bot (sekali sehari, 07:15 UTC = 14:15 WIB)
+
+**Kenapa perlu?** Cron `schedule:` GitHub untuk FUND-1 (1×/hari) mengalami
+dropped slot yang sama dengan bot utama: slot 07:15 UTC 2026-12-16 dilewatkan
+total oleh GitHub (tidak ada run sampai 08:15+). Karena FUND-1 hanya 1 slot
+per hari, satu drop = satu hari kosong. Lapisan eksternal wajib.
+
+1. cron-job.org → **Create cronjob**, isi persis:
+   - **Title**: `fund1-daily`
+   - **URL**:
+     ```
+     https://api.github.com/repos/pelisasu/Quantitative-Multi-Asset-Signal-Bot/actions/workflows/fund1_bot.yml/dispatches
+     ```
+   - **Method**: `POST`
+   - **Schedule** (Cron Expression, timezone akun **UTC**):
+     ```
+     15 7 * * *
+     ```
+2. **Advanced → Headers** — sama persis dengan cronjob `bot-live-tick`
+   (`Authorization: Bearer github_pat_XXXX` — PAT yang sama dipakai, sudah
+   cukup izinnya karena hanya butuh Actions: Read and write).
+3. **Advanced → Request body** (Raw / application/json):
+   ```json
+   {"ref": "main"}
+   ```
+   (workflow FUND-1 punya `workflow_dispatch` tanpa input — body cukup ref.)
+4. **Save → Enable → "Run now"** sekali untuk uji; verifikasi muncul run
+   "FUND-1 (Bot Rezim Fundamental — KEYLESS)" dengan pemicu
+   `workflow_dispatch` di tab Actions.
+
+> Catatan: cron FUND-1 bawaan GitHub dibiarkan tetap ada — antrean
+> `concurrency: fund1-pipeline` (`cancel-in-progress: false`) memastikan dua
+> pemicu yang datang hampir bersamaan tidak pernah balapan; run kedua hanya
+> antre dan menulis state sama.
