@@ -1,15 +1,68 @@
 {
  "data_dir": "xau-paper/data",
- "files_found": [],
+ "files_found": [
+  "15m_data.csv",
+  "1h_data.csv",
+  "30m_data.csv"
+ ],
  "gate_requirements": {
+  "M15": 40000,
   "M30": 10000,
   "H1": 20000,
   "D1": 2500
  },
  "instruction": "Tanpa data: unduh dataset Kaggle novandraanugrah/nasdaq-100-nas100-historical-price-data via browser, lalu upload CSV ke xau-paper/data/ (Add file -> Upload files). Nama file wajib mengandung NAS/NDX/NQ/USTEC.",
- "audits": {},
+ "audits": {
+  "15m_data.csv": {
+   "n_bars": 206703,
+   "start": "2016-11-15 06:30:00",
+   "end": "2025-10-01 07:00:00",
+   "ohlc_high_lt_low": 0,
+   "ohlc_nonpositive": 0,
+   "close_outside_range": 0,
+   "duplicate_ts": 0,
+   "median_gap_minutes": 15.0,
+   "p999_gap_minutes": 2955.0,
+   "price_sanity_pass": true,
+   "inferred_tf": "M15",
+   "meets_calibration_need": true
+  },
+  "1h_data.csv": {
+   "n_bars": 51889,
+   "start": "2016-11-15 06:00:00",
+   "end": "2025-10-01 07:00:00",
+   "ohlc_high_lt_low": 0,
+   "ohlc_nonpositive": 0,
+   "close_outside_range": 0,
+   "duplicate_ts": 0,
+   "median_gap_minutes": 60.0,
+   "p999_gap_minutes": 3060.0,
+   "price_sanity_pass": true,
+   "inferred_tf": "H1",
+   "meets_calibration_need": true
+  },
+  "30m_data.csv": {
+   "n_bars": 103693,
+   "start": "2016-11-15 06:30:00",
+   "end": "2025-10-01 07:00:00",
+   "ohlc_high_lt_low": 0,
+   "ohlc_nonpositive": 0,
+   "close_outside_range": 0,
+   "duplicate_ts": 0,
+   "median_gap_minutes": 30.0,
+   "p999_gap_minutes": 2970.0,
+   "price_sanity_pass": true,
+   "inferred_tf": "M30",
+   "meets_calibration_need": true
+  }
+ },
  "verdict": {
-  "status": "MENUNGGU_DATA",
-  "detail": "belum ada CSV NAS100 di xau-paper/data/"
+  "status": "SIAP_KALIBRASI",
+  "ready_tf": [
+   "H1",
+   "M15",
+   "M30"
+  ],
+  "detail": "parquet bersih ditulis; langkah lanjut = R-37 cal-scan produksi"
  }
 }

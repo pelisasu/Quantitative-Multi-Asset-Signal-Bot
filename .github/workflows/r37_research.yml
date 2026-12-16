@@ -1,0 +1,45 @@
+name: R-37 Research (Cal-scan NAS100 — data owner, keyless)
+
+on:
+  workflow_dispatch:  # riset on-demand — TANPA schedule agar tidak pernah spam
+
+permissions:
+  contents: write
+
+concurrency:
+  group: research-pipeline
+  cancel-in-progress: false
+
+jobs:
+  r37:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: "pip"
+
+      - name: Install Python dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Run R-36 (audit data) lalu R-37 (cal-scan)
+        run: |
+          set -euo pipefail
+          python xau-paper/research/run_r36_nas100_recalibration.py || echo "::warning::R-36 gagal (non-fatal)"
+          python xau-paper/research/run_r37_nas100_calscan.py || echo "::warning::R-37 gagal (non-fatal)"
+
+      - name: Commit report ke main
+        if: always()
+        run: |
+          if [ -f xau-paper/reports/R37_NAS100_CALSCAN.json ]; then
+            git config user.name "mistralai"; git config user.email "bot@users.noreply.github.com"
+            git add xau-paper/reports/R37_NAS100_CALSCAN.json xau-paper/reports/R36_NAS100_DATA_AUDIT.json xau-paper/reports/NAS100_calibrated_candidate.json
+            git diff --cached --quiet || (git commit -m "R-37 report [skip ci]" && git push origin main || echo "[r37] push report gagal (non-fatal)")
+          fi

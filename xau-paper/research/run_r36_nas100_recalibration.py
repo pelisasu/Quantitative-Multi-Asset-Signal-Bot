@@ -32,7 +32,7 @@ DATA_DIR = os.path.join(REPO, "xau-paper", "data")
 OUT_PATH = os.path.join(REPO, "xau-paper", "reports", "R36_NAS100_DATA_AUDIT.json")
 
 NAME_HINTS = ("nas", "ndx", "nq", "ustec", "us100")
-MIN_BARS = {"M30": 10000, "H1": 20000, "D1": 2500}
+MIN_BARS = {"M15": 40000, "M30": 10000, "H1": 20000, "D1": 2500}
 TF_MINUTES = {"M1": 1, "M5": 5, "M15": 15, "M30": 30, "H1": 60, "H4": 240, "D1": 1440}
 OHLC_ALIASES = {c: c.lower() for c in ("open", "high", "low", "close", "volume")}
 DATE_ALIASES = ("date", "time", "datetime", "timestamp", "gmt time", "local time")
@@ -123,8 +123,9 @@ def audit(df: pd.DataFrame) -> dict:
 
 def main() -> int:
     os.makedirs(os.path.dirname(OUT_PATH), exist_ok=True)
-    files = [f for f in os.listdir(DATA_DIR)
-             if f.lower().endswith(".csv") and any(h in f.lower() for h in NAME_HINTS)] \
+    # Dir data ini khusus dataset: SEMUA CSV di dalamnya dipertimbangkan.
+    # (File Kaggle bernama generik, mis. "30m_data.csv" — tanpa kata NAS.)
+    files = [f for f in os.listdir(DATA_DIR) if f.lower().endswith(".csv")] \
         if os.path.isdir(DATA_DIR) else []
     results = {"data_dir": os.path.relpath(DATA_DIR, REPO),
                "files_found": files,
