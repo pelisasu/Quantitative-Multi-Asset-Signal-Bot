@@ -1204,3 +1204,37 @@ GOLD-HOSTILE), flip butuh persistensi 2 hari. Cron harian 07:15 UTC. Pesan berla
 raw.githubusercontent/api.telegram.org). Dry-run nyata: skor −0.20 → NETRAL.
 DeepSeek: kunci valid tapi saldo kosong (402) — diabaikan per pemilik.
 **Real yield (DFII10) = R-31**: validasi di runner (FRED diblokir sandbox), belum masuk skor.
+
+## RN-031 — Deliberasi 2-Ronde Gemini (blind) atas desain FUND-1 v1 (2026-12-16)
+
+**Metode**: prompt review identik dikirim ke gemini-flash-latest 2× secara independen
+(blind, temperature 0.7, thinkingBudget 0). Kedua ronde sukses (3.193 / 3.521 char).
+Mistral diabaikan (plan Free tidak lagi menyertakan API — 402 permanen, per Des 2026).
+
+**KONVERGENSI (kedua ronde independen setuju)**:
+1. Bobot 0.6/0.4 tidak berdasar statistik — IC kedua faktor hampir identik
+   (+0.090 vs +0.092) ⇒ pembobotan IC-proporsional ≈ 50/50. (Arah koreksi berbeda — lihat divergensi.)
+2. **Au/Ag non-monotonik TIDAK boleh jadi komponen linear kontinu.** Keduanya:
+   demote ke informasional/modifier biner (R1: stress dampener |z|>2;
+   R2: filter biner GC/SLV vs MA-60). Non-monotonik + kombinasi linear = degradasi OOS.
+3. **Mismatch horizon**: fitur Δ20-hari vs target forward-20-JAM ⇒ noise struktural.
+   Keduanya: validasi ulang IC dengan target fwd 5–10 hari (regime drift), bukan 20 jam.
+4. **Failure mode terbesar SAMA PERSIS**: decoupling de-dollarisasi/stagflasi
+   2022-24 — DXY naik + emas naik bersamaan ⇒ FUND-1 salah label GOLD-HOSTILE
+   di bull market generasi. (Konsisten dengan pitfall RN-030.)
+5. **Mitigasi keyless SAMA PERSIS**: proxy real-yield via **TIP/IEF** (Yahoo, keyless!)
+   — Δ20(TIP/IEF) menangkap kompresi real-rate yang menutupi kekuatan DXY; plus
+   rolling-corr GC-DXY (ρ>0 ⇒ dampen bobot DXY ke 0).
+
+**DIVERGENSI (jujur dicatat)**:
+- Cutoff bucket ±0.35: R1 "terlalu ketat, turunkan ke 0.25"; R2 "terlalu longgar,
+  naikkan ke 0.50". Kontradiksi langsung ⇒ cutoff sensitif terhadap asumsi.
+- Arah bobot: R1 → 50/50; R2 → 0.70/0.30 (Au/Ag dihukum).
+
+**KEPUTUSAN (disiplin gerbang — tidak ada perubahan tanpa bukti)**:
+FUND-1 v1 TIDAK diubah. Cutoff divergen ⇒ pertahankan ±0.35 sampai diukur empiris.
+Rencana **R-32 (keyless, Yahoo-saja, sandbox-runnable)**:
+(a) re-validasi IC target fwd 5d & 10d; (b) uji faktor TIP/IEF (real-yield proxy —
+menjempan R-31 yang terhalang FRED); (c) ukur okupansi rezim historis utk kalibrasi
+cutoff; (d) uji Au/Ag modifier-biner vs linear. FUND-1 v2 hanya jika lolos gerbang
+IC + fold + persetujuan pemilik.
