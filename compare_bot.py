@@ -33,7 +33,7 @@ import pandas as pd
 import requests
 
 BOT_ID = "compare-bot"
-BOT_VERSION = "COMPARE v1.1-XAU"
+BOT_VERSION = "COMPARE v1.2-XAU"
 DB_PATH = "compare_state.db"
 TD_BASE = "https://api.twelvedata.com/time_series"
 SYMBOL_TD = "XAU/USD"
@@ -276,6 +276,10 @@ def db_connect() -> sqlite3.Connection:
     conn.execute(
         "CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT NOT NULL)"
     )
+    # v1.2: watermark notif hasil sinyal instan (0 = belum dikirim ke Telegram).
+    scol = {r[1] for r in conn.execute("PRAGMA table_info(signals)").fetchall()}
+    if "notified" not in scol:
+        conn.execute("ALTER TABLE signals ADD COLUMN notified INTEGER DEFAULT 0")
     conn.commit()
     return conn
 
@@ -358,6 +362,37 @@ def _close(conn: sqlite3.Connection, sid: int, r: float, ts) -> None:
         (r, pd.Timestamp(ts).strftime("%Y-%m-%dT%H:%M:%SZ"), sid),
     )
     conn.commit()
+
+
+def notify_closed_signals(conn: sqlite3.Connection) -> int:
+    """v1.2 (permintaan pemilik): notif instan hasil sinyal pebanding —
+    🎯 TP TERCAPAI / ❌ SL TERSENTUH begitu resolve_outcomes menutup posisi,
+    bukan menunggu rekap harian. Idempoten via kolom notified: kirim gagal
+    tidak menandai baris, otomatis dicoba di run berikutnya."""
+    rows = conn.execute(
+        "SELECT id, mode, direction, entry, sl, tp, result_r, closed_utc "
+        "FROM signals WHERE status='CLOSED' AND (notified=0 OR notified IS NULL) "
+        "ORDER BY id LIMIT 10"
+    ).fetchall()
+    sent = 0
+    for sid, mode, direction, entry, sl, tp, r, closed_utc in rows:
+        arrow = "🟢" if direction == "BUY" else "🔴"
+        if (r or 0) > 0:
+            head = "🎯 TP TERCAPAI"
+        else:
+            head = "❌ SL TERSENTUH"
+        msg = (
+            f"{head} <b>[PEBANDING] HASIL SINYAL</b> — XAUUSD {mode} {direction} #{sid}\n"
+            f"{arrow} Hasil: <b>{r:+.2f}R</b> | Tutup: {closed_utc}\n"
+            f"Entry: {entry:.2f} | SL: {sl:.2f} | TP: {tp:.2f}\n"
+            f"⚡ Hasil mesin pembanding (A/B) — bukan statistik bot utama."
+        )
+        if send_telegram(msg):
+            conn.execute("UPDATE signals SET notified=1 WHERE id=?", (sid,))
+            conn.commit()
+            sent += 1
+            logging.info(f"[notify] #{sid} {mode} {direction} {r:+.2f}R terkirim")
+    return sent
 
 
 # ============================ DATA ============================
@@ -477,6 +512,11 @@ def run_live() -> None:
         logging.error(f"[data] 15m={src15} 1d={src1d}")
         return
     resolve_outcomes(conn, df15, df1d)
+    # v1.2: notif instan hasil sinyal yang baru saja tertutup; non-fatal.
+    try:
+        notify_closed_signals(conn)
+    except Exception as exc:
+        logging.warning(f"[notify] hasil gagal: {exc}")
     for engine, df in ((engine_meanrev, df15), (engine_session_breakout, df15), (engine_turtle, df1d)):
         try:
             sig, why = engine(df)
