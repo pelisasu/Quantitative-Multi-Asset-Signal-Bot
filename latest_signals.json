@@ -1,6 +1,6 @@
 {
  "schema": "bot-signals-v1",
- "generated_at": "2026-12-16T13:40:57Z",
+ "generated_at": "2026-12-16T13:46:17Z",
  "exit_style": "manual",
  "max_age_min": {
   "SCALPING": 18.0,
@@ -27,7 +27,7 @@
    "setup": "PULLBACK",
    "regime": "TREND",
    "source": "twelvedata_xau:XAU/USD",
-   "status": "OPEN"
+   "status": "CLOSED_TP2"
   }
  ]
 }
