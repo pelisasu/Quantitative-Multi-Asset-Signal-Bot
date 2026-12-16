@@ -1456,3 +1456,48 @@ masa depan butuh strategi yang berbeda (bukan sekadar re-kalibrasi parameter yan
 **Replikasi:** `python3 xau-paper/research/run_r36_nas100_recalibration.py && python3
 xau-paper/research/run_r37_nas100_calscan.py` (butuh CSV owner di xau-paper/data/).
 Laporan: `xau-paper/reports/R37_NAS100_CALSCAN.json`.
+
+## RN-038 — Bugfix struktural: XAUUSD:INTRADAY live TIDAK PERNAH dievaluasi — "no fresh/sufficient data" di setiap run (2026-12-16, v4.9.19)
+
+**Gejala produksi**: sejak mode INTRADAY enabled, `reject_counts_detail` mencatat
+`XAUUSD:INTRADAY:data = 272` (dan terus bertambah ±1 per 5 menit) — SETIAP run live
+mencetak `[eval] XAUUSD INTRADAY | skip: no fresh/sufficient data` tanpa satu pun
+evaluasi kandidat. Sinyal INTRADAY mustahil muncul. Reproduksi 100% lokal (sandbox,
+jaringan asli): `fetch_pair_locked("XAUUSD","INTRADAY")` → `(None, None, None)`.
+
+**Akar (bug sejak R-12/v4.9.9, laten karena hanya menyerang live)**:
+- Jalur live INTRADAY menarik hanya `min_bars_entry` = 240 bar 30m; PAXG batch
+  pertama memberi 1000 bar raw → ~681 pasca-CME → resample HTF 4h = **93 bar**.
+- Syarat HTF live = `min_bars_htf` = 160 → `sanitize_and_drop_unclosed` selalu
+  mengembalikan None → SEMUA sumber (twelvedata 400 bar → 50 bar 4h; kraken ≤720;
+  coinbase; yfinance 15d → ~70 bar 4h) gagal gerbang yang sama.
+- SCALPING (15m→1h ≈ 170 bar) dan SWING (1h→4h ≈ 172 bar) lolos karena rasio
+  resample berbeda — itulah mengapa bug ini hanya mematikan INTRADAY.
+- Uji kuantitatif: `test_old_tgt_240_fails_htf_min_bars` membuktikan 681 bar 30m
+  pasca-CME selalu < 160 bar 4h.
+
+**Fix (3 titik, live INTRADAY saja — SWING/SCALPING/history tak tersentuh)**:
+1. `bot.py` paxg live INTRADAY: `tgt = min_bars_htf × (htf_sec/entry_sec) × 1.5`
+   (= 1920 raw 30m → ~1363 pasca-CME → HTF 184 ≥ 160; terverifikasi jaringan asli).
+2. `bot.py` twelvedata live INTRADAY: `_td_out` 400 → 2000.
+3. `bot.py` TIMEFRAMES INTRADAY `period_entry` 15d → 45d (jalur yfinance live;
+   45d ≈ 1470 bar pasca-CME → HTF ~180; batas Yahoo 30m tetap 59d, aman).
+
+**Efek samping dijaga**: bar ekstra hanya memperpanjang warm-up indikator (EMA/ATR/
+RSI di bar terakhir tak berubah oleh sejarah lebih panjang di belakangnya — justru
+lebih matang); kalibrasi (`calibrated_params_v4_2.json`) tidak disentuh; jalur
+history (riset) identik (tgt 11000/max_batches 12 tetap, dijaga guard test).
+Kraken & Coinbase tetap tak mampu melayani INTRADAY live (batas endpoint < 160 bar
+4h) — menerima binance_paxg sebagai sumber utama + yahoo_gcf fallback baru.
+
+**Guard test**: `tests/test_v4919_intraday_live_htf.py` (10 tes: tgt paxg/twelvedata/
+yfinance live, SWING & history tak berubah, matematika HTF sintetis CME-aware,
+regresi perilaku lama). Suite penuh: 360 passed.
+
+**Dampak ekspektasi sinyal**: setelah merge, INTRADAY dievaluasi di SETIAP run 24
+jam (satu-satunya mode enabled non-sesi). Frekuensi sinyal tetap ditentukan
+kalibrasi (±1-3/minggu per mode; SCALPING hanya sesi London-NY 08:00-14:00 NY).
+Bot TIDAK dijanjikan langsung bersinyal — yang dijanjikan: gerbang data tidak lagi
+menyumbat, semua reject berikutnya adalah keputusan strategi sungguhan.
+
+**Replikasi**: `python3 -c "import bot; print(bot.fetch_pair_locked('XAUUSD','INTRADAY'))"`.

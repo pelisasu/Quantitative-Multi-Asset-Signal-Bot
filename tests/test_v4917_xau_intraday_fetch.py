@@ -106,10 +106,11 @@ class TestXauIntradayHistoryFetch(unittest.TestCase):
 
     def test_non_history_tidak_berubah(self):
         # Live path (history=False) wajib memakai tf["min_bars_entry"], bukan 5500
+        # v4.9.19 (RN-038): _td_out live INTRADAY 400 -> 2000 (HTF 4h butuh >=160 bar)
         tf_min = bot.TIMEFRAMES["INTRADAY"]["min_bars_entry"]
         captured, htf, ent = _fetch_with_mocks(_TD_SRC, "XAUUSD", "INTRADAY", False, "fetch_twelvedata")
         self.assertIsNotNone(ent)
-        self.assertEqual(captured["args"][2], 400)
+        self.assertEqual(captured["args"][2], 2000)
         self.assertEqual(captured["args"][3], tf_min)
 
     def test_swing_tidak_berubah(self):
