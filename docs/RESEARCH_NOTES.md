@@ -1697,3 +1697,25 @@ ekstrem; statistik jangkarnya yang salah.
    tes "outside window" diperbaiki (sebelumnya salah bangun, lolos kebetulan).
 
 **Guard test**: suite 248 passed; self-test 6/6 lulus.
+
+## RN-046 — Notif instan hasil sinyal "TERCAPAI/GAGAL" (v4.9.24 / COMPARE v1.2)
+
+**Permintaan pemilik.** Setiap sinyal (bot utama + semua pebanding) WAJIB melaporkan
+hasilnya begitu TP/SL tersentuh — bukan menunggu rekap (pebanding: 21:05 UTC; utama:
+audit 4×/hari).
+
+**Desain.**
+1. **Bot utama** (`notify_closed_trade_results`): watermark kolom `open_trades.result_notified`
+   (0 = belum dikirim). Dipanggil di `run_live` (cron 5-menit, setelah monitor) dan di audit —
+   posisi yang tertutup monitor langsung terkirim. Pesan: 🎯 TERCAPAI +R / ❌ GAGAL (SL)
+   / ⏱ TIMEOUT + Entry→Exit + agregat ΣR & WR.
+2. **Pebanding** (`notify_closed_signals`): kolom `signals.notified`, dipanggil di `run_live`
+   tepat setelah `resolve_outcomes`. Pesan: 🎯 TP TERCAPAI / ❌ SL TERSENTUH + R + harga.
+3. **Idempoten & tahan-gagal**: baris hanya ditandai SETELAH `send_telegram` sukses;
+   kirim gagal otomatis dicoba di run berikutnya. Seluruh jalur non-fatal (live tidak
+   boleh runtuh gara-gara notifikasi).
+4. Batas 10 notif per run — anti-banjir bila banyak posisi tertutup serentak.
+5. Bump versi = reset tabel shadow by-design (kontinuitas mesin dicatat di audit).
+
+**Audit**: idempotensi ditest (kirim ulang = 0), retry setelah gagal kirim ditest,
+OPEN/r_result NULL diabaikan, label SL/TIMEOUT benar. Suite penuh 256 lulus.

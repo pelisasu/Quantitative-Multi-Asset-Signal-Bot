@@ -60,7 +60,7 @@ except Exception:
 # ==============================================================================
 # CENTRAL CONFIG
 # ==============================================================================
-BOT_VERSION = "v4.9.23-XAU-NAS"
+BOT_VERSION = "v4.9.24-XAU-NAS"
 # v4.9.1: jurnal OP Pribadi (Revo Analyst) — dibaca audit utk laporan untung/rugi gabungan
 ANALYST_JOURNAL_PATH = Path(__file__).resolve().parent / "analyst_journal.jsonl"
 
@@ -3741,6 +3741,11 @@ def db_init(conn: sqlite3.Connection) -> None:
         conn.execute("ALTER TABLE open_trades ADD COLUMN tp2_hit INTEGER DEFAULT 0")
     if "max_fav" not in cols:
         conn.execute("ALTER TABLE open_trades ADD COLUMN max_fav REAL")
+    # v4.9.24: watermark notif hasil sinyal instan (TERCAPAI/GAGAL) —
+    # 0 = belum dinotifikasikan; idempoten lintas run cron 5-menit.
+    cols = {r[1] for r in conn.execute("PRAGMA table_info(open_trades)").fetchall()}
+    if "result_notified" not in cols:
+        conn.execute("ALTER TABLE open_trades ADD COLUMN result_notified INTEGER DEFAULT 0")
     conn.executescript("""
         CREATE INDEX IF NOT EXISTS idx_signals_inst_id ON signals(instrument, id DESC);
         CREATE INDEX IF NOT EXISTS idx_signals_bar ON signals(instrument, mode, bar_ts);
@@ -4367,10 +4372,59 @@ def cooldown_ok(conn: sqlite3.Connection, inst: str, mode: str, direction: str, 
     return True, "ok"
 
 
+def notify_closed_trade_results(conn: sqlite3.Connection) -> int:
+    """v4.9.24 (permintaan pemilik): notif instan hasil sinyal bot utama —
+    🎯 TERCAPAI / ❌ GAGAL begitu posisi tertutup (TP/SL/timeout), bukan
+    menunggu rekap audit. Idempoten via kolom result_notified: kirim gagal
+    tidak menandai baris, otomatis dicoba lagi di run cron berikutnya."""
+    rows = conn.execute(
+        "SELECT id, instrument, mode, direction, entry, exit_price, r_result, "
+        "status, closed_ts, risk_usd FROM open_trades "
+        "WHERE status!='OPEN' AND r_result IS NOT NULL "
+        "AND (result_notified=0 OR result_notified IS NULL) "
+        "ORDER BY closed_ts LIMIT 10"
+    ).fetchall()
+    if not rows:
+        return 0
+    agg = conn.execute(
+        "SELECT COUNT(*), COALESCE(SUM(CASE WHEN r_result>0 THEN 1 ELSE 0 END), 0), "
+        "COALESCE(SUM(r_result), 0.0) FROM open_trades "
+        "WHERE status!='OPEN' AND r_result IS NOT NULL"
+    ).fetchone()
+    n_tot, n_win, sum_r = int(agg[0]), int(agg[1]), float(agg[2])
+    sent = 0
+    for tid, inst, mode, direction, entry, exit_px, r, status, closed_ts, risk_usd in rows:
+        if status == "CLOSED_TIMEOUT":
+            head = "⏱ TIMEOUT (target tidak tersentuh)"
+        elif (r or 0) > 0:
+            head = "🎯 TERCAPAI"
+        else:
+            head = "❌ GAGAL (SL tersentuh)"
+        msg = (
+            f"🏁 <b>HASIL SINYAL</b> — {_esc(inst)} {mode} {direction}\n"
+            f"{head} {r:+.2f}R\n"
+            f"Entry: {entry:g} → Exit: {exit_px if exit_px is not None else '-'} | Tutup: {closed_ts}\n"
+            f"Status ledger: {status} | Risiko: ${risk_usd or 0:.0f}\n"
+            f"📊 Total bot sejauh ini: {n_tot} OP | WR {100.0 * n_win / max(n_tot, 1):.0f}% | ΣR {sum_r:+.2f}"
+        )
+        if send_telegram(msg):
+            conn.execute("UPDATE open_trades SET result_notified=1 WHERE id=?", (tid,))
+            conn.commit()
+            sent += 1
+            logging.info(f"[outcome-notif] #{tid} {inst} {mode} {direction} {status} {r:+.2f}R terkirim")
+    return sent
+
+
 def run_live(conn: sqlite3.Connection) -> None:
     # v4.9.1: catat waktu run produksi — dipakai Status Sistem utk hitung gap cron
     state_set(conn, "last_live_run_ts", now_utc_iso())
     monitored_ids = monitor_open_trades(conn)
+    # v4.9.24: notif hasil sinyal instan — posisi yang baru saja ditutup monitor
+    # (baris di atas) langsung dilaporkan; non-fatal agar live tetap jalan.
+    try:
+        notify_closed_trade_results(conn)
+    except Exception as e:
+        logging.warning(f"[outcome-notif] gagal: {e}")
     retry_pending_notifications(conn, monitored_ids)
     check_circuit_breaker(conn)
     update_weekly_lock(conn)
@@ -5048,6 +5102,11 @@ def run_audit(conn: sqlite3.Connection) -> None:
     # dari monitor = paritas live spread/slip/fee, lebih otoritatif dari replay).
     try:
         monitor_open_trades(conn)
+        # v4.9.24: posisi yang tertutup saat audit ini juga ternotifikasi instan.
+        try:
+            notify_closed_trade_results(conn)
+        except Exception as e:
+            logging.warning(f"[outcome-notif] gagal (audit): {e}")
     except Exception as e:
         logging.warning(f"[audit] monitor_open_trades gagal: {e}")
     check_circuit_breaker(conn)
