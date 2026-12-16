@@ -123,8 +123,9 @@ def audit(df: pd.DataFrame) -> dict:
 
 def main() -> int:
     os.makedirs(os.path.dirname(OUT_PATH), exist_ok=True)
-    files = [f for f in os.listdir(DATA_DIR)
-             if f.lower().endswith(".csv") and any(h in f.lower() for h in NAME_HINTS)] \
+    # Dir data ini khusus dataset: SEMUA CSV di dalamnya dipertimbangkan.
+    # (File Kaggle bernama generik, mis. "30m_data.csv" — tanpa kata NAS.)
+    files = [f for f in os.listdir(DATA_DIR) if f.lower().endswith(".csv")] \
         if os.path.isdir(DATA_DIR) else []
     results = {"data_dir": os.path.relpath(DATA_DIR, REPO),
                "files_found": files,
