@@ -1,6 +1,6 @@
 {
  "schema": "bot-signals-v1",
- "generated_at": "2026-12-16T18:45:56Z",
+ "generated_at": "2026-12-16T18:49:51Z",
  "exit_style": "manual",
  "max_age_min": {
   "SCALPING": 18.0,
@@ -8,46 +8,5 @@
   "SWING": 90.0
  },
  "max_entry_drift_frac": 0.3,
- "signals": [
-  {
-   "signal_id": "fa11cb546687a855",
-   "ts": "2026-12-16T15:18:00Z",
-   "bar_ts": "2026-12-16T15:00:00Z",
-   "instrument": "XAUUSD",
-   "mode": "SCALPING",
-   "direction": "SELL",
-   "entry": 3631.9544,
-   "sl": 3644.9625,
-   "tp1": 3618.9463,
-   "tp2": 3598.6537,
-   "tp3": 3588.2472,
-   "lot": 0.01,
-   "risk_usd": 13.01,
-   "score": 95,
-   "setup": "PULLBACK",
-   "regime": "TREND",
-   "source": "twelvedata_xau:XAU/USD",
-   "status": "OPEN"
-  },
-  {
-   "signal_id": "5205baf1d998613d",
-   "ts": "2026-12-16T12:01:16Z",
-   "bar_ts": "2026-12-16T11:45:00Z",
-   "instrument": "XAUUSD",
-   "mode": "SCALPING",
-   "direction": "SELL",
-   "entry": 3656.7268,
-   "sl": 3666.111,
-   "tp1": 3647.3425,
-   "tp2": 3632.7031,
-   "tp3": 3625.1957,
-   "lot": 0.01,
-   "risk_usd": 9.38,
-   "score": 95,
-   "setup": "PULLBACK",
-   "regime": "TREND",
-   "source": "twelvedata_xau:XAU/USD",
-   "status": "CLOSED_TP2"
-  }
- ]
+ "signals": []
 }
