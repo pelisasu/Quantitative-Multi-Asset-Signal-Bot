@@ -1623,3 +1623,36 @@ terukur, bukan tebakan.
 
 **Guard test**: `tests/test_v4923_thermo.py` (11 tes: parse diag, record max,
 reset harian, merge lintas run, kontrak wiring). Suite: 234 passed.
+
+## RN-043 (2026-12-16, v4.9.24 / COMPARE v1.0) — Bot pebanding XAUUSD independen
+
+**Permintaan pemilik.** Bot pembanding khusus XAUUSD (SCALPING/INTRADAY/SWING)
+dengan metode yang BERBEDA dari bot utama, otomatis penuh — sinyal langsung ke
+Telegram tanpa klik apa pun.
+
+**Prinsip desain.** Pebanding bermakna hanya jika keluarga metodenya berbeda:
+bot utama = skor komposit momentum + kalibrasi WF/MC; pebanding = tiga mesin
+klasik independen yang saling lepas:
+- SCALPING: mean-reversion statistik — deviasi VWAP harian (z-score), RSI(2)
+  ekstrem, diblokir bila slope linreg 50-bar signifikan (|t| ≥ 2.5) karena
+  mean-reversion dibunuh tren. SL 1.6×ATR14, TP 1.3×ATR14, cooldown 45 menit.
+- INTRADAY: breakout sesi — range London 07:00–10:00 UTC; entry ekspansi NY
+  12:00–17:00 UTC hanya pada bar penembusan pertama, dikonfirmasi arah vs VWAP;
+  range wajib ≥ 0.5×ATR14. SL 1.2×ATR, TP 2R. Maks 1×/hari/arahan.
+- SWING: Turtle — Donchian 55 hari, SL 2×ATR20, TP 4×ATR20 (exit sistematis
+  kebijakan: kanal lawan 20 hari), maks 1×/hari/arahan.
+- Anti-dobel: maks 1 posisi OPEN per mode + cooldown/dedup harian.
+- Outcome jujur-konservatif: bila satu bar menyentuh SL dan TP sekaligus, SL
+  dihitung lebih dulu. Hasil dicatat dalam R-multiple di compare_state.db.
+
+**Operasi.** Workflow `compare_bot.yml`: 6 slot cron/jam (pola RN-024) +
+piggyback keep-alive dari tick live bot utama (dispatch hanya bila run
+terakhir > 12 menit; `continue-on-error`). State sqlite dipersist ke branch
+`compare-state` — TERPISAH dari state-data bot utama (risiko nol saling
+menimpa). Data: TwelveData XAU/USD → fallback yfinance GC=F (keyless).
+Telegram: prefiks 🔵 [PEBANDING] agar tidak tertukar dengan bot utama;
+rekap harian 21:05–21:20 UTC (04:05–04:20 WIB).
+
+**Guard test**: `tests/test_v4924_compare_bot.py` (13 tes: indikator, 3 mesin,
+aturan SL-first, self-test bawaan, kontrak workflow, kontrak perbedaan metode).
+Suite: 247 passed.

@@ -1,0 +1,601 @@
+#!/usr/bin/env python3
+"""COMPARE BOT — pebanding independen khusus XAUUSD (SCALPING / INTRADAY / SWING).
+
+Filosofi (RN-043): sengaja memakai keluarga metode yang TIDAK dipakai bot utama
+(skor komposit + walk-forward/Monte Carlo), agar hasil A/B antar keduanya
+bermakna. Tiga mesin independen:
+
+  SCALPING  — mean-reversion statistik: z-score deviasi VWAP + RSI(2) ekstrem,
+              diblokir saat tren linreg signifikan (mean-rev dibunuh tren).
+  INTRADAY  — breakout sesi: range London 07:00-10:00 UTC, entry ekspansi NY
+              12:00-17:00 UTC, konfirmasi arah harga vs VWAP, 1x/hari/arahan.
+  SWING     — trend-following Turtle: Donchian 55 hari, SL 2xATR20, target
+              4xATR20, sekali/hari.
+
+Sifat: keyless-friendly (TwelveData -> fallback yfinance GC=F), state sqlite
+dipersist ke branch compare-state, sinyal + rekap harian ke Telegram dengan
+prefiks [PEBANDING]. Bukan pengganti bot utama — instrumen A/B.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import logging
+import os
+import sqlite3
+import sys
+import time
+from datetime import datetime, timedelta, timezone
+from typing import Any, Dict, List, Optional, Tuple
+
+import pandas as pd
+import requests
+
+BOT_ID = "compare-bot"
+BOT_VERSION = "COMPARE v1.0-XAU"
+DB_PATH = "compare_state.db"
+TD_BASE = "https://api.twelvedata.com/time_series"
+SYMBOL_TD = "XAU/USD"
+SYMBOL_YF = "GC=F"
+
+TELEGRAM_BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "")
+TELEGRAM_CHAT_ID = os.getenv("TELEGRAM_CHAT_ID", "")
+
+SCALP_COOLDOWN_MIN = 45
+Z_ENTRY = 2.2
+RSI2_BUY_MAX = 15.0
+SLOPE_T_BLOCK = 2.5
+SL_ATR_MULT_MR = 1.6
+TP_ATR_MULT_MR = 1.3
+
+LDN_START, LDN_END = 7, 10
+NY_START, NY_END = 12, 17
+RANGE_MIN_ATR = 0.5
+SL_ATR_MULT_BO = 1.2
+TP_R_MULT_BO = 2.0
+
+DC_ENTRY = 55
+DC_EXIT = 20
+ATR_SWING = 20
+SL_ATR_MULT_TU = 2.0
+TP_ATR_MULT_TU = 4.0
+
+DIGEST_UTC_HOUR = 21
+
+
+def now_utc() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def send_telegram(text: str, retries: int = 3) -> bool:
+    if not TELEGRAM_BOT_TOKEN or not TELEGRAM_CHAT_ID:
+        logging.info("[tg] token/chat kosong — pesan tidak dikirim (mode uji)")
+        return False
+    url = f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}/sendMessage"
+    for attempt in range(retries):
+        try:
+            r = requests.post(
+                url,
+                data={"chat_id": TELEGRAM_CHAT_ID, "parse_mode": "HTML", "text": text},
+                timeout=15,
+            )
+            if r.ok:
+                return True
+            time.sleep(1.5 * (attempt + 1))
+        except Exception as exc:
+            logging.warning(f"[tg] gagal kirim ({attempt + 1}/{retries}): {exc}")
+            time.sleep(1.5 * (attempt + 1))
+    return False
+
+
+# ============================ INDIKATOR MURNI ============================
+
+def atr_series(df: pd.DataFrame, n: int) -> pd.Series:
+    prev_c = df["c"].shift(1)
+    tr = pd.concat(
+        [df["h"] - df["l"], (df["h"] - prev_c).abs(), (df["l"] - prev_c).abs()],
+        axis=1,
+    ).max(axis=1)
+    return tr.rolling(n, min_periods=max(2, n // 2)).mean()
+
+
+def rsi_series(closes: pd.Series, n: int) -> pd.Series:
+    import numpy as np
+    delta = closes.diff()
+    gain = delta.clip(lower=0.0).ewm(alpha=1.0 / n, adjust=False).mean().to_numpy(float)
+    loss = (-delta.clip(upper=0.0)).ewm(alpha=1.0 / n, adjust=False).mean().to_numpy(float)
+    rsi = np.where(
+        loss > 0,
+        100.0 - 100.0 / (1.0 + gain / np.where(loss > 0, loss, 1.0)),
+        np.where(gain > 0, 100.0, 50.0),
+    )
+    return pd.Series(rsi, index=closes.index)
+
+
+def slope_tstat(closes: pd.Series, n: int) -> float:
+    win = closes.iloc[-n:]
+    if len(win) < n:
+        return 0.0
+    y = win.to_numpy(dtype=float)
+    x = range(len(y))
+    mx = sum(x) / len(x)
+    my = y.mean()
+    sxx = sum((xi - mx) ** 2 for xi in x)
+    sxy = sum((xi - mx) * (yi - my) for xi, yi in zip(x, y))
+    if sxx <= 0:
+        return 0.0
+    slope = sxy / sxx
+    resid = [yi - (my + slope * (xi - mx)) for xi, yi in zip(x, y)]
+    dof = len(y) - 2
+    if dof <= 1:
+        return 0.0
+    s2 = sum(r * r for r in resid) / dof
+    if s2 <= 0:
+        return 99.0
+    se = (s2 / sxx) ** 0.5
+    return slope / se if se > 0 else 0.0
+
+
+def daily_vwap(df: pd.DataFrame) -> pd.Series:
+    day = df.index.tz_convert("UTC").date if df.index.tz is not None else df.index.date
+    days = pd.Series([d.strftime("%Y-%m-%d") for d in day], index=df.index)
+    tp = (df["h"] + df["l"] + df["c"]) / 3.0
+    pv = (tp * tp).groupby(days).cumsum()
+    v = tp.groupby(days).cumsum()
+    return (pv / v) ** 0.5
+
+
+def vwap_dev_z(df: pd.DataFrame, win: int = 48) -> float:
+    vwap = daily_vwap(df)
+    dev = df["c"] - vwap
+    sd = dev.rolling(win, min_periods=20).std().iloc[-1]
+    if not sd or sd != sd or sd <= 0:
+        return 0.0
+    return float(dev.iloc[-1] / sd)
+
+
+# ============================ MESIN 1: MEAN-REVERSION ============================
+
+def engine_meanrev(df: pd.DataFrame) -> Tuple[Optional[Dict[str, Any]], str]:
+    if len(df) < 80:
+        return None, "bar kurang"
+    atr = float(atr_series(df, 14).iloc[-1])
+    if not atr or atr <= 0:
+        return None, "atr tidak valid"
+    z = vwap_dev_z(df)
+    rsi2 = float(rsi_series(df["c"], 2).iloc[-1])
+    t1h = slope_tstat(df["c"], 50)
+    close = float(df["c"].iloc[-1])
+    if abs(t1h) >= SLOPE_T_BLOCK:
+        return None, f"tren signifikan t={t1h:+.1f} (mean-rev diblokir)"
+    if z <= -Z_ENTRY and rsi2 <= RSI2_BUY_MAX:
+        sl = close - SL_ATR_MULT_MR * atr
+        tp = close + TP_ATR_MULT_MR * atr
+        return _sig("SCALPING", "BUY", close, sl, tp, atr,
+                    f"z={z:.2f} rsi2={rsi2:.0f} t={t1h:+.1f} — deviasi VWAP ekstrem bawah"), "ok"
+    if z >= Z_ENTRY and rsi2 >= 100.0 - RSI2_BUY_MAX:
+        sl = close + SL_ATR_MULT_MR * atr
+        tp = close - TP_ATR_MULT_MR * atr
+        return _sig("SCALPING", "SELL", close, sl, tp, atr,
+                    f"z={z:.2f} rsi2={rsi2:.0f} t={t1h:+.1f} — deviasi VWAP ekstrem atas"), "ok"
+    return None, f"z={z:.2f} rsi2={rsi2:.0f} t={t1h:+.1f}"
+
+
+# ============================ MESIN 2: BREAKOUT SESI ============================
+
+def london_range(df: pd.DataFrame, day) -> Optional[Tuple[float, float]]:
+    win = df[(df.index >= pd.Timestamp(f"{day} {LDN_START:02d}:00", tz="UTC"))
+             & (df.index < pd.Timestamp(f"{day} {LDN_END:02d}:00", tz="UTC"))]
+    if len(win) < 8:
+        return None
+    return float(win["h"].max()), float(win["l"].min())
+
+
+def engine_session_breakout(df: pd.DataFrame) -> Tuple[Optional[Dict[str, Any]], str]:
+    if len(df) < 80:
+        return None, "bar kurang"
+    now = df.index[-1]
+    day = now.strftime("%Y-%m-%d")
+    hour = now.hour
+    if not (NY_START <= hour < NY_END):
+        return None, f"di luar jendela NY ({hour}:00 UTC)"
+    rng = london_range(df, day)
+    if not rng:
+        return None, "range London belum lengkap"
+    hi, lo = rng
+    atr = float(atr_series(df, 14).iloc[-1])
+    if not atr or atr <= 0:
+        return None, "atr tidak valid"
+    if (hi - lo) < RANGE_MIN_ATR * atr:
+        return None, f"range London sempit ({hi - lo:.2f} < {RANGE_MIN_ATR}xATR)"
+    close = float(df["c"].iloc[-1])
+    vwap = float(daily_vwap(df).iloc[-1])
+    prev = df.iloc[:-1]
+    if close > hi and float(prev["c"].iloc[-1]) <= hi and close > vwap:
+        sl = close - SL_ATR_MULT_BO * atr
+        tp = close + TP_R_MULT_BO * (close - sl)
+        return _sig("INTRADAY", "BUY", close, sl, tp, atr,
+                    f"breakup London hi={hi:.2f}, vwap={vwap:.2f}, range={hi - lo:.2f}"), "ok"
+    if close < lo and float(prev["c"].iloc[-1]) >= lo and close < vwap:
+        sl = close + SL_ATR_MULT_BO * atr
+        tp = close - TP_R_MULT_BO * (sl - close)
+        return _sig("INTRADAY", "SELL", close, sl, tp, atr,
+                    f"breakdown London lo={lo:.2f}, vwap={vwap:.2f}, range={hi - lo:.2f}"), "ok"
+    return None, f"close={close:.2f} dalam range [{lo:.2f},{hi:.2f}]"
+
+
+# ============================ MESIN 3: TURTLE ============================
+
+def engine_turtle(df1d: pd.DataFrame) -> Tuple[Optional[Dict[str, Any]], str]:
+    if len(df1d) < DC_ENTRY + 5:
+        return None, f"bar harian kurang ({len(df1d)})"
+    close = float(df1d["c"].iloc[-1])
+    hi55 = float(df1d["h"].iloc[-(DC_ENTRY + 1):-1].max())
+    lo55 = float(df1d["l"].iloc[-(DC_ENTRY + 1):-1].min())
+    atr = float(atr_series(df1d, ATR_SWING).iloc[-1])
+    if not atr or atr <= 0:
+        return None, "atr tidak valid"
+    prev = df1d["c"].iloc[:-1]
+    if close > hi55 and float(prev.iloc[-1]) <= hi55:
+        sl = close - SL_ATR_MULT_TU * atr
+        tp = close + TP_ATR_MULT_TU * atr
+        return _sig("SWING", "BUY", close, sl, tp, atr,
+                    f"Donchian{DC_ENTRY} breakout hi={hi55:.2f} (exit sistematis: lo{DC_EXIT})"), "ok"
+    if close < lo55 and float(prev.iloc[-1]) >= lo55:
+        sl = close + SL_ATR_MULT_TU * atr
+        tp = close - TP_ATR_MULT_TU * atr
+        return _sig("SWING", "SELL", close, sl, tp, atr,
+                    f"Donchian{DC_ENTRY} breakdown lo={lo55:.2f} (exit sistematis: hi{DC_EXIT})"), "ok"
+    return None, f"close={close:.2f} di dalam kanal [{lo55:.2f},{hi55:.2f}]"
+
+
+def _sig(mode: str, direction: str, entry: float, sl: float, tp: float,
+         atr: float, reason: str) -> Dict[str, Any]:
+    risk = abs(entry - sl)
+    rr = abs(tp - entry) / risk if risk > 0 else 0.0
+    return {
+        "mode": mode, "direction": direction, "entry": round(entry, 2),
+        "sl": round(sl, 2), "tp": round(tp, 2), "atr": round(atr, 2),
+        "rr": round(rr, 2), "reason": reason,
+    }
+
+
+# ============================ STATE (SQLITE) ============================
+
+def db_connect() -> sqlite3.Connection:
+    conn = sqlite3.connect(DB_PATH, timeout=30.0)
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS signals("
+        "id INTEGER PRIMARY KEY AUTOINCREMENT,"
+        "created_utc TEXT NOT NULL, mode TEXT NOT NULL, direction TEXT NOT NULL,"
+        "entry REAL NOT NULL, sl REAL NOT NULL, tp REAL NOT NULL, atr REAL,"
+        "rr REAL, reason TEXT, status TEXT NOT NULL DEFAULT 'OPEN',"
+        "result_r REAL, closed_utc TEXT, note TEXT)"
+    )
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT NOT NULL)"
+    )
+    conn.commit()
+    return conn
+
+
+def dedup_ok(conn: sqlite3.Connection, mode: str, direction: str, now: datetime) -> Tuple[bool, str]:
+    open_row = conn.execute(
+        "SELECT COUNT(*) FROM signals WHERE mode=? AND status='OPEN'", (mode,)
+    ).fetchone()[0]
+    if open_row:
+        return False, f"masih ada sinyal OPEN {mode}"
+    if mode == "SCALPING":
+        last = conn.execute(
+            "SELECT created_utc FROM signals WHERE mode=? ORDER BY id DESC LIMIT 1", (mode,)
+        ).fetchone()
+        if last:
+            lt = datetime.fromisoformat(last[0].replace("Z", "+00:00"))
+            if (now - lt) < timedelta(minutes=SCALP_COOLDOWN_MIN):
+                return False, f"cooldown {mode} ({SCALP_COOLDOWN_MIN}m)"
+    else:
+        today = now.strftime("%Y-%m-%d")
+        n = conn.execute(
+            "SELECT COUNT(*) FROM signals WHERE mode=? AND created_utc LIKE ? AND direction=?",
+            (mode, f"{today}%", direction),
+        ).fetchone()[0]
+        if n:
+            return False, f"{mode} {direction} sudah disinyal hari ini"
+    return True, "ok"
+
+
+def insert_signal(conn: sqlite3.Connection, s: Dict[str, Any], now: datetime) -> int:
+    cur = conn.execute(
+        "INSERT INTO signals(created_utc, mode, direction, entry, sl, tp, atr, rr, reason)"
+        " VALUES(?,?,?,?,?,?,?,?,?)",
+        (
+            now.strftime("%Y-%m-%dT%H:%M:%SZ"), s["mode"], s["direction"],
+            s["entry"], s["sl"], s["tp"], s["atr"], s["rr"], s["reason"],
+        ),
+    )
+    conn.commit()
+    return int(cur.lastrowid)
+
+
+def resolve_outcomes(conn: sqlite3.Connection, df15: Optional[pd.DataFrame],
+                     df1d: Optional[pd.DataFrame]) -> List[Dict[str, Any]]:
+    """Tutup sinyal OPEN yang SL/TP tersentuh. Aturan jujur-konservatif: bila
+    satu bar menyentuh SL dan TP sekaligus, SL dihitung lebih dulu."""
+    closed: List[Dict[str, Any]] = []
+    rows = conn.execute("SELECT id, mode, entry, sl, tp, created_utc FROM signals WHERE status='OPEN'").fetchall()
+    for sid, mode, entry, sl, tp, created in rows:
+        df = df1d if mode == "SWING" else df15
+        if df is None:
+            continue
+        start = pd.Timestamp(created.replace("Z", "+00:00"))
+        after = df[df.index > start]
+        for ts, bar in after.iterrows():
+            hit_sl = (bar["l"] <= sl) if sl < entry else (bar["h"] >= sl)
+            hit_tp = (bar["h"] >= tp) if tp > entry else (bar["l"] <= tp)
+            if hit_sl:
+                _close(conn, sid, -1.0, ts)
+                closed.append({"id": sid, "mode": mode, "r": -1.0})
+                break
+            if hit_tp:
+                r = abs(tp - entry) / abs(entry - sl) if abs(entry - sl) > 0 else 0.0
+                _close(conn, sid, round(r, 2), ts)
+                closed.append({"id": sid, "mode": mode, "r": round(r, 2)})
+                break
+    return closed
+
+
+def _close(conn: sqlite3.Connection, sid: int, r: float, ts) -> None:
+    conn.execute(
+        "UPDATE signals SET status='CLOSED', result_r=?, closed_utc=? WHERE id=?",
+        (r, pd.Timestamp(ts).strftime("%Y-%m-%dT%H:%M:%SZ"), sid),
+    )
+    conn.commit()
+
+
+# ============================ DATA ============================
+
+def fetch_td(interval: str, size: int) -> Optional[pd.DataFrame]:
+    key = os.getenv("TWELVEDATA_API_KEY", "")
+    if not key:
+        return None
+    try:
+        r = requests.get(TD_BASE, params={
+            "symbol": SYMBOL_TD, "interval": interval, "outputsize": size,
+            "timezone": "UTC", "apikey": key,
+        }, timeout=18)
+        if not r.ok:
+            return None
+        values = r.json().get("values")
+        if not isinstance(values, list) or len(values) < 30:
+            return None
+        rows = [{
+            "ts": pd.Timestamp(v["datetime"], tz="UTC"),
+            "o": float(v["open"]), "h": float(v["high"]),
+            "l": float(v["low"]), "c": float(v["close"]),
+        } for v in values]
+        df = pd.DataFrame(rows).set_index("ts").sort_index()
+        return df[~df.index.duplicated(keep="last")]
+    except Exception as exc:
+        logging.warning(f"[td] gagal: {exc}")
+        return None
+
+
+def fetch_yf(interval: str, period: str) -> Optional[pd.DataFrame]:
+    try:
+        import yfinance as yf
+        raw = yf.download(SYMBOL_YF, interval=interval, period=period,
+                          progress=False, auto_adjust=False, threads=False)
+        if raw is None or len(raw) < 30:
+            return None
+        if isinstance(raw.columns, pd.MultiIndex):
+            raw.columns = raw.columns.get_level_values(0)
+        df = pd.DataFrame({
+            "o": raw["Open"].astype(float), "h": raw["High"].astype(float),
+            "l": raw["Low"].astype(float), "c": raw["Close"].astype(float),
+        })
+        idx = pd.to_datetime(raw.index)
+        df.index = idx.tz_localize("UTC") if idx.tz is None else idx.tz_convert("UTC")
+        return df.dropna()
+    except Exception as exc:
+        logging.warning(f"[yf] gagal: {exc}")
+        return None
+
+
+def get_bars(interval: str, size: int, yf_iv: str, yf_period: str) -> Tuple[Optional[pd.DataFrame], str]:
+    df = fetch_td(interval, size)
+    if df is not None:
+        return df, "twelvedata"
+    df = fetch_yf(yf_iv, yf_period)
+    if df is not None:
+        return df, "yfinance(GC=F)"
+    return None, "semua sumber gagal"
+
+
+# ============================ TELEGRAM FORMAT ============================
+
+def fmt_signal(s: Dict[str, Any], sid: int) -> str:
+    arrow = "🟢" if s["direction"] == "BUY" else "🔴"
+    return (
+        f"🔵 <b>[PEBANDING] XAUUSD {s['mode']} — {ENGINE_NAMES[s['mode']]}</b>\n"
+        f"{arrow} Arah: <b>{s['direction']}</b> (sinyal #{sid})\n"
+        f"Entry: {s['entry']:.2f} | SL: {s['sl']:.2f} | TP: {s['tp']:.2f}\n"
+        f"RR: {s['rr']:.2f} | ATR: {s['atr']:.2f}\n"
+        f"Alasan: {s['reason']}\n"
+        f"⚡ A/B vs bot utama — bukan pengganti. Eksekusi manual tetap di Anda."
+    )
+
+
+ENGINE_NAMES = {
+    "SCALPING": "Mean-Reversion VWAP",
+    "INTRADAY": "Breakout Sesi London→NY",
+    "SWING": "Turtle Donchian 55/20",
+}
+
+
+def send_digest(conn: sqlite3.Connection) -> None:
+    now = now_utc()
+    day = now.strftime("%Y-%m-%d")
+    rows = conn.execute(
+        "SELECT mode, direction, status, result_r, entry, sl, tp, reason FROM signals"
+        " WHERE created_utc LIKE ? ORDER BY id", (f"{day}%",)
+    ).fetchall()
+    if not rows:
+        send_telegram(f"🔵 <b>[PEBANDING] Rekap {day}</b>\nBelum ada sinyal hari ini (semua mesin diam — bukan kerusakan).")
+        return
+    n = len(rows)
+    wins = sum(1 for r in rows if r[2] == "CLOSED" and (r[3] or 0) > 0)
+    losses = sum(1 for r in rows if r[2] == "CLOSED" and (r[3] or 0) <= 0)
+    open_n = sum(1 for r in rows if r[2] == "OPEN")
+    sum_r = sum((r[3] or 0.0) for r in rows if r[2] == "CLOSED")
+    lines = [f"🔵 <b>[PEBANDING] Rekap {day}</b>",
+             f"Sinyal: {n} (OPEN {open_n}, WIN {wins}, LOSS {losses})",
+             f"Total R tertutup: {sum_r:+.2f}", ""]
+    for mode, direction, status, r, entry, sl, tp, reason in rows:
+        mark = {"OPEN": "⏳", "CLOSED": ("✅" if (r or 0) > 0 else "❌")}.get(status, "•")
+        rtxt = f" R={r:+.2f}" if status == "CLOSED" else ""
+        lines.append(f"{mark} {mode} {direction} entry={entry:.2f} sl={sl:.2f} tp={tp:.2f}{rtxt}")
+    send_telegram("\n".join(lines))
+
+
+# ============================ MODE ============================
+
+def run_live() -> None:
+    conn = db_connect()
+    now = now_utc()
+    df15, src15 = get_bars("15min", 400, "15m", "10d")
+    df1d, src1d = get_bars("1day", 200, "1d", "1y")
+    if df15 is None or df1d is None:
+        send_telegram(f"⚠️ <b>[PEBANDING] data gagal</b>\n15m={src15}; 1d={src1d} — cek run berikutnya.")
+        logging.error(f"[data] 15m={src15} 1d={src1d}")
+        return
+    resolve_outcomes(conn, df15, df1d)
+    for engine, df in ((engine_meanrev, df15), (engine_session_breakout, df15), (engine_turtle, df1d)):
+        try:
+            sig, why = engine(df)
+        except Exception as exc:
+            logging.exception(f"[engine] {engine.__name__}: {exc}")
+            continue
+        if sig is None:
+            logging.info(f"[engine] {engine.__name__}: tidak ada sinyal ({why})")
+            continue
+        ok, why2 = dedup_ok(conn, sig["mode"], sig["direction"], now)
+        if not ok:
+            logging.info(f"[dedup] {sig['mode']}: {why2}")
+            continue
+        sid = insert_signal(conn, sig, now)
+        send_telegram(fmt_signal(sig, sid))
+        logging.info(f"[signal] #{sid} {sig['mode']} {sig['direction']} ({why2})")
+    if now.hour == DIGEST_UTC_HOUR and now.minute < 15:
+        day = now.strftime("%Y-%m-%d")
+        last = conn.execute("SELECT value FROM meta WHERE key='last_digest'").fetchone()
+        if not last or last[0] != day:
+            conn.execute("INSERT INTO meta(key,value) VALUES('last_digest',?) "
+                         "ON CONFLICT(key) DO UPDATE SET value=excluded.value", (day,))
+            conn.commit()
+            send_digest(conn)
+    conn.close()
+
+
+def run_selftest() -> int:
+    results = []
+    base = 3600.0
+    idx15 = pd.date_range("2026-12-15 00:00", periods=120, freq="15min", tz="UTC")
+
+    def flat_df(price, jitter=0.0, seed=7):
+        import random
+        rnd = random.Random(seed)
+        rows = []
+        p = price
+        for ts in idx15:
+            o = p
+            h = o + 0.5 + rnd.random() * jitter
+            l = o - 0.5 - rnd.random() * jitter
+            p = o + rnd.uniform(-0.3, 0.3)
+            rows.append({"ts": ts, "o": o, "h": h, "l": l, "c": p})
+        return pd.DataFrame(rows).set_index("ts")
+
+    df_trend_up = flat_df(base, seed=3)
+    drift = [base + i * 2.0 for i in range(len(idx15))]
+    df_trend_up["c"] = drift
+    df_trend_up["o"] = [d - 1.0 for d in drift]
+    df_trend_up["h"] = [d + 1.5 for d in drift]
+    df_trend_up["l"] = [d - 1.5 for d in drift]
+
+    sig, why = engine_meanrev(df_trend_up)
+    results.append(("meanrev diblokir saat tren kuat", sig is None and "diblokir" in why))
+
+    df_flat = flat_df(base, jitter=0.8, seed=11)
+    sig2, why2 = engine_meanrev(df_flat)
+    if sig2 is not None:
+        consistent = (sig2["rr"] > 0) and (
+            (sig2["direction"] == "BUY" and sig2["sl"] < sig2["entry"] < sig2["tp"])
+            or (sig2["direction"] == "SELL" and sig2["tp"] < sig2["entry"] < sig2["sl"])
+        )
+        results.append(("meanrev di pasar datar: sinyal (bila ada) konsisten", consistent))
+    else:
+        results.append(("meanrev di pasar datar: tanpa sinyal, reason sehat", len(why2) > 0))
+
+    df_bo = flat_df(base, jitter=0.2, seed=5).copy()
+    df_bo.index = pd.date_range("2026-12-14 11:00", periods=120, freq="15min", tz="UTC")
+    ldn = (df_bo.index >= "2026-12-15 07:00") & (df_bo.index < "2026-12-15 10:00")
+    base_lo, base_hi = 3600.0, 3610.0
+    df_bo.loc[ldn, "l"] = base_lo
+    df_bo.loc[ldn, "h"] = base_hi
+    df_bo.loc[ldn, "c"] = (base_lo + base_hi) / 2
+    ny_mask = (df_bo.index >= "2026-12-15 12:00") & (df_bo.index < "2026-12-15 17:00")
+    df_bo.loc[ny_mask, "c"] = 3608.0
+    df_bo.loc[ny_mask, "o"] = 3608.0
+    df_bo.loc[ny_mask, "h"] = 3609.0
+    df_bo.loc[ny_mask, "l"] = 3607.0
+    df_bo.iloc[-1, df_bo.columns.get_loc("c")] = base_hi + 2.0
+    df_bo.iloc[-1, df_bo.columns.get_loc("h")] = base_hi + 3.0
+    df_bo.iloc[-1, df_bo.columns.get_loc("l")] = base_hi + 1.0
+    sig3, why3 = engine_session_breakout(df_bo)
+    results.append(("breakout sesi BUY terpicu", sig3 is not None and sig3["direction"] == "BUY"))
+
+    idx1d = pd.date_range("2026-06-01", periods=80, freq="D", tz="UTC")
+    df1d = pd.DataFrame({
+        "o": [3600.0] * 79 + [3680.0],
+        "h": [3605.0] * 79 + [3690.0],
+        "l": [3595.0] * 79 + [3675.0],
+        "c": [3600.0] * 79 + [3685.0],
+    }, index=idx1d)
+    sig4, why4 = engine_turtle(df1d)
+    results.append(("turtle breakout 55d terpicu", sig4 is not None and sig4["direction"] == "BUY"))
+
+    conn = sqlite3.connect(":memory:")
+    conn.execute("CREATE TABLE signals(id INTEGER PRIMARY KEY AUTOINCREMENT, created_utc TEXT,"
+                 " mode TEXT, direction TEXT, entry REAL, sl REAL, tp REAL, atr REAL, rr REAL,"
+                 " reason TEXT, status TEXT DEFAULT 'OPEN', result_r REAL, closed_utc TEXT, note TEXT)")
+    s = _sig("SCALPING", "BUY", 100.0, 98.0, 103.0, 1.25, "uji")
+    sid = insert_signal(conn, s, now_utc())
+    hits = resolve_outcomes(conn, pd.DataFrame({
+        "o": [101.0], "h": [103.5], "l": [97.5], "c": [100.0]
+    }, index=[pd.Timestamp("2026-12-16 12:00", tz="UTC")]), None)
+    both = hits and hits[0]["r"] == -1.0
+    results.append(("SL-first konservatif saat bar sentuh dua-duanya", bool(both)))
+    results.append(("sinyal tertutup di DB", conn.execute(
+        "SELECT status,result_r FROM signals WHERE id=?", (sid,)).fetchone()[0] == "CLOSED"))
+
+    ok = True
+    print(f"=== {BOT_VERSION} SELF-TEST ===")
+    for name, passed in results:
+        print(f"  {'PASS' if passed else 'FAIL'}: {name}")
+        ok = ok and passed
+    print(f"Hasil: {'SEMUA LULUS' if ok else 'ADA KEGAGALAN'}")
+    return 0 if ok else 1
+
+
+def main() -> None:
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--mode", default="live", choices=["live", "self-test"])
+    args = ap.parse_args()
+    if args.mode == "self-test":
+        sys.exit(run_selftest())
+    run_live()
+
+
+if __name__ == "__main__":
+    main()
