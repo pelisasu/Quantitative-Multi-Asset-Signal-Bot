@@ -26,11 +26,13 @@ N_FOLDS = 5
 
 
 def fred_series(fid: str, tries: int = 4) -> pd.Series:
-    """FRED kadang lambat -> retry keras dgn backoff (terbukti: run pertama timeout)."""
+    """FRED kadang lambat -> retry keras + 2 varian URL (dgn/tanpa cosd)."""
     import time
-    url = f"https://fred.stlouisfed.org/graph/fredgraph.csv?id={fid}&cosd=2006-01-01"
+    urls = [f"https://fred.stlouisfed.org/graph/fredgraph.csv?id={fid}&cosd=2006-01-01",
+            f"https://fred.stlouisfed.org/graph/fredgraph.csv?id={fid}"]
     last = None
     for i in range(tries):
+        url = urls[i % len(urls)]
         try:
             raw = urllib.request.urlopen(urllib.request.Request(
                 url, headers={"User-Agent": "R31"}), timeout=150).read().decode()
@@ -41,7 +43,8 @@ def fred_series(fid: str, tries: int = 4) -> pd.Series:
             return s.sort_index()
         except Exception as e:  # noqa: BLE001
             last = e
-            logging.warning("FRED %s percobaan %d gagal: %s", fid, i + 1, e)
+            logging.warning("FRED %s percobaan %d (%s) gagal: %s", fid, i + 1,
+                            "cosd" if "cosd" in url else "plain", e)
             time.sleep(10)
     raise last if last else RuntimeError("FRED gagal")
 
