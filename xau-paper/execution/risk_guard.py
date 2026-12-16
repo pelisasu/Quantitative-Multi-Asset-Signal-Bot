@@ -58,14 +58,10 @@ class RiskGuard:
         """→ (bool, alasan). Memeriksa kill-switch, sesi per gaya, rollover, spread."""
         if self.halted:
             return False, f"HALTED_{self.halt_reason}"
-        m = _minutes(ts)
-        if (ROLLOVER_WINDOW[0] <= m <= ROLLOVER_WINDOW[1]) and self.style != "swing":
-            return False, "ROLLOVER_SPIKE"
-        if spread_now > self.max_spread_usd and self.style != "swing":
-            return False, "SPREAD_WIDE"
-        if ts.weekday() >= 5:
-            return False, "WEEKEND"
         if equity is not None:
+            if not math.isfinite(equity) or equity <= 0:
+                self.halted, self.halt_reason = True, "INVALID_EQUITY"
+                return False, "KILL_INVALID_EQUITY"
             if equity <= self.peak * (1 - self.max_dd):
                 self.halted, self.halt_reason = True, "MAX_DD"
                 return False, "KILL_MAX_DD"
@@ -75,6 +71,13 @@ class RiskGuard:
             if equity <= self.day_start * (1 - self.daily_loss_limit):
                 self.halted, self.halt_reason = True, "DAILY_LOSS"
                 return False, "KILL_DAILY"
+        m = _minutes(ts)
+        if (ROLLOVER_WINDOW[0] <= m <= ROLLOVER_WINDOW[1]) and self.style != "swing":
+            return False, "ROLLOVER_SPIKE"
+        if spread_now > self.max_spread_usd and self.style != "swing":
+            return False, "SPREAD_WIDE"
+        if ts.weekday() >= 5:
+            return False, "WEEKEND"
         if self.style == "scalping":
             ok = any((a * 60 + b) <= m < (c * 60 + d) for (a, b), (c, d) in SCALPING_SESSIONS)
             return (ok, "" if ok else "OUT_OF_SESSION")

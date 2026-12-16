@@ -17,6 +17,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from datetime import date
+import math
 from typing import List, Optional
 
 from ..config import SentinelConfig
@@ -111,6 +112,10 @@ class RiskEngine:
             return RiskDecision(False, "rejected: direction must be 'long' or 'short'")
         if sl is None:
             return RiskDecision(False, "rejected: hard stop-loss is MANDATORY (guardrail #5)")
+        if not all(isinstance(v, (int, float)) and math.isfinite(v) and v > 0 for v in (entry, sl, equity)):
+            return RiskDecision(False, "rejected: entry, stop and equity must be finite positive numbers")
+        if price_now is not None and (not math.isfinite(price_now) or price_now <= 0):
+            return RiskDecision(False, "rejected: current price must be finite and positive")
         if direction == "long" and sl >= entry:
             return RiskDecision(False, "rejected: long SL must be below entry")
         if direction == "short" and sl <= entry:

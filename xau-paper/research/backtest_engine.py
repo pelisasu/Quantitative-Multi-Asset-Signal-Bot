@@ -68,7 +68,7 @@ def _exit_price(side: int, open_px: float, sl: float, tp: float, high: float, lo
                 return open_px - slippage, "SL_gap"
             return sl - slippage, "SL"
         if tp_hit:
-            return min(open_px, tp) - slippage, "TP"  # gap di atas TP → tetap diisi di TP (konservatif)
+            return tp - slippage, "TP"  # gap di atas TP → tetap diisi di TP (konservatif)
     else:
         sl_hit = high >= sl
         tp_hit = (tp > 0) and (low <= tp)
@@ -77,7 +77,7 @@ def _exit_price(side: int, open_px: float, sl: float, tp: float, high: float, lo
                 return open_px + slippage, "SL_gap"
             return sl + slippage, "SL"
         if tp_hit:
-            return max(open_px, tp) + slippage, "TP"
+            return tp + slippage, "TP"
     return None, ""
 
 
@@ -117,7 +117,7 @@ def run_backtest(
     halted = False
 
     def _spread(tsx, stress):
-        return spread_at(tsx, stress) * cost.spread_stress
+        return spread_at(tsx, stress)
 
     def _close_pos(i, px, reason):
         nonlocal equity, pos
@@ -142,29 +142,44 @@ def run_backtest(
         })
         pos = None
 
+    def _marked_equity(i, bid):
+        if pos is None:
+            return equity
+        quote = bid + (_spread(ts[i], cost.spread_stress) if pos.side < 0 else 0.0)
+        exit_px = quote - pos.side * SLIPPAGE * cost.spread_stress
+        unreal = (exit_px - pos.entry_px) * CONTRACT_OZ * pos.lots * pos.side
+        commission = 2 * COMMISSION_PER_LOT_SIDE * pos.lots
+        swap = swap_cost(pos.lots, pos.side, pos.nights, pos.wednesdays) * cost.swap_stress if style == "swing" else 0.0
+        return equity + unreal - commission + swap
+
     for i in range(1, n):
         t = ts[i]
+        had_position = pos is not None
+        open_equity = _marked_equity(i, o[i])
         # ---------- kelola hari & kill-switch ----------
         if t.date() != cur_day:
             cur_day = t.date()
-            day_start_eq = equity
-        peak_now = max(res.peak, equity)
+            day_start_eq = open_equity
+        peak_now = max(res.peak, open_equity)
         res.peak = peak_now
-        if not halted and (equity <= peak_now * (1 - max_dd_kill) or equity <= day_start_eq * (1 - daily_loss_limit)):
+        if not halted and (open_equity <= peak_now * (1 - max_dd_kill) or open_equity <= day_start_eq * (1 - daily_loss_limit)):
             halted = True
-            res.kill_reason = "MAX_DD" if equity <= peak_now * (1 - max_dd_kill) else "DAILY_LOSS"
+            res.kill_reason = "MAX_DD" if open_equity <= peak_now * (1 - max_dd_kill) else "DAILY_LOSS"
             if pos is not None:
-                _close_pos(i, o[i] - _spread(t, cost.spread_stress) / 2 * pos.side, "KILL")
+                quote = o[i] + (_spread(t, cost.spread_stress) if pos.side < 0 else 0.0)
+                _close_pos(i, quote - pos.side * SLIPPAGE * cost.spread_stress, "KILL")
 
         def _check_exit(i, pos):
             """Cek SL/TP/force-close pada bar i (konservatif)."""
-            px, reason = _exit_price(pos.side, o[i], pos.sl, pos.tp, h[i], l[i], t, cost.spread_stress)
+            shift = _spread(t, cost.spread_stress) if pos.side < 0 else 0.0
+            if style == "intraday" and t.hour * 60 + t.minute >= 21 * 60 + 30:
+                _close_pos(i, o[i] + shift - pos.side * SLIPPAGE * cost.spread_stress, "EOD")
+                return True
+            px, reason = _exit_price(pos.side, o[i] + shift, pos.sl, pos.tp,
+                                     h[i] + shift, l[i] + shift, t, cost.spread_stress)
             if px is None:
-                m = t.hour * 60 + t.minute
-                if style == "intraday" and m >= 21 * 60 + 30:
-                    px, reason = o[i], "EOD"  # force-close 21:30 UTC
-                elif style == "swing" and (t - pos.entry_ts).days >= 30:
-                    px, reason = o[i], "TIME30D"
+                if style == "swing" and (t - pos.entry_ts).days >= 30:
+                    px, reason = o[i] + shift - pos.side * SLIPPAGE * cost.spread_stress, "TIME30D"
             if px is not None:
                 _close_pos(i, px, reason)
                 return True
@@ -181,54 +196,63 @@ def run_backtest(
                     pos.low_water = min(pos.low_water, l[i - 1])
                     pos.sl = min(pos.sl, pos.low_water + trailing_atr * atr_arr[i - 1])
             # swap harian untuk swing (dibebankan pukul 22:00 UTC; Rabu triple)
-            if style == "swing" and t.hour == 22:
-                pos.nights += 1
-                if t.weekday() == 2:
-                    pos.wednesdays += 1
+            if style == "swing":
+                for day in pd.date_range(ts[i - 1].normalize(), t.normalize(), freq="D"):
+                    rollover = day + pd.Timedelta(hours=22)
+                    if ts[i - 1] < rollover <= t and rollover.weekday() < 5:
+                        pos.nights += 1
+                        if rollover.weekday() == 2:
+                            pos.wednesdays += 1
 
             _check_exit(i, pos)
 
         # ---------- entry baru (sinyal bar i-1) ----------
-        if pos is None and not halted:
+        if not had_position and pos is None and not halted:
             m = t.hour * 60 + t.minute
             in_rollover = (21 * 60 + 55) <= m <= (23 * 60 + 5)
             go_long = long_sig[i - 1] and not in_rollover
-            go_short = short_sig[i - 1] and not in_rollover and style != "intraday"  # intraday: long-only? tidak — boleh dua arah
+            go_short = short_sig[i - 1] and not in_rollover
             if go_long or go_short:
                 side = 1 if go_long else -1
                 dist = sl_d[i - 1]
                 if not (dist > 0) or not math.isfinite(dist):
                     continue
-                lots = math.floor((equity * risk_pct) / (dist * CONTRACT_OZ) / 0.01) * 0.01
+                risk_dist = dist + SLIPPAGE * cost.spread_stress + 2 * COMMISSION_PER_LOT_SIDE / CONTRACT_OZ
+                lots = math.floor((equity * risk_pct) / (risk_dist * CONTRACT_OZ) / 0.01) * 0.01
                 if lots < MIN_LOT:
                     res.rejected += 1
                     if min_capital_log is not None:
-                        min_capital_log.append(dist)
+                        min_capital_log.append(risk_dist)
                     continue
                 sprd = _spread(t, cost.spread_stress)
                 slip = SLIPPAGE * cost.spread_stress
-                entry_px = o[i] + side * (sprd / 2 + slip)  # bayar ask utk long
+                entry_px = o[i] + (sprd if side > 0 else 0.0) + side * slip
                 # komisi round-turn dibebankan penuh saat exit (lihat _close_pos);
                 # tidak dipotong di sini agar tidak double-count (audit v4).
                 tp = entry_px + side * tp_d[i - 1] if tp_d[i - 1] > 0 else 0.0
                 pos = Position(side=side, lots=lots, entry_px=entry_px,
                                sl=entry_px - side * dist, tp=tp, entry_ts=t,
                                high_water=entry_px, low_water=entry_px,
-                               entry_cost=(sprd / 2 + slip) * CONTRACT_OZ * lots)
+                               entry_cost=(sprd + slip) * CONTRACT_OZ * lots)
                 # v2 (audit-ditemukan): SL/TP WAJIB dicek juga pada bar entry —
                 # kalau tidak, simulator terlalu optimis (menghilangkan gerakan
                 # merugikan di bar masuk).
                 _check_exit(i, pos)
 
         # ---------- mark-to-market ----------
-        if pos is not None:
-            unreal = (c[i] - pos.entry_px) * CONTRACT_OZ * pos.lots * pos.side
-        else:
-            unreal = 0.0
+        marked = _marked_equity(i, c[i])
+        res.peak = max(res.peak, marked)
+        if not halted and (marked <= res.peak * (1 - max_dd_kill) or marked <= day_start_eq * (1 - daily_loss_limit)):
+            halted = True
+            res.kill_reason = "MAX_DD" if marked <= res.peak * (1 - max_dd_kill) else "DAILY_LOSS"
+            if pos is not None:
+                quote = c[i] + (_spread(t, cost.spread_stress) if pos.side < 0 else 0.0)
+                _close_pos(i, quote - pos.side * SLIPPAGE * cost.spread_stress, "KILL")
         res.equity = equity  # update terakhir (bukan full curve utk hemat memori)
 
     if pos is not None:  # akhir data → tutup di close terakhir (jujur)
-        _close_pos(n - 1, c[n - 1] - _spread(ts[n - 1], cost.spread_stress) / 2 * pos.side, "END_DATA")
+        quote = c[n - 1] + (_spread(ts[n - 1], cost.spread_stress) if pos.side < 0 else 0.0)
+        _close_pos(n - 1, quote - pos.side * SLIPPAGE * cost.spread_stress, "END_DATA")
 
     # kurva ekuitas sederhana utk metrik: mulai capital0 + kumulatif PnL trade
     pnls = [tr["pnl"] for tr in res.trades]

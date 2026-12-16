@@ -94,12 +94,12 @@ def run_backtest(
             exit_px = None
             if d == "long":
                 if l <= open_pos["sl"]:
-                    exit_px = open_pos["sl"]
+                    exit_px = min(o, open_pos["sl"])
                 elif h >= open_pos["tp"]:
                     exit_px = open_pos["tp"]
             else:
                 if h >= open_pos["sl"]:
-                    exit_px = open_pos["sl"]
+                    exit_px = max(o, open_pos["sl"])
                 elif l <= open_pos["tp"]:
                     exit_px = open_pos["tp"]
             if exit_px is None and bars_held >= p.max_hold_bars:
@@ -155,7 +155,22 @@ def run_backtest(
             "direction": sig.direction, "entry": fill, "sl": sig.sl, "tp": tp,
             "units": units, "risk_usd": dec.risk_usd, "entry_j": i,
         }
-        i += 1
+        # Revisit this candle to evaluate the new position's SL/TP immediately.
+        # The open fill occurs before its high/low; stop wins if both are hit.
+        continue
+
+    if open_pos is not None:
+        # Close the remaining position at the last observable close, with costs.
+        ex = friction.exit_price(open_pos["direction"], float(df["Close"].iloc[-1]))
+        sign = 1.0 if open_pos["direction"] == "long" else -1.0
+        pnl = (ex - open_pos["entry"]) * open_pos["units"] * sign
+        pnl -= (open_pos["entry"] + ex) * open_pos["units"] * (friction.taker_fee_bps / 10000.0)
+        equity += pnl
+        res.max_dd = max(res.max_dd, (peak - equity) / max(peak, 1e-9))
+        res.trades_r.append(pnl / max(open_pos["risk_usd"], 1e-9))
+        res.n_trades += 1
+        res.wins += 1 if pnl > 0 else 0
+        eng.register_close(0)
 
     res.equity_final = equity
     res.avg_r = sum(res.trades_r) / len(res.trades_r) if res.trades_r else 0.0

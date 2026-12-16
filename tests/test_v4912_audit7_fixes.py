@@ -139,8 +139,10 @@ def test_claim4_retry_fresh_bar_close_survives_old_exec_ts():
          (now - timedelta(minutes=5)).strftime("%Y-%m-%dT%H:%M:%SZ"),
          "XAUUSD", "SWING", "msg"),
     )
+    conn.execute("UPDATE signals SET entry=100, sl=95, direction='BUY'")
     with patch.object(bot, "TELEGRAM_BOT_TOKEN", "t"), patch.object(bot, "TELEGRAM_CHAT_ID", "c"), \
          patch.object(bot, "_notify_all", return_value=(True, False)) as nf, \
+         patch.object(bot, "fetch_live_microstructure", return_value={"price": 100.0}), \
          patch.object(bot, "news_blackout", return_value=False), \
          patch.object(bot, "rollover_blackout", return_value=False):
         bot.retry_pending_notifications(conn)
