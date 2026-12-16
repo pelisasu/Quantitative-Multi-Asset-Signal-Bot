@@ -87,7 +87,6 @@ jobs:
         with:
           path: |
             trading_signals_v4_2.db
-            calibrated_params_v4_2.json
             committee_params_v1.json
           key: bot-state-${{ github.ref_name }}-${{ github.run_id }}
           restore-keys: |
@@ -100,11 +99,18 @@ jobs:
           STATE_REF=$(git ls-remote --heads origin refs/heads/state-data)
           if [ -n "$STATE_REF" ]; then
             git fetch --depth=1 origin state-data:refs/remotes/origin/state-data
-            for f in trading_signals_v4_2.db calibrated_params_v4_2.json committee_params_v1.json; do
+            for f in trading_signals_v4_2.db committee_params_v1.json; do
               if [ ! -f "$f" ] && git cat-file -e "origin/state-data:$f" 2>/dev/null; then
                 git show "origin/state-data:$f" > "$f"
               fi
             done
+            # v4.9.21 (RN-040): file kalibrasi WAJIB selalu di-refresh dari state-data
+            # (sumber kebenaran = audit). Dulu hanya diambil bila tidak ada di cache,
+            # sehingga kalibrasi segar hasil audit bisa tertimpa balik oleh cache basi
+            # run sebelumnya (insiden black-out "kalibrasi kedaluwarsa" 2026-12-16).
+            if git cat-file -e "origin/state-data:calibrated_params_v4_2.json" 2>/dev/null; then
+              git show "origin/state-data:calibrated_params_v4_2.json" > calibrated_params_v4_2.json
+            fi
           else
             echo "state-data branch not present yet (first run)"
           fi
@@ -181,7 +187,6 @@ jobs:
         with:
           path: |
             trading_signals_v4_2.db
-            calibrated_params_v4_2.json
             committee_params_v1.json
           key: bot-state-${{ github.ref_name }}-${{ github.run_id }}
 
@@ -189,7 +194,11 @@ jobs:
         if: always() && github.event_name != 'pull_request'
         run: |
           set -euo pipefail
-          FILES="trading_signals_v4_2.db calibrated_params_v4_2.json committee_params_v1.json latest_signals.json"
+          # v4.9.21 (RN-040): calibrated_params TIDAK di-persist oleh run live —
+          # satu-satunya penulisnya audit (bot_audit.yml). Dulu file basi dari cache
+          # run live menimpa kalibrasi segar hasil audit di state-data <=40 detik
+          # setelah audit push (race condition, lihat RN-040).
+          FILES="trading_signals_v4_2.db committee_params_v1.json latest_signals.json"
           FOUND=0
           for f in $FILES; do [ -f "$f" ] && FOUND=1; done
           if [ "$FOUND" = "0" ]; then echo "no state files to persist"; exit 0; fi

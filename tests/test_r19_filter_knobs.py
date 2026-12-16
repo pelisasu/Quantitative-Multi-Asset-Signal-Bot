@@ -142,7 +142,7 @@ class TestR19FilterKnobs(unittest.TestCase):
 
     def test_version_bumped(self):
         _base = bot.BOT_VERSION.lstrip("v").split("-")[0]  # v4.9.16: versi ber-suffix
-        self.assertEqual(tuple(int(x) for x in _base.split(".")), (4, 9, 20))
+        self.assertEqual(tuple(int(x) for x in _base.split(".")), (4, 9, 21))
 
 
 if __name__ == "__main__":

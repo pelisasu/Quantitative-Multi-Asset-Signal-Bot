@@ -925,7 +925,7 @@ class V486ForensicAuditTests(unittest.TestCase):
         # v4.9.12: bandingkan numerik (leksikal rusak sejak v4.9.10)
         # v4.9.16: versi ber-suffix ("v4.9.16-XAU-NAS") — bandingkan bagian numerik.
         _base = bot.BOT_VERSION.lstrip("v").split("-")[0]
-        self.assertEqual(tuple(int(x) for x in _base.split(".")), (4, 9, 20))
+        self.assertEqual(tuple(int(x) for x in _base.split(".")), (4, 9, 21))
 
     def test_news_cache_write_back_to_state_db(self):
         # v4.8.7 (adopsi hardening): fetch sukses -> kaliber ditulis ke state DB,
