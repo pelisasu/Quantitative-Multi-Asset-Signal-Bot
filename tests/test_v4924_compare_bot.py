@@ -1,0 +1,175 @@
+"""v4.9.24 (RN-043) — bot pebanding XAUUSD independen + kontrak workflow.
+
+Permintaan pemilik: bot pembanding khusus XAUUSD (SCALPING/INTRADAY/SWING)
+dgn metode yang BERBEDA dari bot utama, otomatis penuh ke Telegram. Kontrak:
+1. compare_bot.py: 3 mesin independen (mean-reversion, breakout sesi, turtle)
+   — bukan keluarga skor komposit/WF+MC milik bot utama.
+2. compare_bot.yml: cron 6 slot + concurrency compare-pipeline + persist ke
+   branch compare-state (tidak menyentuh state-data milik bot utama).
+3. signal_bot.yml: piggyback keep-alive (dispatch bila run terakhir > 12 menit).
+4. Self-test bawaan wajib lulus tanpa jaringan (data sintetis deterministik).
+"""
+
+import os
+import subprocess
+import sys
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+
+import pandas as pd  # noqa: E402
+
+import compare_bot as cb  # noqa: E402
+
+
+def _synth_15m(n=120, start="2026-12-14 11:00", price=3600.0, jitter=0.2, seed=5):
+    import random
+    rnd = random.Random(seed)
+    idx = pd.date_range(start, periods=n, freq="15min", tz="UTC")
+    rows, p = [], price
+    for ts in idx:
+        o = p
+        h = o + 0.5 + rnd.random() * jitter
+        l = o - 0.5 - rnd.random() * jitter
+        p = o + rnd.uniform(-0.3, 0.3)
+        rows.append({"ts": ts, "o": o, "h": h, "l": l, "c": p})
+    return pd.DataFrame(rows).set_index("ts")
+
+
+class TestIndicators(unittest.TestCase):
+    def test_atr_positive_and_finite(self):
+        df = _synth_15m()
+        a = cb.atr_series(df, 14)
+        self.assertTrue(a.iloc[-1] > 0)
+
+    def test_rsi_bounds(self):
+        df = _synth_15m(n=60)
+        r = cb.rsi_series(df["c"], 2)
+        self.assertTrue(((r >= 0) & (r <= 100)).all())
+
+    def test_slope_tstat_strong_trend_is_large(self):
+        idx = pd.date_range("2026-01-01", periods=60, freq="15min", tz="UTC")
+        up = pd.Series([3600.0 + i * 3.0 for i in range(60)], index=idx)
+        self.assertGreater(abs(cb.slope_tstat(up, 50)), SLOPE_T if (SLOPE_T := 10.0) else 10.0)
+
+
+class TestEngines(unittest.TestCase):
+    def test_meanrev_blocked_in_strong_trend(self):
+        df = _synth_15m()
+        drift = [3600.0 + i * 2.0 for i in range(len(df))]
+        df["c"], df["o"] = drift, [d - 1.0 for d in drift]
+        df["h"], df["l"] = [d + 1.5 for d in drift], [d - 1.5 for d in drift]
+        sig, why = cb.engine_meanrev(df)
+        self.assertIsNone(sig)
+        self.assertIn("diblokir", why)
+
+    def test_turtle_fires_on_55d_breakout(self):
+        idx = pd.date_range("2026-06-01", periods=80, freq="D", tz="UTC")
+        df = pd.DataFrame({
+            "o": [3600.0] * 79 + [3680.0], "h": [3605.0] * 79 + [3690.0],
+            "l": [3595.0] * 79 + [3675.0], "c": [3600.0] * 79 + [3685.0],
+        }, index=idx)
+        sig, _ = cb.engine_turtle(df)
+        self.assertIsNotNone(sig)
+        self.assertEqual(sig["direction"], "BUY")
+        self.assertLess(sig["sl"], sig["entry"])
+        self.assertGreater(sig["tp"], sig["entry"])
+
+    def test_turtle_silent_inside_channel(self):
+        idx = pd.date_range("2026-06-01", periods=80, freq="D", tz="UTC")
+        df = pd.DataFrame({
+            "o": [3600.0] * 80, "h": [3605.0] * 80,
+            "l": [3595.0] * 80, "c": [3600.0] * 80,
+        }, index=idx)
+        sig, why = cb.engine_turtle(df)
+        self.assertIsNone(sig)
+        self.assertIn("kanal", why)
+
+    def test_session_breakout_buy(self):
+        df = _synth_15m()
+        ldn = (df.index >= "2026-12-15 07:00") & (df.index < "2026-12-15 10:00")
+        df.loc[ldn, "l"], df.loc[ldn, "h"], df.loc[ldn, "c"] = 3600.0, 3610.0, 3605.0
+        ny = (df.index >= "2026-12-15 12:00") & (df.index < "2026-12-15 17:00")
+        df.loc[ny, ["o", "h", "l", "c"]] = [3608.0, 3609.0, 3607.0, 3608.0]
+        df.iloc[-1, df.columns.get_loc("c")] = 3612.0
+        df.iloc[-1, df.columns.get_loc("h")] = 3613.0
+        df.iloc[-1, df.columns.get_loc("l")] = 3611.0
+        sig, why = cb.engine_session_breakout(df)
+        self.assertIsNotNone(sig, why)
+        self.assertEqual(sig["direction"], "BUY")
+
+    def test_session_breakout_outside_window(self):
+        df = _synth_15m()
+        sig, why = cb.engine_session_breakout(df)
+        self.assertIsNone(sig)
+
+
+class TestOutcomeRules(unittest.TestCase):
+    def _mem_conn(self):
+        import sqlite3
+        conn = sqlite3.connect(":memory:")
+        conn.execute(
+            "CREATE TABLE signals(id INTEGER PRIMARY KEY AUTOINCREMENT, created_utc TEXT,"
+            " mode TEXT, direction TEXT, entry REAL, sl REAL, tp REAL, atr REAL, rr REAL,"
+            " reason TEXT, status TEXT DEFAULT 'OPEN', result_r REAL, closed_utc TEXT, note TEXT)"
+        )
+        return conn
+
+    def test_sl_first_when_both_hit_same_bar(self):
+        conn = self._mem_conn()
+        s = cb._sig("SCALPING", "BUY", 100.0, 98.0, 103.0, 1.25, "uji")
+        sid = cb.insert_signal(conn, s, cb.now_utc())
+        bar = pd.DataFrame(
+            {"o": [101.0], "h": [103.5], "l": [97.5], "c": [100.0]},
+            index=[pd.Timestamp("2026-12-16 12:00", tz="UTC")],
+        )
+        hits = cb.resolve_outcomes(conn, bar, None)
+        self.assertEqual(hits[0]["r"], -1.0)
+        self.assertEqual(conn.execute("SELECT status FROM signals WHERE id=?", (sid,)).fetchone()[0], "CLOSED")
+
+    def test_tp_hit_gives_positive_r(self):
+        conn = self._mem_conn()
+        s = cb._sig("SCALPING", "BUY", 100.0, 98.0, 103.0, 1.25, "uji")
+        cb.insert_signal(conn, s, cb.now_utc())
+        bar = pd.DataFrame(
+            {"o": [101.0], "h": [103.2], "l": [100.5], "c": [103.0]},
+            index=[pd.Timestamp("2026-12-16 12:00", tz="UTC")],
+        )
+        hits = cb.resolve_outcomes(conn, bar, None)
+        self.assertAlmostEqual(hits[0]["r"], 1.5, places=2)
+
+
+class TestSelfTestAndWorkflow(unittest.TestCase):
+    def test_builtin_selftest_passes(self):
+        proc = subprocess.run(
+            [sys.executable, str(ROOT / "compare_bot.py"), "--mode", "self-test"],
+            capture_output=True, text=True, timeout=180, cwd=str(ROOT),
+        )
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertIn("SEMUA LULUS", proc.stdout)
+
+    def test_workflow_contract(self):
+        wf = (ROOT / ".github" / "workflows" / "compare_bot.yml").read_text(encoding="utf-8")
+        self.assertIn("concurrency:", wf)
+        self.assertIn("compare-pipeline", wf)
+        self.assertIn("compare-state", wf)
+        self.assertIn("compare_bot.py --mode live", wf)
+        main_wf = (ROOT / ".github" / "workflows" / "signal_bot.yml").read_text(encoding="utf-8")
+        self.assertIn("compare_bot.yml/dispatches", main_wf)
+        self.assertIn("-lt 720", main_wf)
+        self.assertIn("Trigger Compare Bot piggyback", main_wf)
+
+    def test_methods_differ_from_main_bot(self):
+        src = (ROOT / "compare_bot.py").read_text(encoding="utf-8")
+        for engine in ("engine_meanrev", "engine_session_breakout", "engine_turtle"):
+            self.assertIn(engine, src)
+        self.assertNotIn("import bot", src)
+        self.assertNotIn("sklearn", src)
+        self.assertNotIn("run_calibration", src)
+        self.assertNotIn("committee", src.lower())
+
+
+if __name__ == "__main__":
+    unittest.main()
