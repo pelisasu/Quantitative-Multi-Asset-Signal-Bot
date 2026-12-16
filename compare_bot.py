@@ -572,7 +572,7 @@ def run_selftest() -> int:
     sid = insert_signal(conn, s, now_utc())
     hits = resolve_outcomes(conn, pd.DataFrame({
         "o": [101.0], "h": [103.5], "l": [97.5], "c": [100.0]
-    }, index=[pd.Timestamp("2026-12-16 12:00", tz="UTC")]), None)
+    }, index=[pd.Timestamp(now_utc() + timedelta(hours=1))]), None)
     both = hits and hits[0]["r"] == -1.0
     results.append(("SL-first konservatif saat bar sentuh dua-duanya", bool(both)))
     results.append(("sinyal tertutup di DB", conn.execute(
