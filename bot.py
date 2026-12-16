@@ -1211,7 +1211,7 @@ def _finalize_xau_entry_df(
     if df_ent is not None and instrument == "XAUUSD" and src.get("type") in ("paxg", "kraken", "coinbase"):
         # FIX #3b: buang bar sepi akhir pekan (CME XAU tutup) agar indikator/backtest tidak terdistorsi
         _ny_idx = df_ent.index.tz_convert(NY_TZ)
-        _wd = _ny_idx.dayofweek
+        _wd = _ny_idx.day_of_week
         _hr = _ny_idx.hour
         _cme_ok = ~((_wd == 5) | ((_wd == 4) & (_hr >= 17)) | ((_wd == 6) & (_hr < 18)) | (_hr == 17))
         df_ent = df_ent.loc[_cme_ok]

@@ -92,3 +92,13 @@ def test_workflow_contract():
     assert "cp -f fund1_state.json /tmp/" in persist
     assert "rm -f fund1_state.json" in persist, "wajib rm sebelum checkout (pelajaran SIRINE v1.1.2)"
     assert "checkout -B" in persist and "sleep 5" in persist
+
+
+def test_message_nan_component_honest():
+    sys.path.insert(0, REPO)
+    import fund1_bot as f
+    msg = f.build_message(-0.70, "NETRAL", -0.70, float("nan"), False, "NETRAL")
+    assert "nan" not in msg.lower(), "pesan tidak boleh mencetak NaN mentah"
+    assert "N/A (data kurang)" in msg, "komponen NaN wajib dilabel jujur N/A"
+    msg2 = f.build_message(0.5, "GOLD-FRIENDLY", 0.5, -0.2, False, "GOLD-FRIENDLY")
+    assert "+0.50" in msg2 and "-0.20" in msg2, "komponen valid tetap terformat"
