@@ -60,7 +60,7 @@ except Exception:
 # ==============================================================================
 # CENTRAL CONFIG
 # ==============================================================================
-BOT_VERSION = "v4.9.18-XAU-NAS"
+BOT_VERSION = "v4.9.19-XAU-NAS"
 # v4.9.1: jurnal OP Pribadi (Revo Analyst) — dibaca audit utk laporan untung/rugi gabungan
 ANALYST_JOURNAL_PATH = Path(__file__).resolve().parent / "analyst_journal.jsonl"
 
@@ -262,7 +262,9 @@ TIMEFRAMES = {
     # Status PRELIMINER - kalibrasi tetap penentu enabled/disabled per instrumen.
     "INTRADAY": {
         "htf": "4h", "entry": "30m", "htf_sec": 14400, "entry_sec": 1800,
-        "period_htf": "90d", "period_entry": "15d",
+        # v4.9.19 (RN-038): period_entry 15d -> 45d utk jalur live yfinance — 15d
+        # hanya ~560 bar 30m pasca-CME (HTF ~70 < 160); 45d ~1470 (HTF ~180).
+        "period_htf": "90d", "period_entry": "45d",
         "min_bars_htf": 160, "min_bars_entry": 240,
         "sl_atr": 2.0, "trail_atr": 1.30, "be_trigger_r": 1.05, "tp1_r": 1.0,
         "tp_atr": [2.0, 3.5, 5.0], "max_hold_bars": 64,
@@ -1304,7 +1306,10 @@ def _fetch_from_src(
                 # v4.9.17: tarik maksimal plan (10000, paginasi 3x5000) — 12000 tak tercapai
                 _td_out = 10000
             else:
-                _td_out = (12000 if mode == "INTRADAY" else 10000) if history else 400
+                # v4.9.19 (RN-038): live INTRADAY perlu 2000 bar 30m — 400 bar hanya
+                # menghasilkan ~50 bar 4h setelah resample, di bawah min_bars_htf 160,
+                # sehingga seluruh rantai selalu 'no fresh/sufficient data'.
+                _td_out = (12000 if mode == "INTRADAY" else 10000) if history else (2000 if mode == "INTRADAY" else 400)
             df_ent = fetch_twelvedata(src["symbol"], tf["entry"], _td_out, min_ent)
         elif src["type"] == "yfinance":
             # yfinance 30m dibatasi ~59 hari oleh Yahoo; 1h+ boleh 720d
@@ -1329,7 +1334,15 @@ def _fetch_from_src(
                 df_ent = fetch_paxg(src["symbol"], tgt, max_batches=12, interval=tf["entry"])
             else:
                 _tgt_hist = 12000 if mode == "INTRADAY" else 8500
-                tgt = max(min_ent, _tgt_hist) if history else min_ent
+                # v4.9.19 (RN-038): live INTRADAY wajib menarik cukup bar 30m agar
+                # resample HTF 4h memenuhi min_bars_htf (160 x 8 / rasio-CME ~0.68
+                # = ~1920 raw). Dulu tgt = min_ent (240) -> batch pertama 1000 bar
+                # pasca-CME ~681 -> HTF ~93 bar < 160 -> SEMUA sumber selalu gagal.
+                _tgt_live = (
+                    max(min_ent, (tf["min_bars_htf"] * (tf["htf_sec"] // tf["entry_sec"]) * 3) // 2)
+                    if mode == "INTRADAY" else min_ent
+                )
+                tgt = max(min_ent, _tgt_hist) if history else _tgt_live
                 df_ent = fetch_paxg(src["symbol"], tgt, max_batches=(13 if mode == "INTRADAY" else 9) if history else 2, interval=tf["entry"])
         elif src["type"] == "kraken":
             df_ent = fetch_kraken_paxg(min_ent, interval_min=int(tf["entry_sec"] // 60))

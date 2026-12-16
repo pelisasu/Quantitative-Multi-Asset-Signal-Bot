@@ -222,4 +222,4 @@ def test_bot_untouched_research_only_isolation():
     assert "install_into_bot" not in src
     assert "ZF_SNAPBACK" in src  # jalur reversion ekstrem kini bagian mesin produksi
     m = importlib.reload(bot)
-    assert m.BOT_VERSION.startswith("v4.9.18")
+    assert m.BOT_VERSION.startswith("v4.9.19")
