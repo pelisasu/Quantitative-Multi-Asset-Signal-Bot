@@ -80,7 +80,7 @@ class TestR18RevoBullBear(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         now = datetime(2026, 12, 15, 14, 2, tzinfo=timezone.utc)
-        d1, h4 = _df_lower(300, "1d"), _df_lower(300, "4h")
+        d1, h4 = _df_lower(300, "1D"), _df_lower(300, "4h")
         h1 = _df_lower(300, "1h", seed=11)
         cls.res = ra.analyze(d1, h4, h1, now)
 
