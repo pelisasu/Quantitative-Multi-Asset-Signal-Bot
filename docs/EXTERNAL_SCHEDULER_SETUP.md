@@ -94,37 +94,28 @@ Semua masuk grup `concurrency: bot-pipeline-${{ github.ref }}` dengan
 
 ---
 
-## Langkah 4 — Cronjob kedua: FUND-1 Bot (sekali sehari, 07:15 UTC = 14:15 WIB)
+## Langkah 4 — FUND-1 Bot: TIDAK PERLU cronjob eksternal lagi (RN-041, v4.9.22)
 
-**Kenapa perlu?** Cron `schedule:` GitHub untuk FUND-1 (1×/hari) mengalami
-dropped slot yang sama dengan bot utama: slot 07:15 UTC 2026-12-16 dilewatkan
-total oleh GitHub (tidak ada run sampai 08:15+). Karena FUND-1 hanya 1 slot
-per hari, satu drop = satu hari kosong. Lapisan eksternal wajib.
+**Riwayat:** cron `schedule:` GitHub untuk FUND-1 (1×/hari, 07:15 UTC) mengalami
+dropped slot yang sama dengan bot utama — slot 07:15 UTC 2026-12-16 dilewatkan
+total. Karena FUND-1 hanya 1 slot/hari, satu drop = satu hari kosong laporan
+makro. Panduan lama menyarankan cronjob kedua di cron-job.org, tapi setup
+header autentikasinya rawan salah di lapangan (401 Unauthorized).
 
-1. cron-job.org → **Create cronjob**, isi persis:
-   - **Title**: `fund1-daily`
-   - **URL**:
-     ```
-     https://api.github.com/repos/pelisasu/Quantitative-Multi-Asset-Signal-Bot/actions/workflows/fund1_bot.yml/dispatches
-     ```
-   - **Method**: `POST`
-   - **Schedule** (Cron Expression, timezone akun **UTC**):
-     ```
-     15 7 * * *
-     ```
-2. **Advanced → Headers** — sama persis dengan cronjob `bot-live-tick`
-   (`Authorization: Bearer github_pat_XXXX` — PAT yang sama dipakai, sudah
-   cukup izinnya karena hanya butuh Actions: Read and write).
-3. **Advanced → Request body** (Raw / application/json):
-   ```json
-   {"ref": "main"}
-   ```
-   (workflow FUND-1 punya `workflow_dispatch` tanpa input — body cukup ref.)
-4. **Save → Enable → "Run now"** sekali untuk uji; verifikasi muncul run
-   "FUND-1 (Bot Rezim Fundamental — KEYLESS)" dengan pemicu
-   `workflow_dispatch` di tab Actions.
+**Solusi final (RN-041, piggyback):** run live bot utama — yang datang presisi
+tiap 5 menit lewat cronjob eksternal `bot-live-tick` — sekarang memicu FUND-1
+otomatis lewat `workflow_dispatch` dengan `GITHUB_TOKEN` bawaan. Tidak ada
+yang perlu disetel pemilik.
 
-> Catatan: cron FUND-1 bawaan GitHub dibiarkan tetap ada — antrean
-> `concurrency: fund1-pipeline` (`cancel-in-progress: false`) memastikan dua
-> pemicu yang datang hampir bersamaan tidak pernah balapan; run kedua hanya
-> antre dan menulis state sama.
+Pengamannya (lihat `tests/test_v4922_fund1_piggyback.py`):
+1. Hanya untuk run **mode live** (tick eksternal / jadwal GitHub), bukan PR.
+2. Hanya pada/after **07:15 UTC (14:15 WIB)**.
+3. **Idempoten**: sebelum dispatch, dicek via API apakah sudah ada run
+   FUND-1 hari ini — kalau sudah (mis. cron GitHub berhasil), tick berikutnya skip.
+4. `continue-on-error`: kegagalan langkah ini tidak pernah memblokir run live.
+5. Cron FUND-1 bawaan GitHub dibiarkan tetap ada — antrean
+   `concurrency: fund1-pipeline` (`cancel-in-progress: false`) mencegah
+   balapan; run kedua hanya antre.
+
+> Pemilik tidak perlu membuat cronjob `fund1-daily` di cron-job.org.
+> Kalau sempat dibuat dan gagal (401), hapus saja — tidak diperlukan.

@@ -1569,3 +1569,33 @@ cache tak punya jalur kembali ke state-data.
 
 **Guard test**: `tests/test_v4921_cal_race.py` (5 tes kontrak workflow).
 Suite: 392 passed.
+
+## RN-041 (2026-12-16, v4.9.22) — FUND-1 piggyback: run live memicu slot makro harian
+
+**Gejala.** Slot FUND-1 07:15 UTC 2026-12-16 di-drop scheduler GitHub total
+(tidak ada run sampai 08:15+). FUND-1 hanya 1 slot/hari → satu drop = satu
+hari tanpa laporan makro. Upaya lapis kedua via cron-job.org (PR #19) gagal
+di lapangan: pemilik berulang kali kena 401 Unauthorized saat menyalin header
+`Authorization` (format Bearer/token mudah salah ketik).
+
+**Akar masalah.** Dua pemicu eksternal (GitHub cron + cronjob manual) sama-sama
+rapuh untuk slot 1×/hari, sementara pemicu yang terbukti presisi di produksi
+adalah tick live eksternal `bot-live-tick` tiap 5 menit (RN-024).
+
+**Perbaikan.** Langkah baru "Trigger FUND-1 daily (piggyback on live tick)"
+di `signal_bot.yml`, berjalan pada run live:
+- Gate waktu: hanya pada/after 07:15 UTC (14:15 WIB).
+- Gate idempoten: cek `total_count` run FUND-1 hari ini via API; dispatch hanya
+  bila 0 (aman terhadap cron GitHub yang berhasil & dispatch ganda).
+- Dispatch `fund1_bot.yml` via `gh api` dengan `GITHUB_TOKEN` bawaan
+  (`permissions: actions: write` — workflow_dispatch adalah pengecualian resmi
+  aturan "events from GITHUB_TOKEN").
+- `continue-on-error: true`: kegagalan piggyback tak pernah memblokir sinyal live.
+- Cron GitHub FUND-1 dibiarkan; `concurrency: fund1-pipeline`
+  (`cancel-in-progress: false`) mencegah balapan antar pemicu.
+
+**Efek.** Laporan makro FUND-1 dijamin maksimal ~5 menit setelah 07:15 UTC
+(±14:15–14:20 WIB) setiap hari, tanpa setup tambahan pemilik. Cronjob
+`fund1-daily` di cron-job.org tidak diperlukan (hapus bila sempat dibuat).
+
+**Guard test**: `tests/test_v4922_fund1_piggyback.py` (5 tes kontrak workflow).
