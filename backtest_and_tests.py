@@ -436,28 +436,33 @@ def run_walk_forward(limit: int = 2200) -> dict:
     print(f"      event CUSUM: {len(events)}")
 
     print("[4/6] Triple Barrier labeling (label = hasil event, fitur tetap kausal)...")
-    labels = qml.triple_barrier_labels(df["close"], events, df["ret_vol"])
+    signal_map = {int(s["bar_index"]): s for s in sigs}
+    directions = {idx: (1 if s["direction"] == "BUY" else -1) for idx, s in signal_map.items()}
+    labels = qml.triple_barrier_labels(df["close"], events, df["ret_vol"],
+                                       high=df["high"], low=df["low"], directions=directions)
     n_labels = len(labels)
     dist = labels["label"].value_counts().to_dict() if n_labels else {}
     print(f"      event terlabel: {n_labels} | distribusi: {dist}")
 
     print("[5/6] Meta-Labeling dgn TimeSeriesSplit...")
-    X, y, idxs = [], [], []
-    ev_set = set(int(i) for i in labels["event_idx"])
-    label_map = {int(r.event_idx): int(r.label) for r in labels.itertuples()}
-    for e in ev_set:
+    X, y, idxs, ends = [], [], [], []
+    label_map = {int(r.event_idx): r for r in labels.itertuples()}
+    for e in sorted(label_map):
         if e >= len(df):
             continue
-        lab = label_map.get(e)
-        if lab is None or lab == 0:  # meta-model: apakah upper barrier tercapai?
+        row = label_map[e]
+        lab = int(row.label)
+        sig = signal_map.get(e)
+        if sig is None or lab == 0:
             continue
-        d = 1 if float(df["close"].iloc[e]) >= float(df["ema_fast"].iloc[e]) else -1
+        d = 1 if sig["direction"] == "BUY" else -1
         fv = qml.meta_features(df, e, d)
         if fv is None:
             continue
         X.append(fv)
-        y.append(1 if lab == 1 else 0)
+        y.append(1 if lab == d else 0)
         idxs.append(e)
+        ends.append(int(row.hit_idx))
     X, y = np.array(X), np.array(y)
     print(f"      sampel meta (label ±1): {len(y)} | pos: {int(y.sum())} | neg: {int((1 - y).sum())}")
     min_samples = int(config.get("quant_ml", "meta_min_samples"))
@@ -465,9 +470,9 @@ def run_walk_forward(limit: int = 2200) -> dict:
         print(f"      KUNCI BUKTI: {len(y)} < {min_samples} -> meta-model TIDAK dilatih "
               "untuk produksi (aturan >=100 sampel OOS kumulatif). Ini sesuai disiplin, "
               "bukan kegagalan.")
-        info = qml.train_meta_model(X, y, min_samples=min_samples)
+        info = qml.train_meta_model(X, y, min_samples=min_samples, event_idx=np.array(idxs), end_idx=np.array(ends))
     else:
-        info = qml.train_meta_model(X, y, min_samples=min_samples)
+        info = qml.train_meta_model(X, y, min_samples=min_samples, event_idx=np.array(idxs), end_idx=np.array(ends))
         for f in info["folds"]:
             print(f"      fold {f.get('fold')}: usable={f.get('usable')} "
                   f"acc@0.60={f.get('oos_accuracy_at_0.60' if False else 'oos_accuracy_at_060')} "

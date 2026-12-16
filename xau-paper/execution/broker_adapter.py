@@ -90,7 +90,7 @@ class OandaPracticeAdapter:
         units = int(round(lots * 100)) * side  # 1 lot XAU = 100 oz (XAU_USD)
         body = {
             "order": {
-                "type": "MARKET_ORDER",
+                "type": "MARKET",
                 "instrument": "XAU_USD",
                 "units": str(units),
                 "timeInForce": "FOK",
@@ -122,4 +122,18 @@ class OandaPracticeAdapter:
         return r.json()
 
     def position_side(self) -> int:
-        return 1  # placeholder; posisi nyata diambil dari API
+        import requests
+
+        r = requests.get(
+            f"{self.PRACTICE_HOST}/v3/accounts/{self.account_id}/positions/XAU_USD",
+            headers={"Authorization": f"Bearer {self.token}"}, timeout=20,
+        )
+        r.raise_for_status()
+        position = r.json()["position"]
+        long_units = float(position["long"]["units"])
+        short_units = float(position["short"]["units"])
+        if long_units > 0 and short_units == 0:
+            return 1
+        if short_units < 0 and long_units == 0:
+            return -1
+        raise RuntimeError("Posisi XAU_USD kosong atau dua arah; penutupan otomatis ditolak")

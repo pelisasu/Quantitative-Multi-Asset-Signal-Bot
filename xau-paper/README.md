@@ -4,7 +4,16 @@ Riset kuantitatif jujur untuk **XAUUSD** dengan 3 gaya: **SCALPING (M5)**,
 **INTRADAY (M15/H1)**, **SWING (H4/D1)** — modal simulasi $1.000, risiko 1%/trade,
 kill-switch MaxDD 15%. **WAJIB paper/demo** (tidak ada jalur uang asli).
 
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:587090e4441e65990a3d5afb6b0f8e9e8b94af9beec36f2d5609e4aeadf712ad -->
+
 ## Hasil Riset (ANGKA NYATA — run 2026-12-14, data asli Dukascopy)
+
+**Catatan validasi:** Hasil di bawah berasal dari versi simulator sebelum perbaikan TP, short intraday, biaya spread, dan swap. Hasil tersebut bersifat historis dan harus dihitung ulang pada data XAUUSD asli sebelum dipakai untuk menilai versi saat ini.
+
+
+<!-- /coderabbit-ai-generated:v1 -->
 Lengkap di `reports/AUDIT_REPORT.md` & `reports/BACKTEST_COMPARISON_3_STYLES.md`.
 
 | Gaya | OOS Buta | Vonis |

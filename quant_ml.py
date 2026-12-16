@@ -64,15 +64,18 @@ def cusum_filter(close: pd.Series, vol: pd.Series,
 # ---------------------------------------------------------------------------
 def triple_barrier_labels(close: pd.Series, events: List[int], vol: pd.Series,
                           pt_mult: Optional[float] = None, sl_mult: Optional[float] = None,
-                          vertical_bars: Optional[int] = None) -> pd.DataFrame:
+                          vertical_bars: Optional[int] = None, high: Optional[pd.Series] = None,
+                          low: Optional[pd.Series] = None,
+                          directions: Optional[Dict[int, int]] = None) -> pd.DataFrame:
     """Label setiap event dengan tiga penghalang (diuji di unit test).
 
     - Upper barrier : close event + pt_mult * vol_event  -> label +1 bila tersentuh
       SEBELUM lower/vertical.
     - Lower barrier : close event - sl_mult * vol_event  -> label -1.
     - Vertical      : `vertical_bars` bar ke depan       -> label 0 (timeout).
-    Aturan sentuh sekaligus dalam satu bar (gap ekstrem): prioritas konservatif
-    = -1 (SL lebih dulu — asumsi biaya/eksekusi terburuk, selaras disiplin bot).
+    Jika high/low tersedia gunakan sentuhan intrabar, dengan SL lebih dulu
+    ketika kedua barrier tersentuh. Tanpa high/low, hanya close yang diuji.
+    Untuk SELL, barrier atas adalah SL dan barrier bawah adalah target.
 
     v4.8.1 PERBAIKAN UNIT: barrier kini PERSENTASE terhadap volatilitas return
     (upper = c0 * (1 + pt_mult*vol), lower = c0 * (1 - sl_mult*vol)) — dulu
@@ -84,6 +87,9 @@ def triple_barrier_labels(close: pd.Series, events: List[int], vol: pd.Series,
     sl = float(sl_mult if sl_mult is not None else _cfg("quant_ml", "tb_sl_mult"))
     vb = int(vertical_bars if vertical_bars is not None else _cfg("quant_ml", "tb_vertical_bars"))
 
+    if (high is None) != (low is None) or (high is not None and (len(high) != len(close) or len(low) != len(close))):
+        raise ValueError("high dan low harus diberikan bersama dengan panjang sama seperti close")
+
     n = len(close)
     rows = []
     for t0 in events:
@@ -93,21 +99,29 @@ def triple_barrier_labels(close: pd.Series, events: List[int], vol: pd.Series,
         v = float(vol.iloc[t0]) if pd.notna(vol.iloc[t0]) else None
         if v is None or v <= 0:
             continue
-        upper, lower = c0 * (1.0 + pt * v), c0 * (1.0 - sl * v)
+        direction = (directions or {}).get(t0, 1)
+        if direction not in (-1, 1):
+            raise ValueError("arah event harus +1 atau -1")
+        upper = c0 * (1.0 + (pt if direction > 0 else sl) * v)
+        lower = c0 * (1.0 - (sl if direction > 0 else pt) * v)
         label = 0
         hit_bar = None
         for j in range(t0 + 1, min(t0 + 1 + vb, n)):
-            c = float(close.iloc[j])
-            if c <= lower:            # SL dulu bila sentuh dua-duanya (konservatif)
-                label, hit_bar = -1, j
+            hi = float(high.iloc[j]) if high is not None else float(close.iloc[j])
+            lo = float(low.iloc[j]) if low is not None else float(close.iloc[j])
+            upper_hit, lower_hit = hi >= upper, lo <= lower
+            if upper_hit or lower_hit:
+                # Both touched: stop comes first for the event direction.
+                label = (-direction if upper_hit and lower_hit else (1 if upper_hit else -1))
+                hit_bar = j
                 break
-            if c >= upper:
-                label, hit_bar = 1, j
-                break
+        if hit_bar is None and t0 + vb >= n:
+            continue  # horizon belum lengkap, belum boleh dilabel timeout
         rows.append({"event_idx": t0, "close_event": round(c0, 4), "upper": round(upper, 4),
                      "lower": round(lower, 4), "label": label,
                      "hit_idx": hit_bar, "vertical_timeout": label == 0})
-    return pd.DataFrame(rows)
+    return pd.DataFrame(rows, columns=["event_idx", "close_event", "upper", "lower",
+                                       "label", "hit_idx", "vertical_timeout"])
 
 
 # ---------------------------------------------------------------------------
@@ -140,7 +154,9 @@ def meta_features(df: pd.DataFrame, event_idx: int, direction: int) -> Optional[
 # ---------------------------------------------------------------------------
 # 4. Meta-Labeling dgn TimeSeriesSplit (tanpa kebocoran)
 # ---------------------------------------------------------------------------
-def train_meta_model(X: np.ndarray, y: np.ndarray, min_samples: Optional[int] = None) -> Dict:
+def train_meta_model(X: np.ndarray, y: np.ndarray, min_samples: Optional[int] = None,
+                     event_idx: Optional[np.ndarray] = None,
+                     end_idx: Optional[np.ndarray] = None) -> Dict:
     """Latih meta-classifier (GradientBoosting) dgn TimeSeriesSplit.
 
     Return dict jujur: model terlatih (bila cukup sampel), per-fold OOS
@@ -159,11 +175,22 @@ def train_meta_model(X: np.ndarray, y: np.ndarray, min_samples: Optional[int] = 
                 "(aturan bukti: label PRELIMINER, tidak boleh produksi)",
                 "n_samples": n, "folds": []}
 
+    if event_idx is None or end_idx is None:
+        return {"usable": False, "reason": "waktu event dan akhir label wajib untuk purging",
+                "n_samples": n, "folds": []}
+    event_idx, end_idx = np.asarray(event_idx), np.asarray(end_idx)
+    if len(X) != n or len(event_idx) != n or len(end_idx) != n or \
+            np.any(np.diff(event_idx) <= 0) or np.any(end_idx < event_idx):
+        raise ValueError("event harus unik dan berurutan dengan akhir label valid")
+    if len(np.unique(y)) < 2:
+        return {"usable": False, "reason": "label hanya satu kelas", "n_samples": n, "folds": []}
+
     splits = int(_cfg("quant_ml", "ts_splits"))
     rs = int(_cfg("quant_ml", "random_state"))
     tscv = TimeSeriesSplit(n_splits=splits)
     folds = []
     for k, (tr, te) in enumerate(tscv.split(X), start=1):
+        tr = tr[end_idx[tr] < event_idx[te[0]]]
         if len(np.unique(y[tr])) < 2 or len(np.unique(y[te])) < 2:
             folds.append({"fold": k, "usable": False,
                           "reason": "kelas tidak seimbang di fold ini"})

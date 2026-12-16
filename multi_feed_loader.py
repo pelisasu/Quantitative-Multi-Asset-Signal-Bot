@@ -81,7 +81,18 @@ def fetch_kraken_paxg(interval: str = "1h", limit: int = 720,
 
 def fetch_coinbase_paxg(interval: str = "1h", limit: int = 300,
                         timeout: int = 15, api_key: Optional[str] = None) -> pd.DataFrame:
-    gran = {"1h": 3600, "15m": 900, "5m": 300, "4h": 21600, "1d": 86400}.get(interval, 3600)
+    if interval == "4h":
+        hourly = fetch_coinbase_paxg("1h", limit=300, timeout=timeout, api_key=api_key)
+        hourly = hourly.drop_duplicates("timestamp").set_index("timestamp").sort_index()
+        grouped = hourly.resample("4h", origin="epoch")
+        out = grouped.agg({"open": "first", "high": "max", "low": "min",
+                           "close": "last", "volume": "sum"})
+        out = out[grouped["close"].count() == 4]
+        return out.tail(limit).reset_index()
+    granularity = {"1h": 3600, "15m": 900, "5m": 300, "1d": 86400}
+    if interval not in granularity:
+        raise ValueError(f"coinbase: interval tidak didukung: {interval}")
+    gran = granularity[interval]
     r = requests.get(f"https://api.exchange.coinbase.com/products/PAXG-USD/candles"
                      f"?granularity={gran}", headers={"User-Agent": "Mozilla/5.0"}, timeout=timeout)
     r.raise_for_status()

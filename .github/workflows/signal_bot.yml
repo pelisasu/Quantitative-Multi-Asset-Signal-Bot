@@ -97,14 +97,14 @@ jobs:
         if: github.event_name != 'pull_request'
         run: |
           set -euo pipefail
-          if git ls-remote --exit-code origin refs/heads/state-data >/dev/null 2>&1; then
+          STATE_REF=$(git ls-remote --heads origin refs/heads/state-data)
+          if [ -n "$STATE_REF" ]; then
             git fetch --depth=1 origin state-data:refs/remotes/origin/state-data
-            if git checkout origin/state-data -- trading_signals_v4_2.db calibrated_params_v4_2.json 2>/dev/null; then
-              echo "durable state restored from state-data branch"
-            else
-              echo "state-data branch exists but has no core state files"
-            fi
-            git checkout origin/state-data -- committee_params_v1.json 2>/dev/null || true
+            for f in trading_signals_v4_2.db calibrated_params_v4_2.json committee_params_v1.json; do
+              if [ ! -f "$f" ] && git cat-file -e "origin/state-data:$f" 2>/dev/null; then
+                git show "origin/state-data:$f" > "$f"
+              fi
+            done
           else
             echo "state-data branch not present yet (first run)"
           fi
@@ -186,7 +186,6 @@ jobs:
           key: bot-state-${{ github.ref_name }}-${{ github.run_id }}
 
       - name: Persist durable state (state-data branch)
-        continue-on-error: true
         if: always() && github.event_name != 'pull_request'
         run: |
           set -euo pipefail
@@ -217,4 +216,4 @@ jobs:
             echo "push attempt $attempt failed, retrying after re-fetch..."
             sleep 15
           done
-          if [ -z "$ok" ]; then echo "state persist failed after 3 attempts (non-fatal)"; fi
+          if [ -z "$ok" ]; then echo "state persist failed after 3 attempts"; exit 1; fi

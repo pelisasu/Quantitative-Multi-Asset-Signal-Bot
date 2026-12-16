@@ -2564,8 +2564,20 @@ def evaluate_signal(
     # ikut tercatat per instrument:mode di _REJECTS_DETAIL.
     _set_reject_ctx(instrument, mode)
     cal = (calibrated or {}).get(f"{instrument}:{mode}")
-    if cal is not None and not cal.get("enabled", True):
-        logging.info(f"[eval] {instrument} {mode} | skip: disabled ({cal.get('reason', 'oos_fail')})")
+    if not isinstance(cal, dict) or cal.get("enabled") is not True:
+        reason = cal.get("reason", "disabled") if isinstance(cal, dict) else "kalibrasi tidak tersedia"
+        logging.info(f"[eval] {instrument} {mode} | skip: disabled ({reason})")
+        note_reject("disabled")
+        return None
+    try:
+        updated = datetime.fromisoformat(str(cal["updated_at"]).replace("Z", "+00:00"))
+        if updated.tzinfo is None:
+            raise ValueError("timestamp kalibrasi tidak memiliki zona waktu")
+        age_hours = (now_utc() - updated).total_seconds() / 3600.0
+        if age_hours < 0 or age_hours > CALIBRATE_INTERVAL_H:
+            raise ValueError("kalibrasi kedaluwarsa atau bertanggal masa depan")
+    except (KeyError, ValueError, TypeError, OverflowError) as exc:
+        logging.warning(f"[eval] {instrument} {mode} | skip: kalibrasi tidak valid: {exc}")
         note_reject("disabled")
         return None
     if rollover_blackout(instrument):
@@ -3721,7 +3733,7 @@ def _notify_all(msg: str) -> Tuple[bool, bool]:
     return send_telegram(msg), send_discord(msg)
 
 
-def retry_pending_notifications(conn: sqlite3.Connection) -> None:
+def retry_pending_notifications(conn: sqlite3.Connection, monitored_ids: Optional[set] = None) -> None:
     if not (TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID) and not DISCORD_WEBHOOK_URL:
         return
     rows = conn.execute(
@@ -3749,11 +3761,15 @@ def retry_pending_notifications(conn: sqlite3.Connection) -> None:
             continue
         if not msg:
             continue
+        if monitored_ids is not None and (not sig_id or sig_id not in monitored_ids):
+            logging.warning(f"[retry] sinyal #{sid}: monitoring belum diverifikasi; pengiriman ditunda")
+            continue
         try:
             if news_blackout(str(inst)) or rollover_blackout(str(inst)):
                 continue  # tahan selama blackout; cek umur di atas yang menandai expired
         except Exception:
-            pass
+            logging.exception("[retry] gagal memeriksa blackout; pengiriman ditunda")
+            continue
         # v4.9.5 (audit #4 #2): jangan kirim ulang sinyal yang posisinya SUDAH
         # tertutup (basi), dan cek drift harga live vs entry sebelum mengirim.
         try:
@@ -3766,11 +3782,15 @@ def retry_pending_notifications(conn: sqlite3.Connection) -> None:
                 logging.info(f"[retry] sinyal #{sid} posisi sudah {_ot[0]} -> notified=-1")
                 continue
         except Exception:
-            pass
+            logging.exception("[retry] gagal memeriksa posisi; pengiriman ditunda")
+            continue
         try:
             _micro = fetch_live_microstructure(str(inst), use_cache=True)
             _px = float(_micro.get("price") or 0.0)
             _sl_dist = abs(float(sig_entry) - float(sig_sl)) if (sig_entry is not None and sig_sl is not None) else 0.0
+            if not math.isfinite(_px) or _px <= 0 or not math.isfinite(_sl_dist) or _sl_dist <= 0:
+                logging.warning("[retry] harga atau jarak SL tidak tersedia; pengiriman ditunda")
+                continue
             if _px > 0 and _sl_dist > 0:
                 # v4.9.13 (audit #8 #2): drift retry pakai referensi MID (paritas
                 # dgn run_live v4.9.12) — dulu vs float(sig_entry) yang sudah
@@ -3788,7 +3808,8 @@ def retry_pending_notifications(conn: sqlite3.Connection) -> None:
                     logging.info(f"[retry] sinyal #{sid} drift {_drift*100:.1f}% > {float(MAX_ENTRY_DRIFT_FRAC)*100:.0f}% SL -> expired")
                     continue
         except Exception:
-            pass  # harga live tak tersedia -> fail-open (umur & blackout sudah lolos)
+            logging.exception("[retry] gagal memeriksa harga; pengiriman ditunda")
+            continue
         tg_ok, dc_ok = _notify_all(msg)
         if tg_ok or dc_ok:
             conn.execute("UPDATE signals SET notified=1 WHERE id=?", (sid,))
@@ -3935,17 +3956,18 @@ def export_machine_signals(conn: sqlite3.Connection) -> None:
         logging.warning(f"[export] gagal tulis {LATEST_SIGNALS_PATH}: {exc}")
 
 
-def monitor_open_trades(conn: sqlite3.Connection) -> None:
+def monitor_open_trades(conn: sqlite3.Connection) -> set:
     manual_exit = str(EXIT_STYLE).lower() == "manual"
+    monitored_ids: set = set()
     rows = conn.execute(
         "SELECT id, opened_ts, instrument, mode, direction, entry, initial_sl, sl, tp1, tp2, tp3, "
-        "be_active, COALESCE(tp1_hit, 0), COALESCE(tp2_hit, 0), max_fav, trail_dist, last_bar_ts, bars_held, source "
+        "be_active, COALESCE(tp1_hit, 0), COALESCE(tp2_hit, 0), max_fav, trail_dist, last_bar_ts, bars_held, source, signal_id "
         "FROM open_trades WHERE status='OPEN'"
     ).fetchall()
 
     for (
         tid, opened_ts, inst, mode, direction, entry, initial_sl, sl, tp1, tp2, tp3,
-        be_active, tp1_hit_val, tp2_hit_val, max_fav_val, trail_dist, last_bar_ts, bars_held, src_locked,
+        be_active, tp1_hit_val, tp2_hit_val, max_fav_val, trail_dist, last_bar_ts, bars_held, src_locked, sig_id,
     ) in rows:
         # v4.9.16: posisi warisan instrumen yang sudah dihapus dari INSTRUMENTS
         # (mis. BTCUSD/ETHUSD lama) diarsipkan — dulu memicu KeyError di
@@ -3986,7 +4008,8 @@ def monitor_open_trades(conn: sqlite3.Connection) -> None:
                 )
                 continue
         except Exception:
-            pass
+            logging.exception("[monitor-skip] gagal memeriksa kecocokan sumber posisi #%s", tid)
+            continue
 
         tf = TIMEFRAMES[mode]
         ent_open_sec = _to_epoch_sec(df_ent.index)
@@ -3994,6 +4017,10 @@ def monitor_open_trades(conn: sqlite3.Connection) -> None:
             fresh = df_ent[ent_open_sec > _parse_ts(last_bar_ts).timestamp() + 1.0]
         else:
             fresh = df_ent[(ent_open_sec + tf["entry_sec"]) > _parse_ts(opened_ts).timestamp()]
+        latest_close = float(ent_open_sec[-1]) + float(tf["entry_sec"])
+        expected_close = math.floor(now_utc().timestamp() / float(tf["entry_sec"])) * float(tf["entry_sec"])
+        if sig_id and latest_close >= expected_close - 1.0:
+            monitored_ids.add(sig_id)
         if fresh.empty:
             continue
 
@@ -4197,6 +4224,8 @@ def monitor_open_trades(conn: sqlite3.Connection) -> None:
             )
             conn.commit()
 
+    return monitored_ids
+
 
 def correlation_cap_ok(conn: sqlite3.Connection, inst: str, new_risk_usd: float) -> bool:
     bucket = INSTRUMENTS[inst]["corr_bucket"]
@@ -4252,8 +4281,8 @@ def cooldown_ok(conn: sqlite3.Connection, inst: str, mode: str, direction: str, 
 def run_live(conn: sqlite3.Connection) -> None:
     # v4.9.1: catat waktu run produksi — dipakai Status Sistem utk hitung gap cron
     state_set(conn, "last_live_run_ts", now_utc_iso())
-    retry_pending_notifications(conn)
-    monitor_open_trades(conn)
+    monitored_ids = monitor_open_trades(conn)
+    retry_pending_notifications(conn, monitored_ids)
     check_circuit_breaker(conn)
     update_weekly_lock(conn)
     GLOBAL["live_risk_scale"] = early_warning_update(conn)
@@ -4308,13 +4337,20 @@ def run_live(conn: sqlite3.Connection) -> None:
         max_age_min = float(MAX_SIGNAL_AGE_MIN.get(mode, 30.0))
         micro_now = fetch_live_microstructure(inst, use_cache=True)
         sl_dist_abs = max(abs(float(sig["entry"]) - float(sig["sl"])), 1e-9)
-        drift_vs_sl = 0.0
-        if micro_now.get("price"):
+        try:
+            live_price = float(micro_now.get("price") or 0.0)
+        except (TypeError, ValueError):
+            live_price = 0.0
+        if not math.isfinite(live_price) or live_price <= 0:
+            logging.warning(f"[stale-skip] {inst} {mode}: harga pembanding tidak tersedia")
+            note_reject("data")
+            continue
+        if live_price:
             # v4.9.12 (audit #7 #7): bandingkan mid live vs MID entry — dulu vs
             # sig['entry'] yang sudah termasuk spread/2 + slippage, sehingga
             # toleransi drift terpotong biaya transaksi itu sendiri.
             _mid_ref = _sig_mid_reference(sig, inst)
-            drift_vs_sl = abs(float(micro_now["price"]) - _mid_ref) / sl_dist_abs
+            drift_vs_sl = abs(live_price - _mid_ref) / sl_dist_abs
         if sig_age_min > max_age_min or drift_vs_sl > float(MAX_ENTRY_DRIFT_FRAC):
             logging.warning(
                 f"[stale-skip] {inst} {mode} {sig['direction']} bar={sig['bar_ts']} "
