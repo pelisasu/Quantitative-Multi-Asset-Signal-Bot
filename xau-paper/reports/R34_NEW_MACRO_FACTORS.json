@@ -1,0 +1,234 @@
+{
+ "sample": {
+  "n": 3262,
+  "start": "2013-12-19",
+  "end": "2026-12-14",
+  "protocol": "RN-030 gate: |IC|>=0.04, >=4/5 fold, monotonic",
+  "targets_days": [
+   10,
+   20
+  ]
+ },
+ "factors": {
+  "credit_stress_d20 (dHYG/LQD20)": {
+   "fwd10d": {
+    "name": "credit_stress_d20 (dHYG/LQD20)",
+    "ic": -0.0611,
+    "fold_ics": [
+     -0.051,
+     -0.025,
+     -0.052,
+     -0.088,
+     -0.091
+    ],
+    "fold_consistent": "5/5",
+    "monotonic": false,
+    "quintile_mean_fwd": [
+     0.0046,
+     0.0035,
+     0.0057,
+     0.0027,
+     0.0015
+    ],
+    "gate_pass": false
+   },
+   "fwd20d": {
+    "name": "credit_stress_d20 (dHYG/LQD20)",
+    "ic": -0.0913,
+    "fold_ics": [
+     -0.1,
+     -0.052,
+     -0.092,
+     -0.098,
+     -0.119
+    ],
+    "fold_consistent": "5/5",
+    "monotonic": false,
+    "quintile_mean_fwd": [
+     0.0107,
+     0.0089,
+     0.0091,
+     0.0036,
+     0.0042
+    ],
+    "gate_pass": false
+   }
+  },
+  "infl_impulse_d20 (dUSO20)": {
+   "fwd10d": {
+    "name": "infl_impulse_d20 (dUSO20)",
+    "ic": -0.0258,
+    "fold_ics": [
+     -0.044,
+     -0.02,
+     -0.02,
+     -0.018,
+     -0.026
+    ],
+    "fold_consistent": "5/5",
+    "monotonic": false,
+    "quintile_mean_fwd": [
+     0.0037,
+     0.0042,
+     0.0041,
+     0.0036,
+     0.0025
+    ],
+    "gate_pass": false
+   },
+   "fwd20d": {
+    "name": "infl_impulse_d20 (dUSO20)",
+    "ic": -0.083,
+    "fold_ics": [
+     -0.08,
+     -0.082,
+     -0.096,
+     -0.084,
+     -0.07
+    ],
+    "fold_consistent": "5/5",
+    "monotonic": false,
+    "quintile_mean_fwd": [
+     0.0118,
+     0.012,
+     0.0056,
+     0.0017,
+     0.0055
+    ],
+    "gate_pass": false
+   }
+  },
+  "fear_vix_d10 (dVIX10)": {
+   "fwd10d": {
+    "name": "fear_vix_d10 (dVIX10)",
+    "ic": 0.026,
+    "fold_ics": [
+     0.008,
+     0.032,
+     0.039,
+     0.021,
+     0.032
+    ],
+    "fold_consistent": "5/5",
+    "monotonic": false,
+    "quintile_mean_fwd": [
+     0.0031,
+     0.0046,
+     0.0032,
+     0.0045,
+     0.0029
+    ],
+    "gate_pass": false
+   },
+   "fwd20d": {
+    "name": "fear_vix_d10 (dVIX10)",
+    "ic": 0.0109,
+    "fold_ics": [
+     0.01,
+     0.019,
+     0.01,
+     0.003,
+     0.017
+    ],
+    "fold_consistent": "5/5",
+    "monotonic": false,
+    "quintile_mean_fwd": [
+     0.0073,
+     0.0081,
+     0.0049,
+     0.0076,
+     0.0082
+    ],
+    "gate_pass": false
+   }
+  },
+  "fear_vix_d20 (dVIX20)": {
+   "fwd10d": {
+    "name": "fear_vix_d20 (dVIX20)",
+    "ic": 0.0379,
+    "fold_ics": [
+     0.033,
+     0.044,
+     0.027,
+     0.048,
+     0.041
+    ],
+    "fold_consistent": "5/5",
+    "monotonic": false,
+    "quintile_mean_fwd": [
+     0.0023,
+     0.003,
+     0.0061,
+     0.0018,
+     0.0048
+    ],
+    "gate_pass": false
+   },
+   "fwd20d": {
+    "name": "fear_vix_d20 (dVIX20)",
+    "ic": 0.0661,
+    "fold_ics": [
+     0.053,
+     0.079,
+     0.066,
+     0.069,
+     0.068
+    ],
+    "fold_consistent": "5/5",
+    "monotonic": false,
+    "quintile_mean_fwd": [
+     0.0022,
+     0.0062,
+     0.0116,
+     0.0039,
+     0.0126
+    ],
+    "gate_pass": false
+   }
+  },
+  "reflation_d20 (dXLE/XLU20)": {
+   "fwd10d": {
+    "name": "reflation_d20 (dXLE/XLU20)",
+    "ic": 0.0022,
+    "fold_ics": [
+     -0.006,
+     0.025,
+     0.012,
+     -0.012,
+     -0.009
+    ],
+    "fold_consistent": "2/5",
+    "monotonic": false,
+    "quintile_mean_fwd": [
+     0.0043,
+     0.0028,
+     0.002,
+     0.0023,
+     0.0065
+    ],
+    "gate_pass": false
+   },
+   "fwd20d": {
+    "name": "reflation_d20 (dXLE/XLU20)",
+    "ic": -0.0455,
+    "fold_ics": [
+     -0.049,
+     -0.025,
+     -0.054,
+     -0.044,
+     -0.059
+    ],
+    "fold_consistent": "5/5",
+    "monotonic": false,
+    "quintile_mean_fwd": [
+     0.0148,
+     0.0062,
+     0.0014,
+     0.0051,
+     0.0091
+    ],
+    "gate_pass": false
+   }
+  }
+ }
+}
