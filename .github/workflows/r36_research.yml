@@ -1,0 +1,45 @@
+name: R-36 Research (keyless — sandbox & runner)
+
+on:
+  workflow_dispatch:  # riset on-demand — TANPA schedule agar tidak pernah spam
+
+permissions:
+  contents: write
+
+concurrency:
+  group: research-pipeline
+  cancel-in-progress: false
+
+jobs:
+  36:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: "pip"
+
+      - name: Install Python dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Run R-36 (non-fatal)
+        run: |
+          set -euo pipefail
+          python xau-paper/research/run_r36_nas100_recalibration.py || echo "::warning::R-36 gagal (non-fatal)"
+
+      - name: Commit report ke main
+        if: always()
+        run: |
+          f="xau-paper/reports/$(ls xau-paper/reports | grep -i '36_' | head -1)"
+          if [ -f "$f" ]; then
+            git config user.name "mistralai"; git config user.email "bot@users.noreply.github.com"
+            git add "$f"
+            git diff --cached --quiet || (git commit -m "R-36 report [skip ci]" && git push origin main || echo "[36] push report gagal (non-fatal)")
+          fi

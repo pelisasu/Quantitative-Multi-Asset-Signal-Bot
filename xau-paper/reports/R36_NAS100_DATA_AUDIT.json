@@ -1,0 +1,15 @@
+{
+ "data_dir": "xau-paper/data",
+ "files_found": [],
+ "gate_requirements": {
+  "M30": 10000,
+  "H1": 20000,
+  "D1": 2500
+ },
+ "instruction": "Tanpa data: unduh dataset Kaggle novandraanugrah/nasdaq-100-nas100-historical-price-data via browser, lalu upload CSV ke xau-paper/data/ (Add file -> Upload files). Nama file wajib mengandung NAS/NDX/NQ/USTEC.",
+ "audits": {},
+ "verdict": {
+  "status": "MENUNGGU_DATA",
+  "detail": "belum ada CSV NAS100 di xau-paper/data/"
+ }
+}
