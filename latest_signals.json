@@ -1,6 +1,6 @@
 {
  "schema": "bot-signals-v1",
- "generated_at": "2026-12-16T11:55:52Z",
+ "generated_at": "2026-12-16T12:01:17Z",
  "exit_style": "manual",
  "max_age_min": {
   "SCALPING": 18.0,
@@ -8,5 +8,26 @@
   "SWING": 90.0
  },
  "max_entry_drift_frac": 0.3,
- "signals": []
+ "signals": [
+  {
+   "signal_id": "5205baf1d998613d",
+   "ts": "2026-12-16T12:01:16Z",
+   "bar_ts": "2026-12-16T11:45:00Z",
+   "instrument": "XAUUSD",
+   "mode": "SCALPING",
+   "direction": "SELL",
+   "entry": 3656.7268,
+   "sl": 3666.111,
+   "tp1": 3647.3425,
+   "tp2": 3632.7031,
+   "tp3": 3625.1957,
+   "lot": 0.01,
+   "risk_usd": 9.38,
+   "score": 95,
+   "setup": "PULLBACK",
+   "regime": "TREND",
+   "source": "twelvedata_xau:XAU/USD",
+   "status": "OPEN"
+  }
+ ]
 }
