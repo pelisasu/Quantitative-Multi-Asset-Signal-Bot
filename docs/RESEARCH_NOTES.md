@@ -1532,3 +1532,40 @@ alarm 12/96, reset, penghitungan gerbang data di evaluate_signal, sumber). Suite
 - SCALPING: sesi London–NY ±15:00–21:00 WIB.
 - FUND-1 v1.1: cron 07:15 UTC = 14:15 WIB — run pertama hari ini.
 - Jika gerbang data macet lagi: alarm Telegram < 1 jam setelah insiden.
+
+## RN-040 — Race condition state: kalibrasi segar hasil audit ditimpa cache basi run live dalam ≤40 detik — black-out sinyal berulang (2026-12-16, v4.9.21)
+
+**Gejala**: sejak 07:14 UTC, SEMUA evaluasi XAUUSD ditolak
+`skip: kalibrasi tidak valid: kalibrasi kedaluwarsa atau bertanggal masa depan`
+(`updated_at` file = 2026-12-15T07:14, umur >24 jam > CALIBRATE_INTERVAL_H).
+Guard RN-039 tidak berbunyi karena ini bukan kegagalan data.
+
+**Akar (terbukti per-commit di branch state-data)**:
+1. Kalibrasi harian hanya dieksekusi oleh audit (`run_audit` →
+   `run_daily_calibration_if_due`); umur file divalidasi ketat 24 jam.
+2. Run live me-restore state dari actions/cache (berisi salinan file kalibrasi
+   basi) lalu MENIMPA state-data dengan seluruh isi workspace-nya — termasuk
+   file kalibrasi basi.
+3. Bukti: commit `b9853fe` (audit 09:50:17) memuat kalibrasi segar
+   `updated_at=2026-12-16T09:47:13` (SCALPING OOS PF 2.66, INTRADAY 1.84, keduanya
+   ENABLED); ≤40 detik kemudian 3 commit sinkronisasi run live mengembalikan file
+   ke `2026-12-15T07:14:08`. Hasil: kalibrasi segar selalu dimusnahkan, black-out
+   berulang sampai audit berikutnya — dan seterusnya.
+4. Sebelumnya tak terlihat: validasi kedaluwarsa + INTRADAY hidup (RN-038) baru
+   membuka jalur yang mengekspos race ini.
+
+**Fix (v4.9.21, hanya workflow signal_bot.yml + versi)**:
+1. Persist durable state run live TIDAK lagi memuat `calibrated_params_v4_2.json`
+   — satu-satunya penulis file kalibrasi adalah audit.
+2. Restore durable state run live SELALU me-refresh file kalibrasi dari
+   state-data (tanpa syarat "hanya jika tidak ada di cache").
+3. Cache bot state (restore & save) tidak lagi menyimpan file kalibrasi.
+Audit (bot_audit.yml) tidak diubah — tetap penulis tunggal.
+
+**Efek**: begitu PR merge, run live berikutnya langsung menarik kalibrasi segar
+dari state-data (commit b9853fe, umur <24 jam) → evaluasi SCALPING & INTRADAY
+hidup lagi tanpa perlu audit baru. Black-out tak dapat terulang: file basi dari
+cache tak punya jalur kembali ke state-data.
+
+**Guard test**: `tests/test_v4921_cal_race.py` (5 tes kontrak workflow).
+Suite: 392 passed.
