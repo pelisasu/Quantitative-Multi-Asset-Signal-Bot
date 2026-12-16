@@ -113,7 +113,7 @@ class TestBattleReadySources(unittest.TestCase):
         self.assertIn("GC=F", symbols)
 
     def test_version_bumped(self):
-        self.assertTrue(bot.BOT_VERSION.startswith("v4.9.21"))
+        self.assertTrue(bot.BOT_VERSION.startswith("v4.9.23"))
 
 
 if __name__ == "__main__":
