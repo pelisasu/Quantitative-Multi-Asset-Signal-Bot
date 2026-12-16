@@ -60,8 +60,11 @@ jobs:
           STATE_REF=$(git ls-remote --heads origin refs/heads/state-data)
           if [ -n "$STATE_REF" ]; then
             git fetch --depth=1 origin state-data:refs/remotes/origin/state-data
+            # v4.9.25 (RN-047): pola RN-040 diperluas ke DB — state-data SELALU
+            # menang atas cache Actions (lineage run lama bisa menggulir balik
+            # state audit: digest, kalibrasi, circuit breaker, hibernasi).
             for f in trading_signals_v4_2.db calibrated_params_v4_2.json; do
-              if [ ! -f "$f" ] && git cat-file -e "origin/state-data:$f" 2>/dev/null; then
+              if git cat-file -e "origin/state-data:$f" 2>/dev/null; then
                 git show "origin/state-data:$f" > "$f"
               fi
             done

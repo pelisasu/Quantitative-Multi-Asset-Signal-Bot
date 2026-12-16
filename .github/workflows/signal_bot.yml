@@ -102,8 +102,15 @@ jobs:
           STATE_REF=$(git ls-remote --heads origin refs/heads/state-data)
           if [ -n "$STATE_REF" ]; then
             git fetch --depth=1 origin state-data:refs/remotes/origin/state-data
+            # v4.9.25 (RN-047): DB state WAJIB selalu di-refresh dari state-data
+            # (pola RN-040 untuk calibrated_params). Dulu "if [ ! -f ]" membuat
+            # cache Actions (lineage lama) selalu menang: 5 audit sukses 2026-12-16
+            # tapi state-data menunjukkan last_audit_ts 01:14 — state audit
+            # (digest, kalibrasi, circuit breaker, hibernasi) diam-diam tergulir
+            # balik oleh run live. Setiap run sukses push DB ke state-data, jadi
+            # state-data SELALU >= cache. Cache kini hanya fallback (run pertama).
             for f in trading_signals_v4_2.db committee_params_v1.json; do
-              if [ ! -f "$f" ] && git cat-file -e "origin/state-data:$f" 2>/dev/null; then
+              if git cat-file -e "origin/state-data:$f" 2>/dev/null; then
                 git show "origin/state-data:$f" > "$f"
               fi
             done
