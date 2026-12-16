@@ -7,6 +7,9 @@ Lahir dari R-30 (validasi faktor makro 12 thn, 3.014 hari) + deliberasi Gemini.
 - Real yield: R-31 (DFII10/FRED) terhalang sandbox; R-32 menguji proxy keyless TIP/IEF
   -> GUGUR gerbang (IC negatif, non-monotonik) -> tidak masuk skor. cutoff +-0.35
   terkonfirmasi empiris (R-32c): okupansi 15/70/14%, separasi fwd10d +73.8 vs -19.8 bps.
+- Modifier informasional (v1.1): fear-spike VIX (R-35) — Δ20(^VIX) > kuantil-80
+  expanding kausal -> fwd20d +108.3 bps, hit 0.597, 5/5 fold. CATATAN KONTEKS di pesan,
+  BUKAN komponen skor, BUKAN sinyal. Gagal fetch VIX = non-fatal (pesan tanpa catatan).
 
 KONTRAK JUJUR (dijaga tes):
 - Keluaran = label REZIM, BUKAN sinyal trading. Sinyal resmi tetap bot utama.
@@ -24,7 +27,7 @@ import urllib.request
 import pandas as pd
 
 BOT_NAME = "FUND-1"
-VERSION = "FUND-1 v1"
+VERSION = "FUND-1 v1.1 (modifier VIX informasional)"
 LABEL = "🧭 FUND-1 · REZIM FUNDAMENTAL (bukan sinyal trading)"
 CLOSING = "Keputusan entry tetap menunggu sinyal resmi bot utama."
 STATE_BRANCH_URL = ("https://raw.githubusercontent.com/pelisasu/"
@@ -62,6 +65,22 @@ def rolling_z_score(s: pd.Series, window: int = Z_WINDOW):
     std_prev = s.rolling(window).std().shift(1)
     z = (s - mean_prev) / std_prev.replace(0.0, math.nan)
     return (z / 2.0).clip(-1.0, 1.0)
+
+
+VIX_SPIKE_Q = 0.80          # kuantil-80 ambang fear-spike (R-35, ex-ante)
+VIX_SPIKE_MIN_PERIODS = 252
+
+
+def vix_fear_spike(vix_close):
+    """Modifier informasional R-35: True bila Δ20(^VIX) > kuantil-80 expanding
+    KAUASAL (ambang hanya dari data sebelum t, shift(1)). Return (bool, detail).
+    fwd20d kondisional +108.3 bps, hit 0.597, 5/5 fold — konteks, BUKAN sinyal."""
+    mom = vix_close.diff(20)
+    thr = mom.expanding(min_periods=VIX_SPIKE_MIN_PERIODS).quantile(VIX_SPIKE_Q).shift(1)
+    val, t = mom.iloc[-1], thr.iloc[-1]
+    if pd.isna(val) or pd.isna(t):
+        return False, None
+    return bool(val > t), f"Δ20 {val:+.1f} > ambang-q80 {t:+.1f}"
 
 
 def composite_score(usd_factor, auag_factor):
@@ -114,7 +133,7 @@ def save_state(state: dict):
         json.dump(state, f)
 
 
-def build_message(score, bucket, usd_z, auag_z, flipped, confirmed) -> str:
+def build_message(score, bucket, usd_z, auag_z, flipped, confirmed, vix_note=None) -> str:
     lines = [LABEL, ""]
     if flipped:
         lines.append(f"🔄 FLIP REZIM: rezim baru {confirmed} (terkonfirmasi "
@@ -127,6 +146,9 @@ def build_message(score, bucket, usd_z, auag_z, flipped, confirmed) -> str:
                 else "N/A (data kurang)")
     lines.append(f"• Impuls DXY (20h): skor {usd_txt}")
     lines.append(f"• Rasio Au/Ag (20h): skor {auag_txt}")
+    if vix_note:
+        lines.append(f"⚡ Konteks fear-spike VIX aktif ({vix_note}) — modifier "
+                     f"informasional R-35, BUKAN sinyal.")
     lines.append("")
     lines.append("Konteks: rezim makro = latar angin bagi sinyal teknikal, bukan pemicu entry.")
     lines.append(f"<i>{CLOSING}</i>")
@@ -178,7 +200,17 @@ def main() -> int:
     confirmed, _, _, flipped = update_regime(
         confirmed, state.get("candidate_bucket", ""), int(state.get("cand_count", 0)), new_bucket)
 
-    msg = build_message(score, confirmed, usd_z, auag_z, flipped, confirmed)
+    vix_note = None
+    vix = fetch_close("^VIX", period="5y")
+    if vix is not None:
+        try:
+            spike, detail = vix_fear_spike(vix)
+            if spike:
+                vix_note = detail
+        except Exception as e:  # noqa: BLE001 — modifier non-fatal
+            logging.warning("[%s] vix modifier dilewati: %s", BOT_NAME, e)
+
+    msg = build_message(score, confirmed, usd_z, auag_z, flipped, confirmed, vix_note)
     logging.info("[%s] skor %+.2f -> rezim %s (flip=%s)", BOT_NAME, score, confirmed, flipped)
     send_telegram(msg)
     save_state({"confirmed_bucket": confirmed, "candidate_bucket": confirmed,

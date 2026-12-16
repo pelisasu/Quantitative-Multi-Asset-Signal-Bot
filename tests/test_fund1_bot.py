@@ -102,3 +102,28 @@ def test_message_nan_component_honest():
     assert "N/A (data kurang)" in msg, "komponen NaN wajib dilabel jujur N/A"
     msg2 = f.build_message(0.5, "GOLD-FRIENDLY", 0.5, -0.2, False, "GOLD-FRIENDLY")
     assert "+0.50" in msg2 and "-0.20" in msg2, "komponen valid tetap terformat"
+
+
+def test_vix_spike_threshold_causal():
+    sys.path.insert(0, REPO)
+    import fund1_bot as f
+    rng = np.random.default_rng(11)
+    s = pd.Series(20 + rng.normal(0, 3, 500).cumsum().clip(10, 60))
+    spike, detail = f.vix_fear_spike(s)
+    mom = s.diff(20)
+    thr_expected = mom.iloc[:-1].expanding(min_periods=252).quantile(0.80).iloc[-1]
+    assert spike == bool(mom.iloc[-1] > thr_expected), "ambang wajib shift(1) — tanpa hari ini"
+    assert (detail is None) or ("ambang-q80" in detail)
+    # seri pendek (< min_periods) -> tidak pernah spike
+    spike2, _ = f.vix_fear_spike(s.iloc[:100])
+    assert spike2 is False
+
+
+def test_message_vix_note_honest():
+    sys.path.insert(0, REPO)
+    import fund1_bot as f
+    msg_plain = f.build_message(-0.7, "NETRAL", -0.7, 0.2, False, "NETRAL")
+    assert "fear-spike" not in msg_plain
+    msg_spike = f.build_message(0.5, "GOLD-FRIENDLY", 0.5, 0.2, False, "NETRAL",
+                                "Δ20 +9.1 > ambang-q80 +7.2")
+    assert "fear-spike VIX aktif" in msg_spike and "BUKAN sinyal" in msg_spike
