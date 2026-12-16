@@ -68,6 +68,11 @@ jobs:
           set -euo pipefail
           if [ ! -f compare_state.db ]; then echo "no compare_state.db"; exit 0; fi
           cp compare_state.db /tmp/compare_state.db
+          # v4.9.24b (RN-043 hotfix): file kerja HARUS dihapus sebelum checkout
+          # branch compare-state — dulu dibiarkan sebagai untracked, git menolak
+          # checkout ("untracked working tree files would be overwritten") dan
+          # persist gagal di setiap run setelah pertama.
+          rm -f compare_state.db
           git config user.email "actions@users.noreply.github.com"
           git config user.name "compare-state-sync"
           ok=""
