@@ -4,7 +4,9 @@ Lahir dari R-30 (validasi faktor makro 12 thn, 3.014 hari) + deliberasi Gemini.
 - Faktor lolos gerbang empiris: impuls DXY (IC +0.090, monotonik, 4/5 fold)
   dan rasio Au/Ag (IC +0.092, 4/5 fold, non-monotonik -> bobot setengah).
 - Faktor GUGUR: kurva yield (IC 0.015), Cu/Au (0.016), momentum GC (tak stabil).
-- Real yield (DFII10): menunggu validasi runner (R-31) -> BELUM masuk skor.
+- Real yield: R-31 (DFII10/FRED) terhalang sandbox; R-32 menguji proxy keyless TIP/IEF
+  -> GUGUR gerbang (IC negatif, non-monotonik) -> tidak masuk skor. cutoff +-0.35
+  terkonfirmasi empiris (R-32c): okupansi 15/70/14%, separasi fwd10d +73.8 vs -19.8 bps.
 
 KONTRAK JUJUR (dijaga tes):
 - Keluaran = label REZIM, BUKAN sinyal trading. Sinyal resmi tetap bot utama.

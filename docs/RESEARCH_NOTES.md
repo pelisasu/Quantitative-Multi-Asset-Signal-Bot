@@ -1238,3 +1238,57 @@ Rencana **R-32 (keyless, Yahoo-saja, sandbox-runnable)**:
 menjempan R-31 yang terhalang FRED); (c) ukur okupansi rezim historis utk kalibrasi
 cutoff; (d) uji Au/Ag modifier-biner vs linear. FUND-1 v2 hanya jika lolos gerbang
 IC + fold + persetujuan pemilik.
+
+## RN-032 — R-32: Re-validasi FUND-1 v1 (horizon 5d/10d, TIP/IEF, cutoff, Au/Ag biner) (2026-12-16)
+
+**Eksekusi rencana RN-031** penuh di sandbox — 100% keyless Yahoo (tanpa FRED, tanpa kunci).
+Sampel 3.262 hari terselaraskan (2013-12-19 → 2026-12-14); GC=F, SLV, DX-Y.NYB, TIP, IEF.
+Protokol gerbang RN-030: faktor lag-1 hari, Spearman IC, 5 fold interleaved, monotonik kuintil.
+Target diuji di TIGA horizon (fwd 5d/10d/20d) untuk menjawab keluhan mismatch horizon.
+
+**(a) Mismatch horizon 20h vs 20d — TERJAWAB, kekhawatiran Gemini TIDAK terkonfirmasi:**
+| Faktor | IC 5d | IC 10d | IC 20d | Gerbang |
+|---|---|---|---|---|
+| Impuls DXY (−Δ20 DXY) | +0.045 | **+0.073** | +0.096 | LOLOS di 10d (5/5 fold, mono) |
+| Momentum Au/Ag (Δ20 GC/SLV) | +0.021 | +0.039 | +0.066 | GUGUR di semua horizon (non-monotonik) |
+| **FUND-1 v1 komposit** | +0.054 | **+0.086** | +0.122 | **LOLOS di 5d & 10d** (5/5 fold, mono) |
+
+DXY-impuls justru LEBIH KUAT di 10d/20d daripada 5d — fitur Δ20 tidak noise pada target
+menengah. Au/Ag sendirian memang lemah (konvergensi Gemini benar TENTANG KOMPONENNYA), tetapi
+komposit 0.6/0.4 lebih robust dari kedua komponennya di semua horizon (diversifikasi bekerja).
+
+**(b) TIP/IEF (proxy real-yield keyless) — GUGUR, R-31 ditutup:**
+IC −0.075 / **−0.091** / −0.126 (5d/10d/20d), 5/5 fold konsisten TAPI tanda NEGATIF
+(bertentangan dengan hipotesis real-yield) dan non-monotonik di semua horizon. Kemungkinan
+penyebab: rasio TIP/IEF tercemar pergerakan breakeven (ekspektasi inflasi), bukan real-yield
+bersih — saat ekspektasi inflasi naik TIP mengungguli IEF tanpa real yield turun.
+**Keputusan: TIDAK masuk FUND-1.** Varian komposit v2a (+TIP/IEF 0.25) IC turun ke +0.048,
+non-monotonik → gugur juga.
+
+**(c) Kalibrasi cutoff empiris (jawaban divergensi Gemini 0.25 vs 0.50):**
+| Cutoff | Okupansi (F/N/H) | Flip persist-2/thn | mean fwd10d F vs H | Hit-rate F / H |
+|---|---|---|---|---|
+| 0.25 | 21.6 / 56.0 / 22.4% | 25.5 | +67.6 vs −5.1 bps | 0.605 / 0.502 |
+| **0.35** | **15.1 / 70.5 / 14.4%** | **19.8** | **+73.8 vs −19.8 bps** | **0.613 / 0.473** |
+| 0.50 | 7.4 / 85.7 / 7.0% | 12.7 | +39.0 vs −18.5 bps | 0.586 / 0.478 |
+
+**±0.35 TERKONFIRMASI empiris**: separasi bucket terlebar (+93.6 bps), okupansi seimbang,
+churn moderat. 0.25 = lebih berisik (flip 25.5/thn); 0.50 = FRIENDLY terlalu jarang & melemah
+(+39.0 bps < NETRAL +40.1) — inilah bukti yang tidak bisa diberikan kedua ronde Gemini.
+
+**(d) Au/Ag modifier-biner vs linear — semua varian gugur di horizon primer 10d:**
+- v2b dampened (mod 1.0/0.5 vs MA60): IC +0.085 (≈ v1), non-monotonik.
+- v2c filtered (off jika < MA60): IC +0.083, non-monotonik (lolos di 5d & 20d, tidak di 10d).
+- v2d dampener rolling-corr DXY (ρ>0 → bobot 0): IC turun +0.079, non-monotonik.
+Tidak ada varian yang mengungguli v1 di 10d → usulan demosi Au/Ag tidak diadopsi.
+(Kejujuran: mono kuintil sensitif — v2b lolos mono di 20d, v2c di 5d; tidak ada yang konsisten
+di ketiganya, v1 satu-satunya lolos mono di 2 dari 3 horizon termasuk primer 10d.)
+
+**KEPUTUSAN GERBANG: FUND-1 v1 TETAP, tanpa perubahan kode.** Cutoff ±0.35 kini berbasis ukuran,
+bukan opini. Gagal validasi TIP/IEF menutup R-31 (jalur FRED tidak diperlukan). Rekomendasi
+R-33 (opsional): uji horizon target 10d sebagai horizon kanonik FUND-1 (saat ini bot mengirim
+harian dengan z-252; tidak ada perubahan tanpa keputusan pemilik). Guard keyless R-32:
+hanya Yahoo + print/Telegram-opsional, tanpa kunci — sama dengan R-31.
+
+**Replikasi:** `python3 xau-paper/research/run_r32_fund1_revalidation.py` (butuh pandas, numpy).
+Laporan: `xau-paper/reports/R32_FUND1_REVALIDATION.json`.
