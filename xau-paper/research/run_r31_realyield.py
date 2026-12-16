@@ -25,15 +25,25 @@ TARGET_H = 20
 N_FOLDS = 5
 
 
-def fred_series(fid: str) -> pd.Series:
+def fred_series(fid: str, tries: int = 4) -> pd.Series:
+    """FRED kadang lambat -> retry keras dgn backoff (terbukti: run pertama timeout)."""
+    import time
     url = f"https://fred.stlouisfed.org/graph/fredgraph.csv?id={fid}&cosd=2006-01-01"
-    raw = urllib.request.urlopen(urllib.request.Request(
-        url, headers={"User-Agent": "R31"}), timeout=90).read().decode()
-    rows = list(csv.DictReader(io.StringIO(raw)))
-    d = {r["DATE"]: float(r[fid]) for r in rows if r.get(fid) not in (".", "", None)}
-    s = pd.Series(d, dtype=float)
-    s.index = pd.to_datetime(s.index)
-    return s.sort_index()
+    last = None
+    for i in range(tries):
+        try:
+            raw = urllib.request.urlopen(urllib.request.Request(
+                url, headers={"User-Agent": "R31"}), timeout=150).read().decode()
+            rows = list(csv.DictReader(io.StringIO(raw)))
+            d = {r["DATE"]: float(r[fid]) for r in rows if r.get(fid) not in (".", "", None)}
+            s = pd.Series(d, dtype=float)
+            s.index = pd.to_datetime(s.index)
+            return s.sort_index()
+        except Exception as e:  # noqa: BLE001
+            last = e
+            logging.warning("FRED %s percobaan %d gagal: %s", fid, i + 1, e)
+            time.sleep(10)
+    raise last if last else RuntimeError("FRED gagal")
 
 
 def yahoo_close(symbol: str, years: int = 13) -> pd.Series:
