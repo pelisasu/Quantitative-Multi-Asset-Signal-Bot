@@ -121,9 +121,10 @@ class TestOutcomeRules(unittest.TestCase):
         conn = self._mem_conn()
         s = cb._sig("SCALPING", "BUY", 100.0, 98.0, 103.0, 1.25, "uji")
         sid = cb.insert_signal(conn, s, cb.now_utc())
+        bar_ts = pd.Timestamp(cb.now_utc() + pd.Timedelta(hours=1))
         bar = pd.DataFrame(
             {"o": [101.0], "h": [103.5], "l": [97.5], "c": [100.0]},
-            index=[pd.Timestamp("2026-12-16 12:00", tz="UTC")],
+            index=[bar_ts],
         )
         hits = cb.resolve_outcomes(conn, bar, None)
         self.assertEqual(hits[0]["r"], -1.0)
@@ -133,9 +134,10 @@ class TestOutcomeRules(unittest.TestCase):
         conn = self._mem_conn()
         s = cb._sig("SCALPING", "BUY", 100.0, 98.0, 103.0, 1.25, "uji")
         cb.insert_signal(conn, s, cb.now_utc())
+        bar_ts = pd.Timestamp(cb.now_utc() + pd.Timedelta(hours=1))
         bar = pd.DataFrame(
             {"o": [101.0], "h": [103.2], "l": [100.5], "c": [103.0]},
-            index=[pd.Timestamp("2026-12-16 12:00", tz="UTC")],
+            index=[bar_ts],
         )
         hits = cb.resolve_outcomes(conn, bar, None)
         self.assertAlmostEqual(hits[0]["r"], 1.5, places=2)
@@ -157,9 +159,14 @@ class TestSelfTestAndWorkflow(unittest.TestCase):
         self.assertIn("compare-state", wf)
         self.assertIn("compare_bot.py --mode live", wf)
         main_wf = (ROOT / ".github" / "workflows" / "signal_bot.yml").read_text(encoding="utf-8")
-        self.assertIn("compare_bot.yml/dispatches", main_wf)
-        self.assertIn("-lt 720", main_wf)
-        self.assertIn("Trigger Compare Bot piggyback", main_wf)
+        self.assertIn("Trigger side bots piggyback", main_wf, "RN-044: keep-alive generik")
+        for wf_file in ("compare_bot.yml", "sirine_bot.yml", "revo_analyst.yml"):
+            self.assertIn(wf_file, main_wf)
+        self.assertIn('"compare_bot.yml:720" "sirine_bot.yml:3600" "revo_analyst.yml:2400"', main_wf)
+        sirine = (ROOT / ".github" / "workflows" / "sirine_bot.yml").read_text(encoding="utf-8")
+        self.assertGreaterEqual(sirine.count("- cron:"), 2, "RN-044: sirine butuh slot cadangan")
+        revo = (ROOT / ".github" / "workflows" / "revo_analyst.yml").read_text(encoding="utf-8")
+        self.assertIn("2,17,32,47", revo, "RN-044: revo wajib 4 slot/jam")
 
     def test_methods_differ_from_main_bot(self):
         src = (ROOT / "compare_bot.py").read_text(encoding="utf-8")
