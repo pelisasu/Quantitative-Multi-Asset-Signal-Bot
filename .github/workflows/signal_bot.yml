@@ -43,6 +43,9 @@ on:
 
 permissions:
   contents: write
+  # v4.9.22 (RN-041): run live memicu FUND-1 sekali sehari (piggyback) — butuh
+  # actions: write untuk workflow_dispatch fund1_bot.yml dengan GITHUB_TOKEN.
+  actions: write
 
 # Satu grup untuk LIVE + AUDIT + BACKTEST agar state DB/JSON tidak pernah balapan (race condition)
 concurrency:
@@ -147,6 +150,36 @@ jobs:
         run: |
           set -euo pipefail
           python bot.py --mode "$MODE"
+
+      - name: Trigger FUND-1 daily (piggyback on live tick)
+        # v4.9.22 (RN-041): scheduler GitHub kerap me-drop slot FUND-1 (1x/hari,
+        # 07:15 UTC) — satu drop = satu hari tanpa laporan makro. Run live datang
+        # presisi tiap 5 menit lewat scheduler eksternal (RN-024), jadi FUND-1
+        # dipicu di sini: tick live pertama pada/after 07:15 UTC yang mendapati
+        # belum ada run FUND-1 hari ini akan men-dispatch fund1_bot.yml.
+        # GITHUB_TOKEN sah untuk workflow_dispatch (pengecualian resmi aturan
+        # "events from GITHUB_TOKEN"). Cron GitHub FUND-1 dibiarkan: concurrency
+        # fund1-pipeline (cancel-in-progress: false) mencegah balapan.
+        if: github.event_name != 'pull_request' && (github.event.inputs.mode || 'live') == 'live'
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          NOW_MIN=$(date -u +%H%M)
+          if [ "${NOW_MIN}" -lt 715 ]; then
+            echo "belum 07:15 UTC — skip (FUND-1 hanya slot 14:15 WIB)"
+            exit 0
+          fi
+          TODAY=$(date -u +%F)
+          RAN=$(gh api "repos/${REPO}/actions/workflows/fund1_bot.yml/runs?created=%3E%3D${TODAY}&per_page=1" --jq '.total_count')
+          if [ "${RAN}" != "0" ]; then
+            echo "FUND-1 sudah jalan ${RAN}x hari ini — skip"
+            exit 0
+          fi
+          gh api -X POST "repos/${REPO}/actions/workflows/fund1_bot.yml/dispatches" -f ref=main
+          echo "FUND-1 dispatched (piggyback RN-041) pada $(date -u +%FT%TZ)"
 
       - name: Checkpoint SQLite WAL before persisting state
         if: always() && github.event_name != 'pull_request'
