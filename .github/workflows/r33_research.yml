@@ -1,0 +1,47 @@
+name: R-33 Research (Kalibrasi operasional FUND-1 — keyless Yahoo)
+
+on:
+  workflow_dispatch:  # riset on-demand — TANPA schedule agar tidak pernah spam
+
+permissions:
+  contents: write
+
+concurrency:
+  group: research-pipeline
+  cancel-in-progress: false
+
+jobs:
+  r33:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: "pip"
+
+      - name: Install Python dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Run R-33 (100% keyless Yahoo)
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+        run: |
+          set -euo pipefail
+          python xau-paper/research/run_r33_horizon_canonical.py || echo "::warning::R-33 gagal (non-fatal)"
+
+      - name: Commit report ke main
+        if: always()
+        run: |
+          if [ -f xau-paper/reports/R33_HORIZON_CANONICAL.json ]; then
+            git config user.name "mistralai"; git config user.email "bot@users.noreply.github.com"
+            git add xau-paper/reports/R33_HORIZON_CANONICAL.json
+            git diff --cached --quiet || (git commit -m "R-33 report [skip ci]" && git push origin main || echo "[r33] push report gagal (non-fatal)")
+          fi

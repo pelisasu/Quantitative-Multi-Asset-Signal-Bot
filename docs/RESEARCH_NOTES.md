@@ -1292,3 +1292,74 @@ hanya Yahoo + print/Telegram-opsional, tanpa kunci — sama dengan R-31.
 
 **Replikasi:** `python3 xau-paper/research/run_r32_fund1_revalidation.py` (butuh pandas, numpy).
 Laporan: `xau-paper/reports/R32_FUND1_REVALIDATION.json`.
+
+## RN-033 — R-33: Kalibrasi operasional FUND-1 pada horizon kanonik 10d (2026-12-16)
+
+**Pertanyaan**: apakah parameter operasional FUND-1 v1 (persistence 2 hari, z-252, cutoff
+0.35) optimal pada horizon fwd10d yang tervalidasi R-32? Keyless Yahoo, 3.262 hari,
+simulasi kausal (rezim terkonfirmasi hanya fungsi bucket masa lalu).
+
+**(a) Baseline bucket mentah (tanpa persistence) di fwd10d** — cocok persis dgn R-32c
+(sanitas antar-runner): FRIENDLY +73.8 bps vs HOSTILE −19.8 bps, spread 93.6 bps,
+hit-rate 0.613 / 0.473.
+
+**(b) Persistence (simulasi kausal, edge-capture = spread terwujud / baseline)**:
+| Persist | Spread fwd10d | Capture | Flip/thn | Align% |
+|---|---|---|---|---|
+| 1 | 93.6 bps | 1.000 | 24.8 | 100% |
+| **2 (v1)** | **86.1 bps** | **0.920** | **14.3** | **92.3%** |
+| 3 | 94.7 bps | 1.012 | 10.5 | 87.9% |
+| 5 | 89.7 bps | 0.958 | 7.6 | 81.4% |
+| 10 | 71.1 bps | 0.760 | 3.9 | 72.8% |
+
+Persist=2 menangkap 92% edge teoretis dgn churn moderat; persist=3 secara titik lebih
+tinggi (101%) tapi selisih ±7 bps berada dalam zona derau — dan pada prokomposit
+eksperimen awal (z dari jumlah tertimbang, deviasi definisi yang sudah dikoreksi)
+ranking-nya NON-MONOTONIK (2→3→5: 86%→56%→103%) = bukti sensitivitas sampling.
+Persist≥10 jelas merusak (capture 76%).
+
+**(c) Z-window (gerbang fwd10d, persist=2)**:
+| Window | IC | Mono | Spread kondisional |
+|---|---|---|---|
+| 126 | +0.072 | tidak | 56.8 bps |
+| **252 (v1)** | **+0.086** | **YA — satu-satunya lolos gerbang** | 93.6 bps |
+| 504 | +0.105 | tidak | 104.0 bps |
+
+z-504 punya IC & spread tertinggi TAPI non-monotonik → disiplin gerbang: tidak diubah
+dengan satu ukuran kuintil yang sensitif (pelajaran R-32d).
+
+**KEPUTUSAN GERBANG: parameter operasional FUND-1 v1 TERVERIFIKASI — tidak ada perubahan.**
+Persistence 2 & z-252 & cutoff 0.35 kini punya dasar empiris penuh di horizon kanonik 10d.
+
+**Replikasi:** `python3 xau-paper/research/run_r33_horizon_canonical.py`.
+Laporan: `xau-paper/reports/R33_HORIZON_CANONICAL.json`.
+
+## RN-034 — R-34: Riset faktor makro keyless baru — SEMUA GUGUR (2026-12-16)
+
+**Kandidat** (momentum Δ, z-252, lag 1 hari, gerbang RN-030 pada fwd10d & fwd20d,
+3.262 hari): stres kredit Δ20(HYG/LQD), impuls inflasi Δ20(USO), fear Δ10/Δ20(^VIX),
+reflasi Δ20(XLE/XLU).
+
+| Faktor | IC 10d | IC 20d | Fold 20d | Keputusan |
+|---|---|---|---|---|
+| Stres kredit (HYG/LQD) | −0.061 | −0.091 | 5/5 | **GUGUR** — non-monotonik |
+| Impuls inflasi (USO) | −0.026 | −0.083 | 5/5 | **GUGUR** — non-monotonik |
+| Fear VIX (Δ10) | +0.026 | +0.011 | 5/5 | **GUGUR** — IC di bawah gerbang |
+| Fear VIX (Δ20) | +0.038 | +0.066 | 5/5 | **GUGUR** — non-monotonik |
+| Reflasi (XLE/XLU) | +0.002 | −0.046 | 5/5 (2/5 di 10d) | **GUGUR** |
+
+**Temuan jujur**:
+1. Stres kredit sign-nya NEGATIF (stres HYG/LQD naik → emas justru turun) — bertentangan
+   dgn narasi risk-off; konsisten dgn ko-movemen dolar saat stres kredit. Bukan faktor
+   linear yang layak, apalagi non-monotonik di kedua horizon.
+2. VIX Δ20 → fwd20d adalah near-miss menarik (IC +0.066, 5/5 fold konsisten) tapi gagal
+   monotonik — dicatat sebagai kandidat eksplorasi bentuk-nonlinear di masa depan,
+   BUKAN masuk FUND-1.
+3. Gerbang kembali membuktikan fungsinya: 5 kandidat baru, 0 lolos — FUND-1 v1 tetap
+   komposit terbaik yang pernah lolos gerbang sejak R-30.
+
+**KEPUTUSAN: tidak ada faktor baru.** FUND-1 v1 (0.6·z(−ΔDXY20) + 0.4·z(ΔAuAg20),
+z-252, cutoff 0.35, persist 2) tetap final untuk v1.
+
+**Replikasi:** `python3 xau-paper/research/run_r34_new_macro_factors.py`.
+Laporan: `xau-paper/reports/R34_NEW_MACRO_FACTORS.json`.
