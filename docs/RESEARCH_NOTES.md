@@ -1599,3 +1599,27 @@ di `signal_bot.yml`, berjalan pada run live:
 `fund1-daily` di cron-job.org tidak diperlukan (hapus bila sempat dibuat).
 
 **Guard test**: `tests/test_v4922_fund1_piggyback.py` (5 tes kontrak workflow).
+
+## RN-042 (2026-12-16, v4.9.23) — Termometer sinyal harian di Telegram audit
+
+**Latar.** Pemilik bertanya "kapan sinyal pertama muncul?" — selama ini satu-satunya
+jawaban terukur ada di log Actions (skor kandidat vs ambang), yang tidak bisa
+dibaca harian tanpa akses teknis. Penolakan gate sehat (skor kurang) tidak
+kelihatan dari luar, terasa seperti "bot diam tanpa alasan".
+
+**Perbaikan.** Termometer sinyal harian (laporan jujur jarak, BUKAN alarm):
+- Run live mencatat skor kandidat terbaik per `instrument:mode` (dari diag
+  penolakan `score<NN`, `max(sb, ss)`) ke state key `signal_thermo` — digabung
+  max lintas run (`thermo_merge_daily`), reset otomatis per tanggal UTC.
+- Audit (digest Telegram) menambah baris:
+  `🌡️ Termometer sinyal: XAUUSD:SCALPING 65/74 (−9) | ...` — plus
+  "belum ada kandidat terevaluasi hari ini" bila kosong.
+- Semua kegagalan termometer non-fatal (try/except, tidak menyentuh gating,
+  risk engine, maupun persist state lain).
+
+**Efek.** Setiap audit Telegram (±4×/hari) pemilik melihat seberapa dekat
+kandidat terbaik ke ambang kalibrasi — "seberapa dekat sinyal pertama" kini
+terukur, bukan tebakan.
+
+**Guard test**: `tests/test_v4923_thermo.py` (11 tes: parse diag, record max,
+reset harian, merge lintas run, kontrak wiring). Suite: 234 passed.

@@ -60,7 +60,7 @@ except Exception:
 # ==============================================================================
 # CENTRAL CONFIG
 # ==============================================================================
-BOT_VERSION = "v4.9.21-XAU-NAS"
+BOT_VERSION = "v4.9.23-XAU-NAS"
 # v4.9.1: jurnal OP Pribadi (Revo Analyst) — dibaca audit utk laporan untung/rugi gabungan
 ANALYST_JOURNAL_PATH = Path(__file__).resolve().parent / "analyst_journal.jsonl"
 
@@ -153,6 +153,10 @@ _REJECT_CTX: Tuple[str, str] = ("", "")
 # anti-kemarau (272 kegagalan data senyap INTRADAY tak terdeteksi berhari-hari).
 _RUN_DATA_FAILS: int = 0
 _RUN_DATA_OK: int = 0
+# v4.9.23 (RN-042): termometer sinyal harian — skor kandidat terbaik per
+# instrument:mode hari ini (run lokal; digabung harian ke state saat flush,
+# dibaca audit untuk laporan Telegram "seberapa dekat sinyal pertama").
+_THERMO: Dict[str, Any] = {}
 
 
 def _set_reject_ctx(instrument: str, mode: str) -> None:
@@ -416,6 +420,47 @@ def note_reject(category: str) -> None:
     if _REJECT_CTX[0] and _REJECT_CTX[1]:
         _k = f"{_REJECT_CTX[0]}:{_REJECT_CTX[1]}:{category}"
         _REJECTS_DETAIL[_k] = _REJECTS_DETAIL.get(_k, 0) + 1
+
+
+# v4.9.23 (RN-042): termometer sinyal harian ================================
+def thermo_parse_diag(diag: str) -> Optional[Tuple[int, int]]:
+    """Ekstrak (skor_terbaik, ambang) dari diag penolakan '(score<NN)', None bila bukan."""
+    m = re.search(r"score<(\d+)", str(diag))
+    if not m:
+        return None
+    threshold = int(m.group(1))
+    sb = re.search(r"\bsb=(\d+)", str(diag))
+    ss = re.search(r"\bss=(\d+)", str(diag))
+    best = max(int(sb.group(1)) if sb else 0, int(ss.group(1)) if ss else 0)
+    return best, threshold
+
+
+def thermo_record(instrument: str, mode: str, score: int, threshold: int) -> None:
+    today = now_utc().strftime("%Y-%m-%d")
+    if _THERMO.get("date") != today:
+        _THERMO.clear()
+        _THERMO["date"] = today
+        _THERMO["scores"] = {}
+    key = f"{instrument}:{mode}"
+    prev = _THERMO["scores"].get(key)
+    if not isinstance(prev, dict) or int(score) > int(prev.get("score", -1)):
+        _THERMO["scores"][key] = {"score": int(score), "threshold": int(threshold)}
+    else:
+        prev["threshold"] = int(threshold)
+
+
+def thermo_merge_daily(prev: Any, cur: Dict[str, Any]) -> Dict[str, Any]:
+    """Gabung rekor termometer: tanggal sama → max per kunci; beda tanggal → timpa."""
+    if not isinstance(prev, dict) or prev.get("date") != cur.get("date"):
+        return {"date": cur.get("date"), "scores": dict(cur.get("scores") or {})}
+    merged: Dict[str, Any] = {"date": cur["date"], "scores": dict(prev.get("scores") or {})}
+    for k, v in (cur.get("scores") or {}).items():
+        p = merged["scores"].get(k)
+        if not isinstance(p, dict) or int(v.get("score", -1)) > int(p.get("score", -1)):
+            merged["scores"][k] = dict(v)
+        else:
+            p["threshold"] = int(v.get("threshold", p.get("threshold", 0)))
+    return merged
 
 
 # v4.9.20 (RN-039): alarm anti-kemarau gerbang data. Dgn run tiap ±5 menit,
@@ -2704,6 +2749,13 @@ def evaluate_signal(
             _cat = "spread_wide"
         elif "score<" in _d:
             _cat = "score"
+            # v4.9.23 (RN-042): catat skor kandidat terbaik utk termometer harian
+            try:
+                _pt = thermo_parse_diag(_d)
+                if _pt:
+                    thermo_record(instrument, mode, _pt[0], _pt[1])
+            except Exception:
+                pass
         else:
             _cat = "gate"
         note_reject(_cat)
@@ -5040,6 +5092,22 @@ def run_audit(conn: sqlite3.Connection) -> None:
         lines.append(f"📰 News gate USD: {_mode_txt}{_flag} | blackout={'AKTIF' if ng['blackout'] else 'tidak'}")
     except Exception:
         pass
+    # v4.9.23 (RN-042): termometer sinyal — seberapa dekat kandidat terbaik
+    # hari ini ke ambang kalibrasi. Laporan jujur jarak, BUKAN alarm.
+    try:
+        raw_t = state_get(conn, "signal_thermo")
+        _th = json.loads(raw_t) if raw_t else None
+        _today = now_utc().strftime("%Y-%m-%d")
+        if isinstance(_th, dict) and _th.get("date") == _today and _th.get("scores"):
+            _parts = []
+            for _k, _v in sorted(_th["scores"].items()):
+                _gap = int(_v.get("threshold", 0)) - int(_v.get("score", 0))
+                _parts.append(f"{_k} {_v.get('score')}/{_v.get('threshold')} (−{_gap})")
+            lines.append("🌡️ Termometer sinyal: " + " | ".join(_parts))
+        else:
+            lines.append("🌡️ Termometer sinyal: belum ada kandidat terevaluasi hari ini")
+    except Exception:
+        pass
     if hibernating:
         lines.append("⚠️ Status: SAFE MODE (hibernasi aktif)")
 
@@ -5377,6 +5445,15 @@ def main() -> None:
                 state_set(conn, "reject_counts_detail", json.dumps(cur_d))
         except Exception:
             pass
+        # v4.9.23 (RN-042): flush termometer sinyal harian ke state (digabung
+        # harian agar max lintas run tetap tersimpan di DB durable).
+        try:
+            if _THERMO.get("scores"):
+                raw_t = state_get(conn, "signal_thermo")
+                prev_t = json.loads(raw_t) if raw_t else None
+                state_set(conn, "signal_thermo", json.dumps(thermo_merge_daily(prev_t, _THERMO)))
+        except Exception as _te:
+            logging.warning(f"[thermo] gagal simpan termometer: {_te}")
         # v4.9.20 (RN-039): streak kegagalan gerbang data (mode enabled) + alarm
         # Telegram anti-kemarau — kegagalan senyap 272x (RN-038) tak boleh terulang.
         try:

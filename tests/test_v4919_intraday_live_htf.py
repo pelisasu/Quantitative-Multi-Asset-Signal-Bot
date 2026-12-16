@@ -152,7 +152,7 @@ class TestIntradayLiveHtfMath(unittest.TestCase):
         self.assertLess(len(htf), TF["min_bars_htf"])
 
     def test_bot_version_bumped(self):
-        self.assertTrue(bot.BOT_VERSION.startswith("v4.9.21"))
+        self.assertTrue(bot.BOT_VERSION.startswith("v4.9.23"))
 
 
 if __name__ == "__main__":

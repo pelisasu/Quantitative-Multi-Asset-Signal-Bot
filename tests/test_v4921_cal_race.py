@@ -61,7 +61,7 @@ class TestCalibrationOwnershipContract(unittest.TestCase):
         self.assertIn("calibrated_params_v4_2.json", src, "Audit tetap penulis file kalibrasi")
 
     def test_bot_version_bumped(self):
-        self.assertTrue(bot.BOT_VERSION.startswith("v4.9.21"))
+        self.assertTrue(bot.BOT_VERSION.startswith("v4.9.23"))
 
 
 if __name__ == "__main__":
