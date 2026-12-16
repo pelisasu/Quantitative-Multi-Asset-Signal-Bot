@@ -1363,3 +1363,65 @@ z-252, cutoff 0.35, persist 2) tetap final untuk v1.
 
 **Replikasi:** `python3 xau-paper/research/run_r34_new_macro_factors.py`.
 Laporan: `xau-paper/reports/R34_NEW_MACRO_FACTORS.json`.
+
+## RN-035 — R-35: Eksplorasi nonlinear VIX Δ20 — fear-spike LOLOS gerbang modifier (2026-12-16)
+
+**Latar**: R-34 menemukan Δ20(^VIX) → fwd20d IC +0.066 (5/5 fold) tapi kuintil
+non-monotonik = indikasi hubungan nonlinear. R-35 menguji bentuk nonlinear eksplisit
+dengan validasi stabilitas antar-5-fold (bukan gerbang linear), 3.263 hari, semua
+ambang kausal (expanding, shift(1)).
+
+**(a) Profil kuintil STABIL antar fold**: korelasi profil antar-fold 0.66 (fwd10d) /
+0.58 (fwd20d); tanda Q5−Q1 POSITIF **5/5 fold di kedua horizon** — kuintil tertinggi
+momentum fear sistematis punya return maju tertinggi. Pola non-monotonik R-34 bukan
+derau: hubungannya cembung (ekor).
+
+**(b) Ekor biner fear-spike** (Δ20 VIX > kuantil-80 expanding kausal):
+| Horizon | n | mean fwd | hit-rate | per-fold terburuk | Vonis |
+|---|---|---|---|---|---|
+| fwd10d | 656 | +48.9 bps | 0.579 | +35.9 bps / hit 0.543 | gugur (hit 1 fold < 0.55) |
+| **fwd20d** | **648** | **+108.3 bps** | **0.597** | **+80.0 bps / hit 0.561** | **LOLOS-modifier** |
+
+**(c) Interaksi level**: fwd20d — level-VIX-tinggi × momentum-naik = +107.0 bps
+(hit 0.585) vs level-rendah × momentum-turun = +49.1 bps (hit 0.526). Sinyal terkuat
+saat fear NAIK di level VIX tinggi.
+
+**Kejujuran metodologis**: (1) jendela fwd20d saling tumpang-tindih → n efektif lebih
+kecil dari 648, signifikansi statistik terbatas; (2) 2013-2026 adalah bull market emas —
+semua sel rata-rata positif, jadi edge-nya RELATIF antar-sel, bukan absolut; (3) ambang
+kuantil-80 dipilih ex-ante dari temuan R-34, bukan dipilih dari grid (anti cherry-picking).
+
+**KEPUTUSAN**: fear-spike VIX Δ20 → fwd20d **lolos gerbang MODIFIER INFORMASIONAL**
+(bukan komponen linear FUND-1, bukan sinyal trading). Kandidat penerapan yang butuh
+keputusan pemilik: (i) catatan kontekstual di pesan FUND-1 saat spike aktif; (ii) kandidat
+alert SIRINE. Tidak ada perubahan produksi tanpa persetujuan.
+
+**Replikasi:** `python3 xau-paper/research/run_r35_vix_nonlinear.py`.
+Laporan: `xau-paper/reports/R35_VIX_NONLINEAR.json`.
+
+## RN-036 — R-36: Jalur pemulihan NAS100 — ingest & audit data owner-upload (2026-12-16)
+
+**Retes sumber (2026-12-16)**: Stooq tetap mengembalikan HTML (bukan CSV) — tak terpakai;
+Yahoo tetap 422 untuk 30m >60 hari — plafon struktural RN-028 berlaku. Kalibrasi penuh
+menunggu data owner (Kaggle via browser).
+
+**Yang dibangun**: `xau-paper/research/run_r36_nas100_recalibration.py` — memindai
+`xau-paper/data/*.csv` (nama mengandung NAS/NDX/NQ/USTEC), parsing fleksibel
+(MetaTrader `Gmt time` maupun yfinance-like, pemisah ,/;/tab), audit integritas
+(high>=low, positif, close dalam rentang, gap median/p99.9, duplikat), infer timeframe,
+lalu **gerbang siap-kalibrasi** sesuai kebutuhan kalibrasi adil: M30 ≥ 10.000 bar,
+H1 ≥ 20.000 bar. Bila lolos → tulis `nas100_<tf>_clean.parquet` sebagai input R-37
+(cal-scan produksi). Tanpa data → keluar rapi dgn instruksi (non-fatal).
+
+**Parsing teruji**: CSV gaya MetaTrader (12.000 bar M30) dan yfinance-like (21.000 bar H1)
+— TF ter-infer benar, sanity pass.
+
+**Yang diminta dari pemilik** (5 menit, browser saja):
+1. Buka `kaggle.com/datasets/novandraanugrah/nasdaq-100-nas100-historical-price-data` → Download
+2. Di GitHub repo: Add file → Upload files → `xau-paper/data/` → upload CSV yang
+   namanya mengandung NAS/NDX/NQ/USTEC (M30/H1 paling penting)
+3. Jalankan ulang `python3 xau-paper/research/run_r36_nas100_recalibration.py` — vonis
+   SIAP_KALIBRASI / DATA_TIDAK_CUKUP + laporan JSON
+
+**Replikasi:** `python3 xau-paper/research/run_r36_nas100_recalibration.py`.
+Laporan: `xau-paper/reports/R36_NAS100_DATA_AUDIT.json`.
