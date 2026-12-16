@@ -1501,3 +1501,34 @@ Bot TIDAK dijanjikan langsung bersinyal — yang dijanjikan: gerbang data tidak 
 menyumbat, semua reject berikutnya adalah keputusan strategi sungguhan.
 
 **Replikasi**: `python3 -c "import bot; print(bot.fetch_pair_locked('XAUUSD','INTRADAY'))"`.
+
+## RN-039 — Bot siap tempur: alarm anti-kemarau gerbang data + sumber mati dibuang (2026-12-16, v4.9.20)
+
+**Latar**: RN-038 membuktikan 272 kegagalan data XAUUSD:INTRADAY berlangsung
+BERHARI-HARI tanpa satu pun alarm — bot diam, pemilik tidak tahu. Breakdown log 48
+jam (386 run di-parse): 90% evaluasi INTRADAY (294/328) tergelINC di gerbang data;
+SCALPING sehat (128 evaluasi sesi, 85 sampai tahap skor, 0 lolos threshold — pasar
+choppy/RANGE). Mode lain disabled oleh kalibrasi (sesuai desain).
+
+**Perubahan (2, keduanya operasional — tidak menyentuh logika sinyal/kalibrasi)**:
+1. **Alarm anti-kemarau (data-fail streak)**: setiap evaluasi mode ENABLED yang
+   gagal gerbang data menaikkan streak di state (`data_fail_streak`); satu evaluasi
+   sukses mengembalikannya ke 0. Saat streak mencapai 12 (≈1 jam dgn run 5-menit)
+   bot mengirim peringatan Telegram, lalu mengingatkan tiap +96 (≈8 jam) sampai
+   pulih. Bunyi alarm menyertakan sumber terburuk run tsb. Anti-spam: hanya pada
+   ambang, tidak per run.
+2. **Sumber mati dihapus**: `yahoo_xauusd` (XAUUSD=X) 404/delisted di SETIAP run
+   (bukti log) — dibuang dari rantai fallback; `yahoo_gcf` (GC=F) tetap.
+
+**Jaminan**: logika sinyal, kalibrasi, sizing, jalur riset TIDAK disentuh (diff
+hanya: 2 akumulator, 1 helper `data_fail_alert`, wiring gerbang data & finally,
+hapus 1 sumber, versi). Guard: `tests/test_v4920_battle_ready.py` (8 tes: ambang
+alarm 12/96, reset, penghitungan gerbang data di evaluate_signal, sumber). Suite:
+368 passed.
+
+**Checklist siap tempur hari ini (2026-12-16)**:
+- INTRADAY: evaluasi 24 jam (v4.9.19), gerbang data sehat, pasca-merge 4/4 sampai
+  tahap strategi (choppy).
+- SCALPING: sesi London–NY ±15:00–21:00 WIB.
+- FUND-1 v1.1: cron 07:15 UTC = 14:15 WIB — run pertama hari ini.
+- Jika gerbang data macet lagi: alarm Telegram < 1 jam setelah insiden.

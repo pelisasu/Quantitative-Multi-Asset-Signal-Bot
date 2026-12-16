@@ -60,7 +60,7 @@ except Exception:
 # ==============================================================================
 # CENTRAL CONFIG
 # ==============================================================================
-BOT_VERSION = "v4.9.19-XAU-NAS"
+BOT_VERSION = "v4.9.20-XAU-NAS"
 # v4.9.1: jurnal OP Pribadi (Revo Analyst) — dibaca audit utk laporan untung/rugi gabungan
 ANALYST_JOURNAL_PATH = Path(__file__).resolve().parent / "analyst_journal.jsonl"
 
@@ -149,6 +149,10 @@ _REJECTS: Dict[str, int] = {}
 # dulu hanya total global, laporan audit tidak menunjukkan sumber penolakan.
 _REJECTS_DETAIL: Dict[str, int] = {}
 _REJECT_CTX: Tuple[str, str] = ("", "")
+# v4.9.20 (RN-039): akumulator gerbang data per run — bahan streak alarm
+# anti-kemarau (272 kegagalan data senyap INTRADAY tak terdeteksi berhari-hari).
+_RUN_DATA_FAILS: int = 0
+_RUN_DATA_OK: int = 0
 
 
 def _set_reject_ctx(instrument: str, mode: str) -> None:
@@ -205,7 +209,8 @@ INSTRUMENTS: Dict[str, Dict[str, Any]] = {
             {"name": "kraken_paxg",    "type": "kraken",     "symbol": "PAXGUSD",  "multiplier": 1.0, "offset": 0.0, "spot_calibrate": True},
             {"name": "coinbase_paxg",  "type": "coinbase",   "symbol": "PAXG-USD", "multiplier": 1.0, "offset": 0.0, "spot_calibrate": True},
             {"name": "yahoo_gcf",      "type": "yfinance",   "symbol": "GC=F",     "multiplier": 1.0, "offset": 0.0},
-            {"name": "yahoo_xauusd",   "type": "yfinance",   "symbol": "XAUUSD=X", "multiplier": 1.0, "offset": 0.0},
+            # v4.9.20 (RN-039): yahoo_xauusd (XAUUSD=X) DIHAPUS — simbol 404/delisted,
+            # gagal di SETIAP run live (bukti log 48h) hanya membuang waktu fallback.
         ],
         "contract": {
             "pip_value_per_lot": float(os.getenv("XAU_PIP_VALUE", "100.0")),
@@ -411,6 +416,22 @@ def note_reject(category: str) -> None:
     if _REJECT_CTX[0] and _REJECT_CTX[1]:
         _k = f"{_REJECT_CTX[0]}:{_REJECT_CTX[1]}:{category}"
         _REJECTS_DETAIL[_k] = _REJECTS_DETAIL.get(_k, 0) + 1
+
+
+# v4.9.20 (RN-039): alarm anti-kemarau gerbang data. Dgn run tiap ±5 menit,
+# 12 kegagalan beruntun ≈ 1 jam kemarau data pada mode ENABLED — wajib teriak
+# ke Telegram, bukan diam seperti insiden RN-038 (272 gagal tanpa sinyal alarm).
+DATA_FAIL_ALERT_AT = 12
+DATA_FAIL_REMIND_EVERY = 96
+
+
+def data_fail_alert(streak: int) -> bool:
+    """True saat streak menyentuh ambang pertama, lalu tiap DATA_FAIL_REMIND_EVERY."""
+    if streak <= 0:
+        return False
+    if streak == DATA_FAIL_ALERT_AT:
+        return True
+    return streak > DATA_FAIL_ALERT_AT and (streak - DATA_FAIL_ALERT_AT) % DATA_FAIL_REMIND_EVERY == 0
 
 
 # ==============================================================================
@@ -2575,6 +2596,7 @@ def evaluate_signal(
 ) -> Optional[Dict[str, Any]]:
     # v4.9.12 (audit #7 #8): semua note_reject di dalam evaluasi kandidat ini
     # ikut tercatat per instrument:mode di _REJECTS_DETAIL.
+    global _RUN_DATA_FAILS, _RUN_DATA_OK
     _set_reject_ctx(instrument, mode)
     cal = (calibrated or {}).get(f"{instrument}:{mode}")
     if cal is not None and not cal.get("enabled", True):
@@ -2608,7 +2630,9 @@ def evaluate_signal(
     if df_htf is None or df_ent is None:
         logging.info(f"[eval] {instrument} {mode} | skip: no fresh/sufficient data")
         note_reject("data")
+        _RUN_DATA_FAILS += 1
         return None
+    _RUN_DATA_OK += 1
 
     df_htf = compute_indicators(df_htf)
     df_ent = compute_indicators(df_ent)
@@ -5317,6 +5341,27 @@ def main() -> None:
                 state_set(conn, "reject_counts_detail", json.dumps(cur_d))
         except Exception:
             pass
+        # v4.9.20 (RN-039): streak kegagalan gerbang data (mode enabled) + alarm
+        # Telegram anti-kemarau — kegagalan senyap 272x (RN-038) tak boleh terulang.
+        try:
+            _ds_prev = int(state_get(conn, "data_fail_streak") or 0)
+            _ds_new = 0 if _RUN_DATA_OK > 0 else _ds_prev + _RUN_DATA_FAILS
+            if _ds_new != _ds_prev:
+                state_set(conn, "data_fail_streak", str(_ds_new))
+            if data_fail_alert(_ds_new):
+                _top = ", ".join(
+                    f"{k}={v}" for k, v in sorted(_REJECTS_DETAIL.items(), key=lambda kv: -kv[1])
+                    if k.endswith(":data")
+                ) or "tidak ada detail per-mode run ini"
+                send_telegram(
+                    f"🚨 <b>Bot {BOT_VERSION} — GERBANG DATA MACET</b>\n"
+                    f"<code>{_ds_new} evaluasi beruntun (mode enabled) gagal data.\n"
+                    f"Run ini: {_top}\n"
+                    f"Aksi: cek log Actions → [eval] ... no fresh/sufficient data</code>"
+                )
+                logging.warning(f"[data-watch] streak={_ds_new} -> alarm Telegram terkirim")
+        except Exception as _e:
+            logging.warning(f"[data-watch] gagal: {_e}")
         conn.close()
         logging.info(f"[run] {BOT_VERSION} end={now_utc_iso()}")
 
