@@ -1656,3 +1656,22 @@ rekap harian 21:05–21:20 UTC (04:05–04:20 WIB).
 **Guard test**: `tests/test_v4924_compare_bot.py` (13 tes: indikator, 3 mesin,
 aturan SL-first, self-test bawaan, kontrak workflow, kontrak perbedaan metode).
 Suite: 247 passed.
+
+## RN-044 (2026-12-16, v4.9.25) — Keep-alive generik: piggyback membangunkan SIRINE-1 & Revo Analyst
+
+**Temuan audit 14:30 UTC.** SIRINE-1 (cron jam :11) tanpa run 8 jam; Revo
+Analyst (cron :02/:32) tanpa run 10 jam — padahal state workflow "active" dan
+jadwalnya sempat sukses. Pola identik FUND-1 (RN-041): scheduler GitHub
+mem-bintangi/mem-drop jadwal low-frequency di bawah beban, sementara tick
+eksternal bot utama tetap presisi tiap 5 menit.
+
+**Perbaikan.**
+1. Step piggyback RN-043 digeneralisasi jadi "Trigger side bots piggyback
+   (keep-alive)": loop over (workflow, umur-maks) — compare_bot 720s,
+   sirine_bot 3600s, revo_analyst 2400s. Dispatch hanya bila run terakhir
+   lebih tua; kegagalan satu dispatch tidak menghentikan yang lain
+   (per-item `|| echo`), dan step tetap `continue-on-error`.
+2. Slot cron cadangan: sirine +`:41`, revo +`:17`/`:47`.
+
+**Guard test**: kontrak workflow diperbarui (umur-maks per bot + slot cadangan
+≥2 cron per workflow samping). Suite: 247 passed.

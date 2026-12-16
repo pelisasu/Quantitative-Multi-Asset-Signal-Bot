@@ -9,6 +9,7 @@ name: SIRINE-1 (Bot Terpisah — Alert Pasar Ekstrem)
 on:
   schedule:
     - cron: "11 * * * *"
+    - cron: "41 * * * *"
   workflow_dispatch:
 
 permissions:

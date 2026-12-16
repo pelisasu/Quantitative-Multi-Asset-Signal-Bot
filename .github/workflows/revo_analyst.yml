@@ -5,7 +5,7 @@ name: Revo Analyst (OP Pribadi)
 # (audit eksternal P2). Juga tidak bertabrakan dgn slot bot (8/23/35/44/53).
 on:
   schedule:
-    - cron: "2,32 * * * *"
+    - cron: "2,17,32,47 * * * *"
   workflow_dispatch:
 
 permissions:
