@@ -69,12 +69,13 @@ class TestDataFailStreakAlarm(unittest.TestCase):
         """Gerbang data evaluate_signal wajib menggerakkan akumulator run."""
         bot._RUN_DATA_FAILS = 0
         bot._RUN_DATA_OK = 0
+        calibrated = {"XAUUSD:INTRADAY": {"enabled": True, "updated_at": bot.now_utc_iso()}}
         with mock.patch.object(bot, "fetch_pair_locked", return_value=(None, None, None)), \
              mock.patch.object(bot, "fetch_live_microstructure", return_value={"div_bps": 0.0, "cross_venue": ""}), \
              mock.patch.object(bot, "news_blackout", return_value=False), \
              mock.patch.object(bot, "rollover_blackout", return_value=False), \
              mock.patch.object(bot, "weekend_gap_blackout", return_value=False):
-            bot.evaluate_signal("XAUUSD", "INTRADAY", calibrated={"XAUUSD:INTRADAY": {"enabled": True}})
+            bot.evaluate_signal("XAUUSD", "INTRADAY", calibrated=calibrated)
         self.assertEqual(bot._RUN_DATA_FAILS, 1)
         self.assertEqual(bot._RUN_DATA_OK, 0)
 
@@ -92,7 +93,7 @@ class TestDataFailStreakAlarm(unittest.TestCase):
              mock.patch.object(bot, "extract_causal_swings", return_value=(None, None)), \
              mock.patch.object(bot, "precompute_signals_for_threshold", side_effect=RuntimeError("stop-here")):
             try:
-                bot.evaluate_signal("XAUUSD", "INTRADAY", calibrated={"XAUUSD:INTRADAY": {"enabled": True}})
+                bot.evaluate_signal("XAUUSD", "INTRADAY", calibrated=calibrated)
             except RuntimeError:
                 pass
         self.assertEqual(bot._RUN_DATA_OK, 1)
