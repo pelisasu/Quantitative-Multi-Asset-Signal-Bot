@@ -32,7 +32,7 @@ DATA_DIR = os.path.join(REPO, "xau-paper", "data")
 OUT_PATH = os.path.join(REPO, "xau-paper", "reports", "R36_NAS100_DATA_AUDIT.json")
 
 NAME_HINTS = ("nas", "ndx", "nq", "ustec", "us100")
-MIN_BARS = {"M30": 10000, "H1": 20000, "D1": 2500}
+MIN_BARS = {"M15": 40000, "M30": 10000, "H1": 20000, "D1": 2500}
 TF_MINUTES = {"M1": 1, "M5": 5, "M15": 15, "M30": 30, "H1": 60, "H4": 240, "D1": 1440}
 OHLC_ALIASES = {c: c.lower() for c in ("open", "high", "low", "close", "volume")}
 DATE_ALIASES = ("date", "time", "datetime", "timestamp", "gmt time", "local time")

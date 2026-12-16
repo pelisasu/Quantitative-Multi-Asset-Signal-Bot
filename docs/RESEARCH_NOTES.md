@@ -1425,3 +1425,34 @@ H1 ≥ 20.000 bar. Bila lolos → tulis `nas100_<tf>_clean.parquet` sebagai inpu
 
 **Replikasi:** `python3 xau-paper/research/run_r36_nas100_recalibration.py`.
 Laporan: `xau-paper/reports/R36_NAS100_DATA_AUDIT.json`.
+
+## RN-037 — R-37: Cal-scan NAS100 pada data owner (9 thn) — ketiga mode TETAP DISABLED (2026-12-16)
+
+**Konteks**: R-36 memverifikasi data owner-upload lolos gerbang (M30 103.693 bar, H1 51.889,
+M15 206.703, 2016-11-15 → 2025-10-01, sanity OK) — ±46× kedalaman Yahoo 30m yang dulu
+men-disable NAS100 (RN-028). R-37 menjalankan MESIN KALIBRASI PRODUKSI bot.py PERSIS
+(grid SL/TP NAS100 RN-022, threshold 66/70/74, WF 4-fold, OOS stitched, stress 2x, MC)
+pada data tersebut (jendela entry dibatasi 30-40k bar terakhir; HTF 4h resample kausal).
+
+**Hasil (semua gerbang produksi, anti-look-ahead dijaga)**:
+| Mode | Folds | OOS n / PF | Full PF (n) | MC | Stress 2x | Vonis |
+|---|---|---|---|---|---|---|
+| INTRADAY (30m) | 1/4 | 36 / 0.37 | 0.26 (79) | 1% | 0.36 | ⛔ DISABLED |
+| SWING (1h) | 0/4 | 45 / 0.73 | 1.12 (93) | 14% | 1.15 | ⛔ DISABLED |
+| SCALPING (15m) | 1/4 | 47 / 0.74 | 1.01 (92) | 18% | 0.75 | ⛔ DISABLED |
+
+**Kesimpulan penting (menjawab RN-028 secara final)**: dengan data 10-46× lebih dalam,
+ketiga mode NAS100 TETAP gagal gerbang — OOS stitched PF 0.37-0.74 (semua < 1.02),
+MC 1-18% (jauh di bawah ambang), fold pass 0-1/4. **Kegagalan NAS100 bukan kekurangan
+data, melainkan ketidakcocokan strategi** (sinyal MTF + exit produksi tidak menghasilkan
+edge OOS pada NAS100 2016-2025). Opsi "unlock via data" RN-028 kini TELAH DIUJI dan
+TERBUKTI tidak mengubah vonis.
+
+**Keputusan gerbang: NAS100 tetap DISABLED di produksi.** `calibrated_params_v4_2.json`
+TIDAK disentuh; hasil cal-scan disimpan sebagai kandidat informasional
+(`NAS100_calibrated_candidate.json`) dgn penanda "bukan produksi". Peningkatan NAS100 di
+masa depan butuh strategi yang berbeda (bukan sekadar re-kalibrasi parameter yang sama).
+
+**Replikasi:** `python3 xau-paper/research/run_r36_nas100_recalibration.py && python3
+xau-paper/research/run_r37_nas100_calscan.py` (butuh CSV owner di xau-paper/data/).
+Laporan: `xau-paper/reports/R37_NAS100_CALSCAN.json`.

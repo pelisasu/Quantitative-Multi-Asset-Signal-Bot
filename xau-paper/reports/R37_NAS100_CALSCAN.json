@@ -1,0 +1,89 @@
+{
+ "sample": {
+  "data_source": "owner-upload Kaggle via xau-paper/data (R-36)",
+  "data_end": "2025-10-01 07:00:00+00:00",
+  "entry_caps": {
+   "m15": 40000,
+   "m30": 30000,
+   "h1": 30000
+  },
+  "engine": "bot.py run_calibration machinery (produksi, RN-022)"
+ },
+ "modes": {
+  "INTRADAY": {
+   "mode": "INTRADAY",
+   "ent_bars": 30000,
+   "htf_bars": 13603,
+   "window": {
+    "start": "2023-03-21 00:30:00+00:00",
+    "end": "2025-10-01 07:00:00+00:00"
+   },
+   "enabled": false,
+   "reason": "failed_wf(folds=1/4,oos_pf=0.37,pf=0.26,mc=1%,stress2x=0.36)",
+   "threshold": 66,
+   "sl_mult": 1.6,
+   "tp_mult": 6.0,
+   "trail_mult": 1.3,
+   "oos_trades": 36,
+   "oos_pf": 0.37,
+   "folds_passed": 1,
+   "full_pf": 0.26,
+   "full_trades": 79,
+   "sqn": -5.32,
+   "max_dd": 0.2413,
+   "stress_pf_2x": 0.36,
+   "mc_prob": 0.006,
+   "runtime_sec": 4.2
+  },
+  "SWING": {
+   "mode": "SWING",
+   "ent_bars": 30000,
+   "htf_bars": 13603,
+   "window": {
+    "start": "2020-09-04 14:00:00+00:00",
+    "end": "2025-10-01 07:00:00+00:00"
+   },
+   "enabled": false,
+   "reason": "failed_wf(folds=0/4,oos_pf=0.73,pf=1.12,mc=14%,stress2x=1.15)",
+   "threshold": 66,
+   "sl_mult": 2.3,
+   "tp_mult": 3.8,
+   "trail_mult": 1.45,
+   "oos_trades": 45,
+   "oos_pf": 0.73,
+   "folds_passed": 0,
+   "full_pf": 1.12,
+   "full_trades": 93,
+   "sqn": 0.56,
+   "max_dd": 0.056,
+   "stress_pf_2x": 1.15,
+   "mc_prob": 0.136,
+   "runtime_sec": 4.3
+  },
+  "SCALPING": {
+   "mode": "SCALPING",
+   "ent_bars": 40000,
+   "htf_bars": 30000,
+   "window": {
+    "start": "2024-01-19 07:15:00+00:00",
+    "end": "2025-10-01 07:00:00+00:00"
+   },
+   "enabled": false,
+   "reason": "failed_wf(folds=1/4,oos_pf=0.74,pf=1.01,mc=18%,stress2x=0.75)",
+   "threshold": 66,
+   "sl_mult": 1.85,
+   "tp_mult": 4.8,
+   "trail_mult": 1.25,
+   "oos_trades": 47,
+   "oos_pf": 0.74,
+   "folds_passed": 1,
+   "full_pf": 1.01,
+   "full_trades": 92,
+   "sqn": 0.09,
+   "max_dd": 0.0593,
+   "stress_pf_2x": 0.75,
+   "mc_prob": 0.184,
+   "runtime_sec": 5.8
+  }
+ }
+}
