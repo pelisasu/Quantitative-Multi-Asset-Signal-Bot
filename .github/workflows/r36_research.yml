@@ -11,7 +11,7 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  36:
+  r36:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
