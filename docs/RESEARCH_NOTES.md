@@ -1675,3 +1675,25 @@ eksternal bot utama tetap presisi tiap 5 menit.
 
 **Guard test**: kontrak workflow diperbarui (umur-maks per bot + slot cadangan
 ≥2 cron per workflow samping). Suite: 247 passed.
+
+## RN-045 (2026-12-16, COMPARE v1.1) — hotfix mesin mean-reversion: insiden z=250
+
+**Gejala.** Dua sinyal SCALPING pertama pebanding (sinyal #1 & #2) tampil dengan
+z=250/z=248 — nilai mustahil (z wajar ±2–3). Kredibilitas mesin langsung dipertanyakan pemilik.
+
+**Akar masalah.** Jangkar "VWAP" v1.0 adalah proxy RMS dari typical price — secara
+konstruksi mengikuti harga terlalu rapat, sehingga deviasi close−jangkar ≈ nol dan
+rolling-std deviasinya bisa degenerate ke ~0.03 → z = dev/sd meledak. Bukan pasar
+ekstrem; statistik jangkarnya yang salah.
+
+**Perbaikan (COMPARE v1.1).**
+1. Jangkar mean-reversion: SMA 48-bar (stabil, tidak degenerate), deviasi
+   dinormalisasi **ATR14** (selalu ≥ noise bar) — `dev = (close−SMA48)/ATR14`.
+   Trigger |dev| ≥ 2.2 ATR + RSI(2) ekstrem + filter tren (tak berubah).
+2. Konfirmasi breakout sesi: ganti proxy VWAP → **open harian** (jangkar objektif).
+3. Cap harian SCALPING: maks 3 sinyal per arah/hari (anti-spam).
+4. Pesan Telegram kini menampilkan `dev=+2.6 ATR, rsi2=91, t=−1.9` — terbaca & jujur.
+5. Guard: `test_sma_dev_atr_sane_magnitude` (|dev| < 10 ATR untuk data wajar) +
+   tes "outside window" diperbaiki (sebelumnya salah bangun, lolos kebetulan).
+
+**Guard test**: suite 248 passed; self-test 6/6 lulus.

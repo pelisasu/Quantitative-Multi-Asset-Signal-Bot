@@ -5,7 +5,7 @@ Filosofi (RN-043): sengaja memakai keluarga metode yang TIDAK dipakai bot utama
 (skor komposit + walk-forward/Monte Carlo), agar hasil A/B antar keduanya
 bermakna. Tiga mesin independen:
 
-  SCALPING  — mean-reversion statistik: z-score deviasi VWAP + RSI(2) ekstrem,
+  SCALPING  — mean-reversion statistik: deviasi SMA48 dinormalisasi ATR + RSI(2) ekstrem,
               diblokir saat tren linreg signifikan (mean-rev dibunuh tren).
   INTRADAY  — breakout sesi: range London 07:00-10:00 UTC, entry ekspansi NY
               12:00-17:00 UTC, konfirmasi arah harga vs VWAP, 1x/hari/arahan.
@@ -33,7 +33,7 @@ import pandas as pd
 import requests
 
 BOT_ID = "compare-bot"
-BOT_VERSION = "COMPARE v1.0-XAU"
+BOT_VERSION = "COMPARE v1.1-XAU"
 DB_PATH = "compare_state.db"
 TD_BASE = "https://api.twelvedata.com/time_series"
 SYMBOL_TD = "XAU/USD"
@@ -137,22 +137,19 @@ def slope_tstat(closes: pd.Series, n: int) -> float:
     return slope / se if se > 0 else 0.0
 
 
-def daily_vwap(df: pd.DataFrame) -> pd.Series:
-    day = df.index.tz_convert("UTC").date if df.index.tz is not None else df.index.date
-    days = pd.Series([d.strftime("%Y-%m-%d") for d in day], index=df.index)
-    tp = (df["h"] + df["l"] + df["c"]) / 3.0
-    pv = (tp * tp).groupby(days).cumsum()
-    v = tp.groupby(days).cumsum()
-    return (pv / v) ** 0.5
+def sma_dev_atr(df: pd.DataFrame, win: int = 48) -> Tuple[float, float, float]:
+    """Deviasi close dari SMA win-bar dalam satuan ATR14 — jangkar mean-reversion.
 
-
-def vwap_dev_z(df: pd.DataFrame, win: int = 48) -> float:
-    vwap = daily_vwap(df)
-    dev = df["c"] - vwap
-    sd = dev.rolling(win, min_periods=20).std().iloc[-1]
-    if not sd or sd != sd or sd <= 0:
-        return 0.0
-    return float(dev.iloc[-1] / sd)
+    v1.0 memakai proxy VWAP (RMS typical price): mengikuti harga terlalu rapat,
+    std deviasinya bisa degenerate -> z meledak (insiden z=250, sinyal #1/#2).
+    ATR tidak pernah degenerate (selalu >= noise bar), jadi skala z jujur.
+    Return (dev_atr, sma, atr)."""
+    close = float(df["c"].iloc[-1])
+    sma = float(df["c"].rolling(win, min_periods=win // 2).mean().iloc[-1])
+    atr = float(atr_series(df, 14).iloc[-1])
+    if not atr or atr <= 0:
+        return 0.0, sma, 0.0
+    return (close - sma) / atr, sma, atr
 
 
 # ============================ MESIN 1: MEAN-REVERSION ============================
@@ -163,23 +160,23 @@ def engine_meanrev(df: pd.DataFrame) -> Tuple[Optional[Dict[str, Any]], str]:
     atr = float(atr_series(df, 14).iloc[-1])
     if not atr or atr <= 0:
         return None, "atr tidak valid"
-    z = vwap_dev_z(df)
+    dev, sma, _ = sma_dev_atr(df)
     rsi2 = float(rsi_series(df["c"], 2).iloc[-1])
     t1h = slope_tstat(df["c"], 50)
     close = float(df["c"].iloc[-1])
     if abs(t1h) >= SLOPE_T_BLOCK:
         return None, f"tren signifikan t={t1h:+.1f} (mean-rev diblokir)"
-    if z <= -Z_ENTRY and rsi2 <= RSI2_BUY_MAX:
+    if dev <= -Z_ENTRY and rsi2 <= RSI2_BUY_MAX:
         sl = close - SL_ATR_MULT_MR * atr
         tp = close + TP_ATR_MULT_MR * atr
         return _sig("SCALPING", "BUY", close, sl, tp, atr,
-                    f"z={z:.2f} rsi2={rsi2:.0f} t={t1h:+.1f} — deviasi VWAP ekstrem bawah"), "ok"
-    if z >= Z_ENTRY and rsi2 >= 100.0 - RSI2_BUY_MAX:
+                    f"dev={dev:+.1f} ATR, rsi2={rsi2:.0f}, t={t1h:+.1f} — overshoot bawah dari SMA48"), "ok"
+    if dev >= Z_ENTRY and rsi2 >= 100.0 - RSI2_BUY_MAX:
         sl = close + SL_ATR_MULT_MR * atr
         tp = close - TP_ATR_MULT_MR * atr
         return _sig("SCALPING", "SELL", close, sl, tp, atr,
-                    f"z={z:.2f} rsi2={rsi2:.0f} t={t1h:+.1f} — deviasi VWAP ekstrem atas"), "ok"
-    return None, f"z={z:.2f} rsi2={rsi2:.0f} t={t1h:+.1f}"
+                    f"dev={dev:+.1f} ATR, rsi2={rsi2:.0f}, t={t1h:+.1f} — overshoot atas dari SMA48"), "ok"
+    return None, f"dev={dev:+.1f} ATR, rsi2={rsi2:.0f}, t={t1h:+.1f}"
 
 
 # ============================ MESIN 2: BREAKOUT SESI ============================
@@ -210,18 +207,21 @@ def engine_session_breakout(df: pd.DataFrame) -> Tuple[Optional[Dict[str, Any]],
     if (hi - lo) < RANGE_MIN_ATR * atr:
         return None, f"range London sempit ({hi - lo:.2f} < {RANGE_MIN_ATR}xATR)"
     close = float(df["c"].iloc[-1])
-    vwap = float(daily_vwap(df).iloc[-1])
+    today_rows = df[df.index >= pd.Timestamp(f"{day} 00:00", tz="UTC")]
+    if today_rows.empty:
+        return None, "bar hari ini belum ada"
+    day_open = float(today_rows["o"].iloc[0])
     prev = df.iloc[:-1]
-    if close > hi and float(prev["c"].iloc[-1]) <= hi and close > vwap:
+    if close > hi and float(prev["c"].iloc[-1]) <= hi and close > day_open:
         sl = close - SL_ATR_MULT_BO * atr
         tp = close + TP_R_MULT_BO * (close - sl)
         return _sig("INTRADAY", "BUY", close, sl, tp, atr,
-                    f"breakup London hi={hi:.2f}, vwap={vwap:.2f}, range={hi - lo:.2f}"), "ok"
-    if close < lo and float(prev["c"].iloc[-1]) >= lo and close < vwap:
+                    f"breakup London hi={hi:.2f}, open hari={day_open:.2f}, range={hi - lo:.2f}"), "ok"
+    if close < lo and float(prev["c"].iloc[-1]) >= lo and close < day_open:
         sl = close + SL_ATR_MULT_BO * atr
         tp = close - TP_R_MULT_BO * (sl - close)
         return _sig("INTRADAY", "SELL", close, sl, tp, atr,
-                    f"breakdown London lo={lo:.2f}, vwap={vwap:.2f}, range={hi - lo:.2f}"), "ok"
+                    f"breakdown London lo={lo:.2f}, open hari={day_open:.2f}, range={hi - lo:.2f}"), "ok"
     return None, f"close={close:.2f} dalam range [{lo:.2f},{hi:.2f}]"
 
 
@@ -287,6 +287,13 @@ def dedup_ok(conn: sqlite3.Connection, mode: str, direction: str, now: datetime)
     if open_row:
         return False, f"masih ada sinyal OPEN {mode}"
     if mode == "SCALPING":
+        today = now.strftime("%Y-%m-%d")
+        n_dir = conn.execute(
+            "SELECT COUNT(*) FROM signals WHERE mode=? AND created_utc LIKE ? AND direction=?",
+            (mode, f"{today}%", direction),
+        ).fetchone()[0]
+        if n_dir >= 3:
+            return False, f"cap harian {mode} {direction} (3/hari, insiden spam z=250)"
         last = conn.execute(
             "SELECT created_utc FROM signals WHERE mode=? ORDER BY id DESC LIMIT 1", (mode,)
         ).fetchone()
@@ -427,7 +434,7 @@ def fmt_signal(s: Dict[str, Any], sid: int) -> str:
 
 
 ENGINE_NAMES = {
-    "SCALPING": "Mean-Reversion VWAP",
+    "SCALPING": "Mean-Reversion SMA/ATR",
     "INTRADAY": "Breakout Sesi London→NY",
     "SWING": "Turtle Donchian 55/20",
 }

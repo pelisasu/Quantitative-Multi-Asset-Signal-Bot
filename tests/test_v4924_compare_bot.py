@@ -102,8 +102,15 @@ class TestEngines(unittest.TestCase):
 
     def test_session_breakout_outside_window(self):
         df = _synth_15m()
+        df.index = df.index - pd.Timedelta(hours=6)
         sig, why = cb.engine_session_breakout(df)
         self.assertIsNone(sig)
+
+    def test_sma_dev_atr_sane_magnitude(self):
+        df = _synth_15m(n=120, seed=9)
+        dev, sma, atr = cb.sma_dev_atr(df)
+        self.assertGreater(atr, 0)
+        self.assertLess(abs(dev), 10.0, "dev dalam satuan ATR wajar — insiden z=250 (RN-045) tak boleh terulang")
 
 
 class TestOutcomeRules(unittest.TestCase):
