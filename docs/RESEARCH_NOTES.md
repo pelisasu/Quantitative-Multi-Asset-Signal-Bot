@@ -1782,3 +1782,29 @@ runner GitHub). Status: PANTAU, bukan kerusakan aktif.
 
 **Verifikasi**: unittest 256/256; pytest readiness (regressions) lulus;
 YAML valid; self-test bot lulus.
+
+## RN-048 — Shadow varian struktur-SL (slstr) & late-entry guard (extg)
+
+**Dasar.** Tindak-lanjut RN-047 (autopsi trade #2): (a) SL murni ATR menempatkan
+stop DI BAWAH BSL yang dikenali analisa 5 lapis sendiri (magnet sweep);
+(b) tidak ada guard utk entry yang mengejar ekstensi harian.
+
+**Desain (disiplin 1 variabel per varian, threshold/TP mengikuti baseline):**
+1. `slstr` — SL struktural: SELL → SL = max(SL-ATR, swing_high(12 bar) + 0.25×ATR);
+   BUY → min(SL-ATR, swing_low(12 bar) − 0.25×ATR). Hanya MELEBAR, tidak pernah
+   mengencangkan. Kausal: window berakhir di bar sinyal (tanpa lookahead).
+2. `extg` — late-entry guard: skip SELL bila fill ≤ min-low(32 bar) + 0.5×ATR
+   (mengejar dasar); skip BUY bila fill ≥ max-high(32 bar) − 0.5×ATR.
+
+**Mekanika.** Keduanya hidup di mesin shadow forward-murni (`_shadow_eval_cache`
++ 2 helper murni yang bisa diunit-test). BOT_VERSION TIDAK di-bump — skor mesin
+tidak berubah, jadi statistik shadow lama TETAP valid (pola RN-047 #4: reset
+hanya saat mesin inti berganti). Varian baru mengumpulkan data mulai sekarang;
+adopsi hanya bila PF forward ≥ baseline pada n≥20 (aturan promosi yang sudah ada).
+
+**Guard test** (`tests/test_v4925_shadow_variants.py`, 17 test): widening/
+never-tighten kedua arah, input degenerate (ATR 0/NaN), registry, wiring, dan
+2 test integrasi replay (SL tersimpan melebar; sinyal chase di-skip, sinyal
+sehat lolos).
+
+**Verifikasi**: unittest 273/273; `bot.py --mode self-test` lulus.

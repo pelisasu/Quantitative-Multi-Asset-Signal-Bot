@@ -288,6 +288,10 @@ SHADOW_CANDIDATES = {
     "tp60": {"tp_override": 6.0},
     "sl26": {"sl_override": 2.6},
     "hu55": {"hurst_min": 0.55},
+    # RN-048: varian riset dari forensik trade #2 (RN-047) — satu variabel
+    # per varian (threshold/TP mengikuti baseline), diuji forward murni.
+    "slstr": {"sl_structure": {"buffer_atr": 0.25, "lookback": 12}},
+    "extg": {"ext_guard": {"atr_mult": 0.5, "lookback": 32}},
 }
 SHADOW_FORCE = {"XAUUSD:SWING"}
 
@@ -4639,6 +4643,47 @@ def _make_shadow_allow(
     return allow
 
 
+def _ext_guard_skip(fill: float, direction: str, atr: float, win_hi: float,
+                    win_lo: float, cfg: Dict[str, Any]) -> bool:
+    """RN-048 (shadow varian): guard late-entry. SELL yang fill-nya sudah
+    dekat ekstren rendah N-bar (profil trade #2, RN-047) = mengejar ekstensi
+    → di-skip. BUY simetris terhadap ekstren tinggi. Aman utk input buruk."""
+    try:
+        if not (math.isfinite(fill) and math.isfinite(win_hi) and math.isfinite(win_lo)):
+            return False
+        if atr is None or not math.isfinite(atr) or atr <= 0:
+            return False
+        room = float(cfg.get("atr_mult", 0.5)) * atr
+        if direction == "SELL":
+            return fill <= win_lo + room
+        if direction == "BUY":
+            return fill >= win_hi - room
+        return False
+    except Exception:
+        return False
+
+
+def _structure_sl(sl_p: float, direction: str, atr: float, win_hi: float,
+                  win_lo: float, cfg: Dict[str, Any]) -> float:
+    """RN-048 (shadow varian): SL struktural — selalu DI LUAR level swing
+    N-bar (BSL/SSL) + buffer, bukan magnet sweep likuiditas. Hanya MELEBARkan
+    SL (tidak pernah mengencangkan): SELL → max(sl_atr, swing_hi + buffer);
+    BUY → min(sl_atr, swing_lo − buffer). Aman utk input buruk."""
+    try:
+        if not (math.isfinite(sl_p) and math.isfinite(win_hi) and math.isfinite(win_lo)):
+            return sl_p
+        if atr is None or not math.isfinite(atr) or atr <= 0:
+            return sl_p
+        buf = float(cfg.get("buffer_atr", 0.25)) * atr
+        if direction == "SELL":
+            return max(sl_p, win_hi + buf)
+        if direction == "BUY":
+            return min(sl_p, win_lo - buf)
+        return sl_p
+    except Exception:
+        return sl_p
+
+
 def _shadow_eval_cache(
     conn: sqlite3.Connection,
     inst: str,
@@ -4657,6 +4702,8 @@ def _shadow_eval_cache(
     now_iso: str,
     base_pf: float,
     allow: Optional[Callable[[int, str], bool]] = None,
+    sl_structure: Optional[Dict[str, Any]] = None,
+    ext_guard: Optional[Dict[str, Any]] = None,
 ) -> Optional[str]:
     if sc is None:
         return None
@@ -4683,6 +4730,19 @@ def _shadow_eval_cache(
         else:
             fill = float(ent_a["Open"][i + 1]) - spr / 2.0 - slp
             sl_p, tp_p = fill + sl_dist, fill - tp_mult * atr
+        # RN-048: guard late-entry — sinyal yang mengejar ekstren N-bar di-skip.
+        if ext_guard is not None:
+            lb = max(1, int(ext_guard.get("lookback", 32)))
+            w_hi = float(np.max(ent_a["High"][max(0, i - lb + 1): i + 1]))
+            w_lo = float(np.min(ent_a["Low"][max(0, i - lb + 1): i + 1]))
+            if _ext_guard_skip(fill, direction, atr, w_hi, w_lo, ext_guard):
+                continue
+        # RN-048: SL struktural — SL di luar swing N-bar (hanya melebar).
+        if sl_structure is not None:
+            lb = max(1, int(sl_structure.get("lookback", 12)))
+            w_hi = float(np.max(ent_a["High"][max(0, i - lb + 1): i + 1]))
+            w_lo = float(np.min(ent_a["Low"][max(0, i - lb + 1): i + 1]))
+            sl_p = _structure_sl(sl_p, direction, atr, w_hi, w_lo, sl_structure)
         # v4.9.3 (audit A5): biaya replay PER INSTRUMEN (bukan XAUUSD utk semua) +
         # timeout maksimal-hold paritas dgn backtest/monitor.
         r = _replay_signal_manual(df_ent, bar_ts, direction, fill, sl_p, tp_p,
@@ -4860,6 +4920,8 @@ def run_shadow_evaluation(conn: sqlite3.Connection, preloaded_data: Optional[Dic
                     conn, inst, mode, strat, sc, df_ent, ent_a, ent_dts, ent_open_ts,
                     sl_mult, tp_mult, eff_since, spr, slp, now_iso, base_pf,
                     allow=_make_shadow_allow(cfg, _hurst_at, _ry_delta_at),
+                    sl_structure=cfg.get("sl_structure"),
+                    ext_guard=cfg.get("ext_guard"),
                 )
                 if line:
                     report.append(line)
