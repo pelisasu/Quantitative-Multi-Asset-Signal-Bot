@@ -1719,3 +1719,66 @@ audit 4×/hari).
 
 **Audit**: idempotensi ditest (kirim ulang = 0), retry setelah gagal kirim ditest,
 OPEN/r_result NULL diabaikan, label SL/TIMEOUT benar. Suite penuh 256 lulus.
+
+## RN-047 — Telaah forensik pasca 2 sinyal perdana (v4.9.24) + fix race state
+
+**Cakupan.** Autopsi 2 trade perdana bot utama (2026-12-16), bedah statistik
+penolakan, audit jalur sinyal, dan audit infrastruktur state. Data pasar:
+GC=F 15m (premium ~20 poin vs spot — bentuk gerak valid utk rekonstruksi).
+
+### 1. Autopsi trade
+
+| Trade | Hasil | Rekonstruksi |
+|---|---|---|
+| #1 SELL @3656.73 (11:45 bar) | 🎯 +2.56R (TP2 13:46) | Turun tajam 13:00–13:30 (bar GC=F −26 poin); TP tercapai 45 mnt. Analisa bearish benar. |
+| #2 SELL @3631.95 (15:00 bar) | ❌ −1.01R (SL 19:31) | Entry di area bawah hari, 24 poin di bawah exit #1; rally 18:45–19:31 menyapu SL. |
+
+**Temuan #2 (hipotesis berbobot, n=2 — bukan kesimpulan statistik):**
+1. **SL buta struktur**: SL 3644.96 ditempatkan *di bawah* BSL 3647.22 yang
+   dikerjakan sendiri oleh analisa 5 lapis — posisi klasik magnet sweep
+   likuiditas. SL saat ini murni `entry ± sl_mult×ATR` (bot.py ~2771);
+   peta likuiditas tidak masuk rumus SL.
+2. **Entry mengejar ekstensi**: SELL diterima pada RSI 38 (floor
+   `rsi_min_sell=30` longgar) hanya 3j17m setelah TP #1, 24 poin lebih rendah,
+   dekat SSL 3626.60 — profil "late short" pada gerak yang sudah jalan jauh.
+   Filter overextension ada (rsi/mad_z/vwap_z) tapi ambangnya longgar.
+3. **Cooldown 60 mnt** lulus wajar; tidak ada guard "re-entry arah sama pada
+   ekstensi harian".
+
+### 2. Bug sistemik DITEMUKAN & DIPERBAIKI: race state-data vs cache Actions
+
+**Bukti.** 5 run audit sukses pada 2026-12-16 (01:13 dispatch, 09:45, 11:30,
+18:49, 21:54 schedule) — tapi state-data menunjukkan `last_audit_ts=01:14:32Z`.
+**Akar.** Step "Restore durable state" hanya menyalin DB dari state-data bila
+file belum ada (`if [ ! -f ]`) — cache Actions (lineage run live lama) selalu
+ada, jadi DB state-data hasil audit terabaikan; live lalu push DB lineage lama
+balik ke state-data. Audit state (last_audit_ts, kalibrasi, circuit breaker,
+hibernasi, reject stats) bisa tergulir balik diam-diam. RN-040 sudah
+memperbaiki pola ini untuk `calibrated_params` saja; kini diperluas ke DB
+(state-data SELALU menang; cache hanya fallback run pertama) di
+signal_bot.yml & bot_audit.yml.
+
+**Guard**: `test_workflow_restores_state_data_over_stale_cache` (pytest).
+Catatan jujur: test lama `..._only_for_missing_cache` mengunci perilaku lama
+dan TIDAK terkoleksi `python -m unittest discover` — kini diganti & terverifikasi
+via pytest. Pelajaran: kontrak workflow WAJIB diuji di koleksi yang jalan di CI.
+
+### 3. Jalur INTRADAY (276 reject `data` kumulatif)
+
+Run live terbaru (23:56 UTC): data INTRADAY sukses (`twelvedata_xau close=3671`),
+ditolak gate kualitas `adx_collapsing (14.8<11.1)` — perilaku normal. Reject
+`data` kemungkinan besar historis/intermiten (TD credit/rate atau yfinance di
+runner GitHub). Status: PANTAU, bukan kerusakan aktif.
+
+### 4. Usulan metode (WAJIB lewat gate riset — bukan tempelan)
+
+1. **Struktur-SL (shadow)**: SL = max(ATR-based, BSL/SSL + 0.25×ATR). Butuh
+   seri swing per bar di mesin replay shadow — desain dulu, uji paritas.
+2. **Late-entry guard**: tolak/reduksi skor bila entry < X×ATR dari ekstrem
+   N-bar searah sinyal.
+3. **rsi_min_sell 30 → kaji ulang** via walk-forward, bukan feeling.
+4. **Shadow reset per bump versi** membatasi sampel A/B — pertimbangkan reset
+   hanya bila mesin inti (bukan workflow/infra) berubah.
+
+**Verifikasi**: unittest 256/256; pytest readiness (regressions) lulus;
+YAML valid; self-test bot lulus.

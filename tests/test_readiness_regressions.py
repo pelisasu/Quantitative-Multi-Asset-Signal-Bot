@@ -99,7 +99,10 @@ def test_live_signal_is_not_sent_without_quote():
 
 
 @pytest.mark.parametrize("workflow", ["signal_bot.yml", "bot_audit.yml"])
-def test_workflow_restores_branch_only_for_missing_cache(tmp_path, workflow):
+def test_workflow_restores_state_data_over_stale_cache(tmp_path, workflow):
+    """RN-047: state-data WAJIB selalu menang atas cache Actions. Dulu "if
+    [ ! -f ]" membuat lineage cache lama menggulir balik state audit (5 audit
+    sukses 2026-12-16 tapi last_audit_ts tertinggal 01:14 di state-data)."""
     def git(*args, cwd):
         subprocess.run(["git", *args], cwd=cwd, check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     remote = tmp_path / "remote.git"
@@ -109,7 +112,7 @@ def test_workflow_restores_branch_only_for_missing_cache(tmp_path, workflow):
     git("init", "-b", "state-data", cwd=source)
     git("config", "user.email", "test@example.invalid", cwd=source)
     git("config", "user.name", "Test", cwd=source)
-    (source / "trading_signals_v4_2.db").write_text("old")
+    (source / "trading_signals_v4_2.db").write_text("branch db (fresh)")
     (source / "calibrated_params_v4_2.json").write_text("branch calibration")
     git("add", ".", cwd=source)
     git("commit", "-m", "state", cwd=source)
@@ -117,13 +120,13 @@ def test_workflow_restores_branch_only_for_missing_cache(tmp_path, workflow):
     git("push", "origin", "state-data", cwd=source)
     work = tmp_path / "work"
     git("clone", "--branch", "state-data", str(remote), str(work), cwd=tmp_path)
-    (work / "trading_signals_v4_2.db").write_text("new cache")
+    (work / "trading_signals_v4_2.db").write_text("stale cache db")
     (work / "calibrated_params_v4_2.json").unlink()
     config = yaml.safe_load((Path(__file__).parents[1] / ".github" / "workflows" / workflow).read_text())
     steps = next(iter(config["jobs"].values()))["steps"]
     script = next(step["run"] for step in steps if step.get("name", "").startswith("Restore durable state"))
     subprocess.run(["bash", "-e", "-c", script], cwd=work, check=True, capture_output=True, text=True)
-    assert (work / "trading_signals_v4_2.db").read_text() == "new cache"
+    assert (work / "trading_signals_v4_2.db").read_text() == "branch db (fresh)"
     assert (work / "calibrated_params_v4_2.json").read_text() == "branch calibration"
 
 
