@@ -678,17 +678,19 @@ def engine_dual_macd_m15(df15: pd.DataFrame, conn: Optional[sqlite3.Connection] 
         return None, f"bar M15 kurang ({0 if df15 is None else len(df15)})"
     mf, ms = _macd_lines_dm2(df15["c"])
     a = atr_series(df15, 14)
-    i = len(df15) - 1
-    pf, ps = float(mf.iloc[i - 1]), float(ms.iloc[i - 1])
-    cf, cs = float(mf.iloc[i]), float(ms.iloc[i])
-    bull = pf <= ps and cf > cs
-    bear = pf >= ps and cf < cs
-    if not (bull or bear):
-        return None, "no crossover"
+    i_last = len(df15) - 1
+    found = _scan_recent_cross(mf, ms, i_last - DM_CROSS_LOOKBACK + 1, i_last)
+    cf, cs = float(mf.iloc[i_last]), float(ms.iloc[i_last])
+    if not found:
+        return None, f"no crossover (f-s={cf - cs:+.3f})"
+    i, bull = found
     direction = "BUY" if bull else "SELL"
     av = float(a.iloc[i]) if not np.isnan(a.iloc[i]) else 0.0
     if av <= 0:
         return None, "atr tidak valid"
+    bar_ts = df15.index[i].isoformat()
+    if _bar_already_signaled(conn, "INTRADAY2", bar_ts):
+        return None, f"sudah disinyal (dedup bar {bar_ts})"
     if conn is not None and now is not None:
         last = conn.execute(
             "SELECT created_utc, direction FROM signals WHERE mode='INTRADAY2' "
@@ -700,13 +702,48 @@ def engine_dual_macd_m15(df15: pd.DataFrame, conn: Optional[sqlite3.Connection] 
                 return None, f"cooldown ({bars_since:.1f} M15 bar)"
             if last[1] == direction:
                 return None, "re-entry searah diblok (max_reentries=1)"
-    if abs(cf - cs) / av < DM2_MIN_SPREAD:
-        return None, f"overlapping chop (ratio={abs(cf - cs) / av:.3f})"
+    spread_now = abs(float(mf.iloc[i]) - float(ms.iloc[i]))
+    if spread_now / av < DM2_MIN_SPREAD:
+        return None, f"overlapping chop (ratio={spread_now / av:.3f})"
+    _mark_bar_signaled(conn, "INTRADAY2", bar_ts)
     close = float(df15["c"].iloc[i])
     return _sig("INTRADAY2", direction, close, 0.0, 0.0, av,
                 f"dual-macd M15 cross {'bull' if bull else 'bear'}, "
                 f"spread={abs(cf - cs) / av:.2f} ATR, tanpa SL/TP "
                 f"(keluar saat cross balik; 1R={av:.2f})"), "ok"
+
+
+DM_CROSS_LOOKBACK = 4     # bar tertutup terakhir yang discan (RN-063)
+
+
+def _scan_recent_cross(mf: pd.Series, ms: pd.Series, i_from: int, i_to: int):
+    """Silang paling baru dalam [i_from, i_to]; return (i, bull) atau None."""
+    for i in range(i_to, i_from - 1, -1):
+        pf, ps = float(mf.iloc[i - 1]), float(ms.iloc[i - 1])
+        cf, cs = float(mf.iloc[i]), float(ms.iloc[i])
+        if pf <= ps and cf > cs:
+            return i, True
+        if pf >= ps and cf < cs:
+            return i, False
+    return None
+
+
+def _bar_already_signaled(conn: Optional[sqlite3.Connection], mode: str, bar_ts: str) -> bool:
+    if conn is None:
+        return False
+    row = conn.execute("SELECT value FROM meta WHERE key=?",
+                       (f"last_{mode}_bar",)).fetchone()
+    return bool(row and row[0] == bar_ts)
+
+
+def _mark_bar_signaled(conn: Optional[sqlite3.Connection], mode: str, bar_ts: str) -> None:
+    if conn is None:
+        return
+    conn.execute(
+        "INSERT INTO meta(key,value) VALUES(?,?) "
+        "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+        (f"last_{mode}_bar", bar_ts))
+    conn.commit()
 
 
 def engine_dual_macd(df1h: pd.DataFrame, conn: Optional[sqlite3.Connection] = None,
@@ -723,17 +760,19 @@ def engine_dual_macd(df1h: pd.DataFrame, conn: Optional[sqlite3.Connection] = No
         return None, f"bar H4 kurang ({len(h4)})"
     mf, ms = _macd_lines(h4["c"])
     a = atr_series(h4, 14)
-    i = len(h4) - 1
-    pf, ps = float(mf.iloc[i - 1]), float(ms.iloc[i - 1])
-    cf, cs = float(mf.iloc[i]), float(ms.iloc[i])
-    bull = pf <= ps and cf > cs
-    bear = pf >= ps and cf < cs
-    if not (bull or bear):
-        return None, "no crossover"
+    i_last = len(h4) - 1
+    found = _scan_recent_cross(mf, ms, i_last - DM_CROSS_LOOKBACK + 1, i_last)
+    cf, cs = float(mf.iloc[i_last]), float(ms.iloc[i_last])
+    if not found:
+        return None, f"no crossover (f-s={cf - cs:+.3f})"
+    i, bull = found
     direction = "BUY" if bull else "SELL"
     av = float(a.iloc[i]) if not np.isnan(a.iloc[i]) else 0.0
     if av <= 0:
         return None, "atr tidak valid"
+    bar_ts = h4.index[i].isoformat()
+    if _bar_already_signaled(conn, "SWING2", bar_ts):
+        return None, f"sudah disinyal (dedup bar {bar_ts})"
     if conn is not None and now is not None:
         last = conn.execute(
             "SELECT created_utc, direction FROM signals WHERE mode='SWING2' "
@@ -745,8 +784,10 @@ def engine_dual_macd(df1h: pd.DataFrame, conn: Optional[sqlite3.Connection] = No
                 return None, f"cooldown ({bars_since:.1f} H4 bar)"
             if last[1] == direction:
                 return None, "re-entry searah diblok (max_reentries=1)"
-    if abs(cf - cs) / av < DM_MIN_SPREAD:
-        return None, f"overlapping chop (ratio={abs(cf - cs) / av:.3f})"
+    spread_now = abs(float(mf.iloc[i]) - float(ms.iloc[i]))
+    if spread_now / av < DM_MIN_SPREAD:
+        return None, f"overlapping chop (ratio={spread_now / av:.3f})"
+    _mark_bar_signaled(conn, "SWING2", bar_ts)
     close = float(h4["c"].iloc[i])
     return _sig("SWING2", direction, close, 0.0, 0.0, av,
                 f"dual-macd H4 cross {'bull' if bull else 'bear'}, "

@@ -2163,3 +2163,29 @@ tanpa uang nyata; dinilai ulang n≥20.
 **Kejujuran:** jendela OOS M5/M15 (27 Nov–18 Des) = fase tren turun yang
 ramah momentum — resep ini kandidat terbaik yg bisa dibuktikan data saat
 ini, bukan jaminan. Hakim final = sampel live.
+
+## RN-063 (2026-12-18) — akar sinyal Dual MACD bolong (laporan pemilik) + perbaikan lookback
+
+**Laporan pemilik:** silang MACD M15 terlihat di MT5 (19:11 WIB), notifikasi
+bot tidak datang. Diagnosa: run bot 11:10–12:11 UTC semuanya "no crossover".
+
+**Akar & faktor yang ditemukan:**
+1. Engine lama hanya memeriksa SATU bar terakhir — silang pada bar
+   sebelumnya bolong bila timing fetch geser (run gagal/jeda). Di data
+   GC=F, silang naik terjadi di bar 10:45 UTC (f−s −0.393→+0.533).
+2. Sumber data bot = TwelveData (spot) dulu, yfinance (GC=F futures)
+   cadangan — silang di spot vs futures bisa beda waktu/ada-tdk.
+3. Silang yang terlihat pemilik mungkin di candle BERJALAN (screenshot
+   menunjukkan countdown) — bot sengaja hanya menilai candle tertutup
+   (anti-repaint); silang intrabar bisa hilang saat close.
+
+**Perbaikan (RN-063):**
+- Kedua engine dual-MACD kini memindai 4 bar tertutup terakhir
+  (`DM_CROSS_LOOKBACK=4`) — silang tidak bolong lagi bila satu run ketinggalan.
+- Dedup per-bar via tabel meta (`last_<mode>_bar`): satu silang = paling
+  banyak satu notifikasi, tidak dobel antar-run.
+- Log "no crossover" kini memuat angka f−s — diagnosis masa depan terlihat
+  di log, bukan tebakan.
+
+**Kontrak:** 3 test baru (cross bar lama tetap kirim; dedup anti-dobel;
+reason bermuatan angka).
