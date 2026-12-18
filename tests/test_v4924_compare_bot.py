@@ -11,6 +11,7 @@ dgn metode yang BERBEDA dari bot utama, otomatis penuh ke Telegram. Kontrak:
 """
 
 import os
+import sqlite3
 import subprocess
 import sys
 import unittest
@@ -292,3 +293,48 @@ class TestRN062DualMacdM15(unittest.TestCase):
         self.assertEqual(cb.DM2_FAST, (8, 21))
         self.assertEqual(cb.DM2_SLOW, (19, 39))
         self.assertIn("INTRADAY2", cb.ENGINE_NAMES)
+
+
+class TestRN063CrossLookback(unittest.TestCase):
+    """RN-063: akar sinyal bolong — engine lama hanya memeriksa 1 bar
+    terakhir, silang pada bar sebelumnya terlewat saat timing fetch geser.
+    Kini scan 4 bar tertutup terakhir + dedup per-bar via meta."""
+
+    @staticmethod
+    def _df_with_cross_at(offset_from_end: int):
+        idx = pd.date_range("2026-12-14", periods=600, freq="15min", tz="UTC")
+        base = [3600.0] * 597 + [3597.0, 3599.0, 3605.0]
+        base = base + [base[-1]] * offset_from_end
+        df = pd.DataFrame({
+            "o": [b - 0.5 for b in base], "h": [b + 1.0 for b in base],
+            "l": [b - 1.0 for b in base], "c": base,
+        }, index=pd.date_range("2026-12-14", periods=len(base), freq="15min", tz="UTC"))
+        return df
+
+    def test_cross_on_older_bar_still_fires(self):
+        df = self._df_with_cross_at(2)
+        sig, why = cb.engine_dual_macd_m15(df)
+        self.assertIsNotNone(sig, f"silang 2 bar lalu tetap harus terkirim: {why}")
+
+    def test_dedup_prevents_double_notification(self):
+        df = self._df_with_cross_at(0)
+        conn = sqlite3.connect(":memory:")
+        conn.execute("CREATE TABLE meta(key TEXT PRIMARY KEY, value TEXT NOT NULL)")
+        conn.execute("CREATE TABLE signals(id INTEGER PRIMARY KEY AUTOINCREMENT, "
+                     "created_utc TEXT, mode TEXT, direction TEXT)")
+        sig1, _ = cb.engine_dual_macd_m15(df, conn)
+        self.assertIsNotNone(sig1)
+        sig2, why2 = cb.engine_dual_macd_m15(df, conn)
+        self.assertIsNone(sig2, "bar yang sama tidak boleh notifikasi dobel")
+        self.assertIn("dedup", why2)
+
+    def test_no_crossover_reason_has_numbers(self):
+        idx = pd.date_range("2026-12-14", periods=600, freq="15min", tz="UTC")
+        base = [3600.0] * 600
+        df = pd.DataFrame({
+            "o": [b - 0.5 for b in base], "h": [b + 1.0 for b in base],
+            "l": [b - 1.0 for b in base], "c": base,
+        }, index=idx)
+        sig, why = cb.engine_dual_macd_m15(df)
+        self.assertIsNone(sig)
+        self.assertIn("f-s=", why)
