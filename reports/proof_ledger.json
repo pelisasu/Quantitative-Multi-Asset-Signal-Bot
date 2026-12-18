@@ -80,6 +80,16 @@
       "output_sha256": "d9e6f7402dad44e1e15da2c29212e27a57492d875af51233676d15edc290a98b",
       "gate_status": "FAILED",
       "exit_code": 0
+    },
+    {
+      "timestamp_utc": "2026-12-18T07:32:23.005859+00:00",
+      "timeframe": "1h",
+      "cost_stress_mult": 2.0,
+      "data_source": "HISTORICAL_CSV:gc_1h_2y_lc.csv (bot_adapter SWING, session_parity)",
+      "output_file": "reports/audit_real_1h_2y_swing.json",
+      "output_sha256": "396f456e2c6ab7682ec6d35273d7e60fc2df34ab26a12fec08c22a445d5de026",
+      "gate_status": "PASSED",
+      "exit_code": 0
     }
   ]
 }

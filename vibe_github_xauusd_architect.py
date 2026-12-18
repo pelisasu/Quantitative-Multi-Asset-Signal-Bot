@@ -147,12 +147,16 @@ def default_xauusd_signal_fn(df: pd.DataFrame) -> pd.DataFrame:
 
 
 def make_bot_signal_fn(bot: Any = None, instrument: str = "XAUUSD", mode: str = "SCALPING",
-                       threshold: Optional[int] = None) -> SignalFn:
+                       threshold: Optional[int] = None,
+                       session_parity: bool = True) -> SignalFn:
     """Adapter (langkah 4 handoff): bungkus jalur sinyal & SL/TP bot.py apa
     adanya menjadi SignalFn (df -> df dengan kolom signal/sl_dist/tp_dist)
     TANPA mengubah parameter historis (threshold default & TIMEFRAMES).
     Sinyal di bar i dieksekusi di open bar i+1 — semantik yang sama dengan
-    simulator di bawah; SL/TP = TIMEFRAMES sl_atr/tp_atr × ATR per bar."""
+    simulator di bawah; SL/TP = TIMEFRAMES sl_atr/tp_atr × ATR per bar.
+    session_parity=True (RN-054): sinyal di-nol-kan di luar gerbang waktu
+    milik bot.py sendiri (market_open, scalping_session_ok, rollover_blackout,
+    weekend_gap_blackout) — semua fungsi murni timestamp, tetap kausal."""
     if bot is None:
         import bot as bot  # noqa: F811
     tf = bot.TIMEFRAMES[mode]
@@ -162,7 +166,20 @@ def make_bot_signal_fn(bot: Any = None, instrument: str = "XAUUSD", mode: str = 
     spread = float(bot.GLOBAL["spread_pts"].get(instrument, 0.35))
     slip = float(bot.GLOBAL["slippage_pts"].get(instrument, 0.15))
     tfm = bot.TIMEFRAMES[mode]
-    htf_rule = {"SCALPING": "4h", "INTRADAY": "4h", "SWING": "1d"}[mode]
+    htf_rule = tfm["htf"]
+
+    def _time_gates_ok(dt_close) -> bool:
+        if not session_parity:
+            return True
+        if not bot.market_open(instrument, dt_close, mode=mode):
+            return False
+        if mode == "SCALPING" and not bot.scalping_session_ok(instrument, dt_close):
+            return False
+        if bot.rollover_blackout(instrument, dt_close):
+            return False
+        if bot.weekend_gap_blackout(instrument, dt_close):
+            return False
+        return True
 
     def signal_fn(df: pd.DataFrame) -> pd.DataFrame:
         ent = df.rename(columns={c: c.capitalize() for c in df.columns})
@@ -193,6 +210,10 @@ def make_bot_signal_fn(bot: Any = None, instrument: str = "XAUUSD", mode: str = 
             atr = float(atr)
             # Sinyal diketahui di close bar i (bot mengeksekusi di open bar
             # i+1 — sama dengan semantik simulator: signal[i] -> open[i+1]).
+            # Gerbang waktu bot dievaluasi di close bar i, seperti run_live.
+            dt_close = ent_dts[i] + pd.Timedelta(seconds=int(tfm["entry_sec"]))
+            if not _time_gates_ok(dt_close):
+                continue
             sig[i] = "LONG" if direction == "BUY" else "SHORT"
             sl_dist[i] = sl_atr * atr
             tp_dist[i] = tp_mult * atr
