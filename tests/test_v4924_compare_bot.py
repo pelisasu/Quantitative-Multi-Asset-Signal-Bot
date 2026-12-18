@@ -220,11 +220,12 @@ class TestRN059EngineOverhaul(unittest.TestCase):
 
 
 class TestRN060DualMacd(unittest.TestCase):
-    """RN-060: dual MACD (preset pemilik) masuk sebagai mesin SWING2.
-    Replay 2y: scalping M5 PF 0.72 & intraday PF 0.61 GAGAL (tidak dipasang);
-    swing H4 n=15 PF 1.86 → eksperimen live, dinilai ulang n>=20."""
+    """RN-060/061: dual MACD (preset pemilik) masuk sebagai mesin SWING2.
+    Replay 2y: scalping M5 & intraday GAGAL (tidak dipasang). Versi murni
+    pemilik (RN-061): TANPA SL/TP, keluar hanya saat cross balik; H4 replay
+    n=15 WR 73% ΣR +29.81R PF 3.81 → eksperimen live, dinilai ulang n>=20."""
 
-    def test_engine_fires_buy_on_synthetic_cross(self):
+    def test_engine_fires_buy_pure_no_sl_tp(self):
         idx = pd.date_range("2026-10-01", periods=600, freq="1h", tz="UTC")
         base = [3600.0] * 597 + [3598.0, 3599.0, 3603.0]
         df = pd.DataFrame({
@@ -235,8 +236,9 @@ class TestRN060DualMacd(unittest.TestCase):
         self.assertIsNotNone(sig, f"harus terpicu: {why}")
         self.assertEqual(sig["mode"], "SWING2")
         self.assertEqual(sig["direction"], "BUY")
-        self.assertLess(sig["sl"], sig["entry"])
-        self.assertGreater(sig["tp"], sig["entry"])
+        self.assertEqual(sig["sl"], 0.0, "versi murni: tanpa SL")
+        self.assertEqual(sig["tp"], 0.0, "versi murni: tanpa TP")
+        self.assertGreater(sig["atr"], 0.0, "1R = ATR H4 di entry")
 
     def test_engine_silent_without_crossover(self):
         idx = pd.date_range("2026-10-01", periods=600, freq="1h", tz="UTC")

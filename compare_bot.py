@@ -462,12 +462,14 @@ def resolve_outcomes(conn: sqlite3.Connection, df15: Optional[pd.DataFrame],
                      df1h: Optional[pd.DataFrame] = None) -> List[Dict[str, Any]]:
     """Tutup sinyal OPEN yang SL/TP tersentuh. Aturan jujur-konservatif: bila
     satu bar menyentuh SL dan TP sekaligus, SL dihitung lebih dulu.
-    RN-060: SWING2 (dual MACD) di-resolve pada bar H4 — keluar juga saat
-    cross-balik MACD (soft exit milik strategi), SL tetap dicek intrabar
-    sebelum close-nya bar."""
+    RN-060/061: SWING2 (dual MACD murni) di-resolve pada bar H4 — TANPA SL,
+    TANPA TP: keluar HANYA saat cross-balik MACD (klarifikasi pemilik); 1R =
+    1×ATR H4 saat entry (kolom atr)."""
     closed: List[Dict[str, Any]] = []
-    rows = conn.execute("SELECT id, mode, entry, sl, tp, created_utc FROM signals WHERE status='OPEN'").fetchall()
-    for sid, mode, entry, sl, tp, created in rows:
+    rows = conn.execute(
+        "SELECT id, mode, entry, sl, tp, created_utc, direction, atr "
+        "FROM signals WHERE status='OPEN'").fetchall()
+    for sid, mode, entry, sl, tp, created, direction, atr_entry in rows:
         if mode == "SWING2":
             if df1h is None:
                 continue
@@ -475,35 +477,23 @@ def resolve_outcomes(conn: sqlite3.Connection, df15: Optional[pd.DataFrame],
             mf2, ms2 = _macd_lines(h4["c"])
             start = pd.Timestamp(created.replace("Z", "+00:00"))
             after2 = h4[h4.index > start]
-            is_buy = sl < entry
-            sld = abs(entry - sl)
+            is_buy = direction == "BUY"
+            risk = float(atr_entry) if atr_entry and atr_entry > 0 else 0.0
             for k, (ts, bar) in enumerate(after2.iterrows()):
-                hit_sl = (bar["l"] <= sl) if is_buy else (bar["h"] >= sl)
-                hit_tp = (bar["h"] >= tp) if is_buy else (bar["l"] <= tp)
-                if hit_sl:
-                    _close(conn, sid, -1.0, ts)
-                    _close_shadow(conn, sid, -1.0, ts)
-                    closed.append({"id": sid, "mode": mode, "r": -1.0})
-                    break
-                if hit_tp:
-                    r = round(abs(tp - entry) / sld, 2) if sld > 0 else 0.0
+                if k == 0:
+                    continue
+                j = h4.index.get_loc(ts)
+                rev = (float(mf2.iloc[j]) < float(ms2.iloc[j])
+                       and float(mf2.iloc[j - 1]) >= float(ms2.iloc[j - 1])) if is_buy else \
+                      (float(mf2.iloc[j]) > float(ms2.iloc[j])
+                       and float(mf2.iloc[j - 1]) <= float(ms2.iloc[j - 1]))
+                if rev:
+                    px = float(bar["c"])
+                    r = round(((px - entry) if is_buy else (entry - px)) / risk, 2) if risk > 0 else 0.0
                     _close(conn, sid, r, ts)
                     _close_shadow(conn, sid, r, ts)
                     closed.append({"id": sid, "mode": mode, "r": r})
                     break
-                if k > 0:
-                    j = h4.index.get_loc(ts)
-                    rev = (float(mf2.iloc[j]) < float(ms2.iloc[j])
-                           and float(mf2.iloc[j - 1]) >= float(ms2.iloc[j - 1])) if is_buy else \
-                          (float(mf2.iloc[j]) > float(ms2.iloc[j])
-                           and float(mf2.iloc[j - 1]) <= float(ms2.iloc[j - 1]))
-                    if rev:
-                        px = float(bar["c"])
-                        r = round(((px - entry) if is_buy else (entry - px)) / sld, 2) if sld > 0 else 0.0
-                        _close(conn, sid, r, ts)
-                        _close_shadow(conn, sid, r, ts)
-                        closed.append({"id": sid, "mode": mode, "r": r})
-                        break
             continue
         df = df1d if mode == "SWING" else df15
         if df is None:
@@ -628,22 +618,20 @@ def get_bars(interval: str, size: int, yf_iv: str, yf_period: str) -> Tuple[Opti
 
 # ============================ TELEGRAM FORMAT ============================
 
-# ============================ MESIN 4: DUAL MACD (RN-060) ============================
-# Preset pemilik (dual_macd_pure), replay 2y: scalping M5 PF 0.72 & intraday
-# M15 PF 0.61 GAGAL — tidak dipasang. Swing H4: n=15, WR 60%, ΣR +4.89R,
-# PF 1.86 → dipasang sebagai eksperimen (sampel kecil; dinilai ulang n≥20).
-# Asumsi jujur: spread_ratio di file tidak didefinisikan → dipakai
-# |fast−slow|/ATR14 H4. Tidak ada TP di strategi asli: keluar = SL keras
-# atau cross-balik MACD (soft exit, di-resolve sungguhan di resolve_outcomes);
-# TP jauh (3R) hanya backstop arsitektur notifikasi.
+# ============================ MESIN 4: DUAL MACD (RN-060/061) ============================
+# Preset pemilik (dual_macd_pure). Replay 2y (RN-060, dgn SL): scalping M5
+# PF 0.72 & intraday M15 PF 0.61 GAGAL. RN-061 — klarifikasi pemilik: versi
+# MURNI tanpa SL & tanpa TP, keluar HANYA saat cross-balik MACD. Replay
+# murni 2y H4: n=15, WR 73%, ΣR +29.81R, PF 3.81 (worst −4.86R) — jauh
+# lebih kuat dari varian SL (PF 1.86): SL memotong momen momentum.
+# Asumsi jujur: spread_ratio di file tak didefinisikan → |fast−slow|/ATR14.
+# Satuan R: 1R = 1×ATR H4 saat entry (buku, bukan SL). Konsekuensi jujur:
+# tanpa SL, kerugian 1 OP TIDAK TERBATAS hingga cross balik — karena itu
+# mesin ini HANYA di bot pembanding A/B, tidak pernah menyentuh uang nyata.
 DM_FAST = (8, 21)
 DM_SLOW = (12, 26)
 DM_COOL_BARS = 6          # bar H4
 DM_MIN_SPREAD = 0.06      # |fast-slow|/ATR14
-DM_SWING_LOOKBACK = 12    # bar H4 utk swing SL
-DM_SL_BUFFER_ATR = 0.15
-DM_SL_MAX_ATR = 4.0
-DM_TP_R_BACKSTOP = 3.0
 
 
 def _h4_frame(df1h: pd.DataFrame) -> pd.DataFrame:
@@ -660,9 +648,10 @@ def _macd_lines(c: pd.Series) -> Tuple[pd.Series, pd.Series]:
 def engine_dual_macd(df1h: pd.DataFrame, conn: Optional[sqlite3.Connection] = None,
                      now: Optional[datetime] = None) -> Tuple[Optional[Dict[str, Any]], str]:
     """Crossover garis MACD cepat (8,21) vs lambat (12,26) pada H4 close.
-    Filter: cooldown 6 bar-H4 sejak sinyal terakhir, chop |f-s|/ATR<0.06,
-    re-entry searah diblok. SL = swing H4 12-bar ± 0.15 ATR; tolak bila
-    SL > 4 ATR (aturan SL_TOO_WIDE milik strategi)."""
+    Versi murni pemilik (RN-061): TANPA SL, TANPA TP — posisi keluar HANYA
+    saat cross balik (di-resolve di resolve_outcomes). Kolom sl/tp diisi 0
+    (kompatibilitas skema DB); satuan R = 1×ATR H4 saat entry.
+    Filter: cooldown 6 bar-H4, chop |f-s|/ATR<0.06, re-entry searah diblok."""
     if df1h is None or len(df1h) < 200:
         return None, f"bar H4 kurang ({0 if df1h is None else len(_h4_frame(df1h))})"
     h4 = _h4_frame(df1h)
@@ -695,24 +684,23 @@ def engine_dual_macd(df1h: pd.DataFrame, conn: Optional[sqlite3.Connection] = No
     if abs(cf - cs) / av < DM_MIN_SPREAD:
         return None, f"overlapping chop (ratio={abs(cf - cs) / av:.3f})"
     close = float(h4["c"].iloc[i])
-    if direction == "BUY":
-        sl = float(h4["l"].iloc[i - DM_SWING_LOOKBACK:i].min()) - DM_SL_BUFFER_ATR * av
-        sld = close - sl
-    else:
-        sl = float(h4["h"].iloc[i - DM_SWING_LOOKBACK:i].max()) + DM_SL_BUFFER_ATR * av
-        sld = sl - close
-    if sld <= 0.1 * av:
-        return None, "SL degenerate"
-    if sld > DM_SL_MAX_ATR * av:
-        return None, f"SL too wide ({sld / av:.1f} ATR)"
-    tp = close + DM_TP_R_BACKSTOP * sld if direction == "BUY" else close - DM_TP_R_BACKSTOP * sld
-    return _sig("SWING2", direction, close, sl, tp, av,
+    return _sig("SWING2", direction, close, 0.0, 0.0, av,
                 f"dual-macd H4 cross {'bull' if bull else 'bear'}, "
-                f"spread={abs(cf - cs) / av:.2f} ATR"), "ok"
+                f"spread={abs(cf - cs) / av:.2f} ATR, tanpa SL/TP "
+                f"(keluar saat cross balik; 1R={av:.2f})"), "ok"
 
 
 def fmt_signal(s: Dict[str, Any], sid: int) -> str:
     arrow = "🟢" if s["direction"] == "BUY" else "🔴"
+    if s["mode"] == "SWING2":
+        return (
+            f"🔵 <b>[PEBANDING] XAUUSD SWING2 — {ENGINE_NAMES['SWING2']}</b>\n"
+            f"{arrow} Arah: <b>{s['direction']}</b> (sinyal #{sid})\n"
+            f"Entry: {s['entry']:.2f} | <b>Tanpa SL/TP</b> — keluar saat cross balik MACD\n"
+            f"Satuan risiko: 1R = 1×ATR H4 ({s['atr']:.2f}) | Kerugian tak terbatas sampai exit\n"
+            f"Alasan: {s['reason']}\n"
+            f"⚡ A/B vs bot utama — eksperimen, tanpa uang nyata."
+        )
     return (
         f"🔵 <b>[PEBANDING] XAUUSD {s['mode']} — {ENGINE_NAMES[s['mode']]}</b>\n"
         f"{arrow} Arah: <b>{s['direction']}</b> (sinyal #{sid})\n"
@@ -907,9 +895,9 @@ def run_selftest() -> int:
         "l": [b - 1.0 for b in base_h], "c": base_h,
     }, index=idx_h)
     sig5, why5 = engine_dual_macd(df_h)
-    results.append(("dual-macd H4 terpicu BUY pada cross (RN-060)",
+    results.append(("dual-macd H4 terpicu BUY, murni tanpa SL/TP (RN-061)",
                     sig5 is not None and sig5["direction"] == "BUY"
-                    and sig5["sl"] < sig5["entry"] < sig5["tp"]))
+                    and sig5["sl"] == 0.0 and sig5["tp"] == 0.0 and sig5["atr"] > 0))
 
     conn = sqlite3.connect(":memory:")
     conn.execute("CREATE TABLE signals(id INTEGER PRIMARY KEY AUTOINCREMENT, created_utc TEXT,"

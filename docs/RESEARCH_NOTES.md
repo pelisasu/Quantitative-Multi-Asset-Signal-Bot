@@ -2114,3 +2114,26 @@ tak tersedia via yfinance → mode scalping direplay proxy M5.
 
 **Caveat:** swing H4 n=15 pada 2 tahun — belum memenuhi n≥30 gate; mesin
 berlabel eksplisit "eksperimen", dinilai ulang saat n≥20 sinyal live.
+
+## RN-061 (2026-12-18) — dual MACD diklarifikasi pemilik: versi MURNI tanpa SL & tanpa TP
+
+**Klarifikasi pemilik:** posisi keluar HANYA saat persilangan balik MACD —
+tanpa SL, tanpa TP. Implementasi RN-060 (SL swing + TP backstop) dikoreksi.
+
+**Replay ulang versi murni (exit = cross balik saja; 1R = 1×ATR di entry):**
+| Mode | n | WR | ΣR | PF | worst |
+|---|---|---|---|---|---|
+| scalping M5 | 112 | 54% | −0.80R | 0.99 | −10.26R |
+| intraday M15 | 42 | 48% | −1.14R | 0.97 | −4.37R |
+| **swing H4 (2y)** | 15 | **73%** | **+29.81R** | **3.81** | −4.86R |
+
+**Pelajaran:** buang SL justru menaikkan H4 dari PF 1.86 → 3.81 — SL memotong
+momen momentum yang justru jadi sumber profit strategi ini. Desain pemilik
+benar utk H4. Scalping/intraday tetap tidak dipasang (PF < 1).
+
+**Perubahan kode:** engine tanpa SL/TP (kolom sl/tp = 0, kompatibilitas
+skema); resolve_outcomes SWING2 keluar HANYA di cross balik (R = PnL / ATR
+entry); notifikasi Telegram berlabel "Tanpa SL/TP — kerugian tak terbatas
+sampai exit". Peringatan jujur yang menyertai: tanpa SL, satu OP bisa
+rugi jauh melebihi 1R (worst replay −10.26R di M5, −4.86R di H4) — mesin
+ini tetap HANYA di bot pembanding A/B tanpa uang nyata.
