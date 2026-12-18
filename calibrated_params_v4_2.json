@@ -1,19 +1,19 @@
 {
   "XAUUSD:SWING": {
     "enabled": false,
-    "reason": "failed_wf(folds=2/4,oos_pf=0.83,pf=1.38,mc=36%,stress2x=1.43)",
+    "reason": "failed_wf(folds=2/4,oos_pf=0.83,pf=1.44,mc=36%,stress2x=1.43)",
     "sl_mult": 2.3,
     "tp_mult": 4.8,
     "trail_mult": 1.45,
     "threshold": 66,
     "oos_trades": 26,
     "oos_pf": 0.83,
-    "full_pf": 1.38,
-    "sqn": 0.95,
+    "full_pf": 1.44,
+    "sqn": 1.07,
     "stress_pf_2x": 1.43,
     "mc_prob": 0.364,
     "folds_passed": 2,
-    "updated_at": "2026-12-17T02:13:36Z"
+    "updated_at": "2026-12-18T04:52:06Z"
   },
   "NAS100:SWING": {
     "enabled": false,
@@ -29,7 +29,7 @@
     "stress_pf_2x": 1.66,
     "mc_prob": 0.806,
     "folds_passed": 2,
-    "updated_at": "2026-12-17T02:13:39Z"
+    "updated_at": "2026-12-18T04:52:10Z"
   },
   "XAUUSD:SCALPING": {
     "enabled": true,
@@ -45,23 +45,23 @@
     "stress_pf_2x": 2.21,
     "mc_prob": 0.956,
     "folds_passed": 4,
-    "updated_at": "2026-12-17T02:13:42Z"
+    "updated_at": "2026-12-18T04:52:14Z"
   },
   "NAS100:SCALPING": {
     "enabled": false,
-    "reason": "failed_wf(folds=1/3,oos_pf=1.04,pf=2.13,mc=48%,stress2x=1.03)",
+    "reason": "failed_wf(folds=1/3,oos_pf=1.13,pf=2.13,mc=57%,stress2x=1.11)",
     "sl_mult": 1.85,
     "tp_mult": 4.8,
     "trail_mult": 1.25,
     "threshold": 66,
-    "oos_trades": 10,
-    "oos_pf": 1.04,
+    "oos_trades": 8,
+    "oos_pf": 1.13,
     "full_pf": 2.13,
     "sqn": 1.19,
-    "stress_pf_2x": 1.03,
-    "mc_prob": 0.48,
+    "stress_pf_2x": 1.11,
+    "mc_prob": 0.566,
     "folds_passed": 1,
-    "updated_at": "2026-12-17T02:13:44Z"
+    "updated_at": "2026-12-18T04:52:15Z"
   },
   "XAUUSD:INTRADAY": {
     "enabled": true,
@@ -70,14 +70,14 @@
     "tp_mult": 6.0,
     "trail_mult": 1.3,
     "threshold": 66,
-    "oos_trades": 31,
-    "oos_pf": 1.93,
+    "oos_trades": 30,
+    "oos_pf": 1.84,
     "full_pf": 1.82,
     "sqn": 1.86,
-    "stress_pf_2x": 1.91,
-    "mc_prob": 0.948,
-    "folds_passed": 3,
-    "updated_at": "2026-12-17T02:14:01Z"
+    "stress_pf_2x": 1.82,
+    "mc_prob": 0.93,
+    "folds_passed": 2,
+    "updated_at": "2026-12-18T04:52:37Z"
   },
   "NAS100:INTRADAY": {
     "enabled": false,
@@ -93,6 +93,6 @@
     "stress_pf_2x": 712500000.0,
     "mc_prob": 0.0,
     "folds_passed": 1,
-    "updated_at": "2026-12-17T02:14:02Z"
+    "updated_at": "2026-12-18T04:52:43Z"
   }
 }
