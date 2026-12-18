@@ -691,3 +691,86 @@ class TestRN068V40Gates(unittest.TestCase):
         row = conn.execute("SELECT strategy, aligned FROM shadow_signals").fetchone()
         self.assertEqual(row[0], cb.SHADOW_V40)
         self.assertEqual(row[1], 1)
+
+
+class TestRN069ResolveEntryAnchor(unittest.TestCase):
+    """RN-069: exit reverse-cross wajib terdeteksi mulai bar PERTAMA setelah
+    bar silang entry. Bug lama (sisa logika SL/TP era RN-060): pemindai mulai
+    bar setelah created_utc dan bar pertamanya di-skip — pembalikan cepat
+    1-3 bar setelah entry tidak pernah tertutup, posisi menggantung OPEN
+    melawan aturan murni "keluar saat cross balik". Replay 60d GC=F 5m:
+    6 trade Appel tertutup cepat (avg -2.85R) yang versi bug biarkan
+    menggantung. Kolom entry_bar_utc = timestamp bar silang dari engine;
+    resolve menambah 1 TF (aman untuk anchor open maupun close)."""
+
+    @staticmethod
+    def _df(seq):
+        idx = pd.date_range("2026-12-17", periods=len(seq), freq="5min", tz="UTC")
+        return pd.DataFrame({
+            "o": [b - 0.5 for b in seq], "h": [b + 1.0 for b in seq],
+            "l": [b - 1.0 for b in seq], "c": seq,
+        }, index=idx)
+
+    @classmethod
+    def _scenario(cls):
+        seq = [3600.0] * 597 + [3597.0, 3599.0, 3605.0, 3590.0, 3570.0]
+        return cls._df(seq)
+
+    @staticmethod
+    def _conn():
+        conn = sqlite3.connect(":memory:")
+        conn.execute("CREATE TABLE signals(id INTEGER PRIMARY KEY AUTOINCREMENT,"
+                     " created_utc TEXT, mode TEXT, direction TEXT, entry REAL,"
+                     " sl REAL, tp REAL, atr REAL, rr REAL, reason TEXT,"
+                     " status TEXT DEFAULT 'OPEN', result_r REAL, closed_utc TEXT, note TEXT)")
+        conn.execute("CREATE TABLE meta(key TEXT PRIMARY KEY, value TEXT NOT NULL)")
+        return conn
+
+    def test_engine_stores_entry_bar_utc(self):
+        df = self._scenario()
+        sig, why = cb.engine_dual_macd_m5(df.iloc[:600])
+        self.assertIsNotNone(sig, why)
+        self.assertEqual(sig["entry_bar_utc"], df.index[599].isoformat())
+
+    def test_immediate_reversal_closes_on_first_bar_after_entry(self):
+        df_full = self._scenario()
+        conn = self._conn()
+        sig, _ = cb.engine_dual_macd_m5(df_full.iloc[:600])
+        cb.insert_signal(conn, sig, df_full.index[599].to_pydatetime())
+        hits = cb.resolve_outcomes(conn, None, None, None, df_full)
+        self.assertEqual(len(hits), 1, "pembalikan di bar pertama setelah entry wajib menutup")
+        status, r, closed_utc = conn.execute(
+            "SELECT status, result_r, closed_utc FROM signals").fetchone()
+        self.assertEqual(status, "CLOSED")
+        self.assertLess(r, 0.0, "pembalikan cepat harus rugi tercatat")
+        self.assertEqual(closed_utc, df_full.index[600].strftime("%Y-%m-%dT%H:%M:%SZ"))
+
+    def test_legacy_row_without_entry_bar_still_closes(self):
+        df_full = self._scenario()
+        conn = self._conn()
+        sig = cb._sig("SCALPING2", "BUY", 3605.0, 0.0, 0.0, 2.0, "uji legacy")
+        created = df_full.index[599].to_pydatetime() + timedelta(minutes=1)
+        cb.insert_signal(conn, sig, created)
+        hits = cb.resolve_outcomes(conn, None, None, None, df_full)
+        self.assertEqual(len(hits), 1, "baris legacy (tanpa entry_bar_utc) tetap tertutup")
+        self.assertEqual(conn.execute("SELECT status FROM signals").fetchone()[0], "CLOSED")
+
+    def test_ensure_column_migrates_legacy_table(self):
+        conn = sqlite3.connect(":memory:")
+        conn.execute("CREATE TABLE signals(id INTEGER PRIMARY KEY, created_utc TEXT)")
+        cb._ensure_column(conn, "signals", "entry_bar_utc", "TEXT")
+        cols = {r[1] for r in conn.execute("PRAGMA table_info(signals)").fetchall()}
+        self.assertIn("entry_bar_utc", cols)
+        cb._ensure_column(conn, "signals", "entry_bar_utc", "TEXT")
+        self.assertIn("entry_bar_utc", cols)
+
+    def test_drop_forming_removes_unclosed_last_bar(self):
+        df = self._df([3600.0] * 600)
+        last = df.index[-1]
+        kept = cb._drop_forming(df.copy(), 300,
+                                last.to_pydatetime() + timedelta(minutes=2))
+        self.assertEqual(len(kept), len(df) - 1, "bar berjalan (close > now) wajib dibuang")
+        closed = cb._drop_forming(df.copy(), 300,
+                                  last.to_pydatetime() + timedelta(minutes=5))
+        self.assertEqual(len(closed), len(df), "bar sudah tutup (close == now) tetap dipakai")
+        self.assertIsNone(cb._drop_forming(None, 300, last.to_pydatetime()))

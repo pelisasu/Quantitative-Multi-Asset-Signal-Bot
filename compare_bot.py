@@ -320,6 +320,15 @@ def _sig(mode: str, direction: str, entry: float, sl: float, tp: float,
 
 # ============================ STATE (SQLITE) ============================
 
+def _ensure_column(conn: sqlite3.Connection, table: str, col: str, decl: str) -> None:
+    """RN-069: kolom opsional ditambah di titik pakai — DB lama, self-test
+    in-memory, dan tabel uji tanpa kolom tetap jalan tanpa migrasi manual."""
+    cols = {r[1] for r in conn.execute(f"PRAGMA table_info({table})").fetchall()}
+    if col not in cols:
+        conn.execute(f"ALTER TABLE {table} ADD COLUMN {col} {decl}")
+        conn.commit()
+
+
 def db_connect() -> sqlite3.Connection:
     conn = sqlite3.connect(DB_PATH, timeout=30.0)
     conn.execute(
@@ -328,7 +337,7 @@ def db_connect() -> sqlite3.Connection:
         "created_utc TEXT NOT NULL, mode TEXT NOT NULL, direction TEXT NOT NULL,"
         "entry REAL NOT NULL, sl REAL NOT NULL, tp REAL NOT NULL, atr REAL,"
         "rr REAL, reason TEXT, status TEXT NOT NULL DEFAULT 'OPEN',"
-        "result_r REAL, closed_utc TEXT, note TEXT)"
+        "result_r REAL, closed_utc TEXT, note TEXT, entry_bar_utc TEXT)"
     )
     conn.execute(
         "CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT NOT NULL)"
@@ -350,6 +359,12 @@ def db_connect() -> sqlite3.Connection:
     scol = {r[1] for r in conn.execute("PRAGMA table_info(signals)").fetchall()}
     if "notified" not in scol:
         conn.execute("ALTER TABLE signals ADD COLUMN notified INTEGER DEFAULT 0")
+    # RN-069: anchor bar entry (timestamp bar silang dari engine) supaya
+    # resolve_outcomes memindai exit mulai bar PERTAMA setelah entry —
+    # bukan bar pertama setelah created_utc (run bisa terjadi 1-3 bar
+    # setelah silang).
+    if "entry_bar_utc" not in scol:
+        conn.execute("ALTER TABLE signals ADD COLUMN entry_bar_utc TEXT")
     conn.commit()
     return conn
 
@@ -387,12 +402,14 @@ def dedup_ok(conn: sqlite3.Connection, mode: str, direction: str, now: datetime)
 
 
 def insert_signal(conn: sqlite3.Connection, s: Dict[str, Any], now: datetime) -> int:
+    _ensure_column(conn, "signals", "entry_bar_utc", "TEXT")
     cur = conn.execute(
-        "INSERT INTO signals(created_utc, mode, direction, entry, sl, tp, atr, rr, reason)"
-        " VALUES(?,?,?,?,?,?,?,?,?)",
+        "INSERT INTO signals(created_utc, mode, direction, entry, sl, tp, atr, rr, reason, entry_bar_utc)"
+        " VALUES(?,?,?,?,?,?,?,?,?,?)",
         (
             now.strftime("%Y-%m-%dT%H:%M:%SZ"), s["mode"], s["direction"],
             s["entry"], s["sl"], s["tp"], s["atr"], s["rr"], s["reason"],
+            s.get("entry_bar_utc"),
         ),
     )
     conn.commit()
@@ -636,11 +653,12 @@ def resolve_outcomes(conn: sqlite3.Connection, df15: Optional[pd.DataFrame],
     RN-060/061: SWING2 (dual MACD murni) di-resolve pada bar H4 — TANPA SL,
     TANPA TP: keluar HANYA saat cross-balik MACD (klarifikasi pemilik); 1R =
     1×ATR H4 saat entry (kolom atr). RN-064: SCALPING2 sama, pada bar M5."""
+    _ensure_column(conn, "signals", "entry_bar_utc", "TEXT")
     closed: List[Dict[str, Any]] = []
     rows = conn.execute(
-        "SELECT id, mode, entry, sl, tp, created_utc, direction, atr "
+        "SELECT id, mode, entry, sl, tp, created_utc, direction, atr, entry_bar_utc "
         "FROM signals WHERE status='OPEN'").fetchall()
-    for sid, mode, entry, sl, tp, created, direction, atr_entry in rows:
+    for sid, mode, entry, sl, tp, created, direction, atr_entry, entry_bar in rows:
         if mode in ("SWING2", "INTRADAY2", "SCALPING2", "SCALPING2F"):
             if mode == "SWING2":
                 if df1h is None:
@@ -658,13 +676,32 @@ def resolve_outcomes(conn: sqlite3.Connection, df15: Optional[pd.DataFrame],
                     continue
                 bars2 = df15
                 mf2, ms2 = _macd_lines_dm2(bars2["c"])
-            start = pd.Timestamp(created.replace("Z", "+00:00"))
-            after2 = bars2[bars2.index > start]
+            # RN-069: pemindai exit wajib mulai dari bar PERTAMA setelah bar
+            # silang entry (entry_bar_utc = timestamp bar silang dari engine;
+            # +1 TF di sini mengarah ke bar berikutnya, aman untuk anchor
+            # open maupun close). Versi lama memindai mulai bar setelah
+            # created_utc DAN melewati bar pertamanya (sisa logika SL/TP
+            # era RN-060) — pembalikan cepat 1-3 bar setelah entry tidak
+            # pernah tertutup: posisi menggantung OPEN sampai cross
+            # naik-turun berikutnya, melawan aturan murni "keluar saat
+            # cross balik".
+            tf_sec = {"SWING2": 14400, "INTRADAY2": 900,
+                      "SCALPING2": 300, "SCALPING2F": 300}[mode]
+            start = None
+            if entry_bar:
+                try:
+                    start = (pd.Timestamp(entry_bar)
+                             + pd.Timedelta(seconds=tf_sec))
+                except Exception:
+                    start = None
+            if start is not None:
+                after2 = bars2[bars2.index >= start]
+            else:
+                start = pd.Timestamp(created.replace("Z", "+00:00"))
+                after2 = bars2[bars2.index > start]
             is_buy = direction == "BUY"
             risk = float(atr_entry) if atr_entry and atr_entry > 0 else 0.0
             for k, (ts, bar) in enumerate(after2.iterrows()):
-                if k == 0:
-                    continue
                 j = bars2.index.get_loc(ts)
                 rev = (float(mf2.iloc[j]) < float(ms2.iloc[j])
                        and float(mf2.iloc[j - 1]) >= float(ms2.iloc[j - 1])) if is_buy else \
@@ -884,10 +921,12 @@ def engine_dual_macd_m15(df15: pd.DataFrame, conn: Optional[sqlite3.Connection] 
         return None, f"overlapping chop (ratio={spread_now / av:.3f})"
     _mark_bar_signaled(conn, "INTRADAY2", bar_ts)
     close = float(df15["c"].iloc[i])
-    return _sig("INTRADAY2", direction, close, 0.0, 0.0, av,
-                f"dual-macd M15 cross {'bull' if bull else 'bear'}, "
-                f"spread={abs(cf - cs) / av:.2f} ATR, tanpa SL/TP "
-                f"(keluar saat cross balik; 1R={av:.2f})"), "ok"
+    sig = _sig("INTRADAY2", direction, close, 0.0, 0.0, av,
+               f"dual-macd M15 cross {'bull' if bull else 'bear'}, "
+               f"spread={abs(cf - cs) / av:.2f} ATR, tanpa SL/TP "
+               f"(keluar saat cross balik; 1R={av:.2f})")
+    sig["entry_bar_utc"] = df15.index[i].isoformat()
+    return sig, "ok"
 
 
 # ==================== MESIN 6: DUAL MACD M5 SCALPING2 (RN-064) ====================
@@ -950,10 +989,12 @@ def engine_dual_macd_m5(df5: pd.DataFrame, conn: Optional[sqlite3.Connection] = 
         return None, f"overlapping chop (ratio={spread_now / av:.3f})"
     _mark_bar_signaled(conn, "SCALPING2", bar_ts)
     close = float(df5["c"].iloc[i])
-    return _sig("SCALPING2", direction, close, 0.0, 0.0, av,
-                f"dual-macd M5 cross {'bull' if bull else 'bear'}, "
-                f"spread={abs(cf - cs) / av:.2f} ATR, tanpa SL/TP "
-                f"(keluar saat cross balik; 1R={av:.2f})"), "ok"
+    sig = _sig("SCALPING2", direction, close, 0.0, 0.0, av,
+               f"dual-macd M5 cross {'bull' if bull else 'bear'}, "
+               f"spread={abs(cf - cs) / av:.2f} ATR, tanpa SL/TP "
+               f"(keluar saat cross balik; 1R={av:.2f})")
+    sig["entry_bar_utc"] = df5.index[i].isoformat()
+    return sig, "ok"
 
 
 # ==================== MESIN 7: DUAL MACD M5 FIB (RN-066) ====================
@@ -1014,10 +1055,12 @@ def engine_dual_macd_m5_fib(df5: pd.DataFrame, conn: Optional[sqlite3.Connection
         return None, f"overlapping chop (ratio={spread_now / av:.3f})"
     _mark_bar_signaled(conn, "SCALPING2F", bar_ts)
     close = float(df5["c"].iloc[i])
-    return _sig("SCALPING2F", direction, close, 0.0, 0.0, av,
-                f"dual-macd M5 FIB cross {'bull' if bull else 'bear'}, "
-                f"spread={abs(cf - cs) / av:.2f} ATR, tanpa SL/TP "
-                f"(keluar saat cross balik; 1R={av:.2f})"), "ok"
+    sig = _sig("SCALPING2F", direction, close, 0.0, 0.0, av,
+               f"dual-macd M5 FIB cross {'bull' if bull else 'bear'}, "
+               f"spread={abs(cf - cs) / av:.2f} ATR, tanpa SL/TP "
+               f"(keluar saat cross balik; 1R={av:.2f})")
+    sig["entry_bar_utc"] = df5.index[i].isoformat()
+    return sig, "ok"
 
 
 DM_CROSS_LOOKBACK = 4     # bar tertutup terakhir yang discan (RN-063)
@@ -1096,10 +1139,12 @@ def engine_dual_macd(df1h: pd.DataFrame, conn: Optional[sqlite3.Connection] = No
         return None, f"overlapping chop (ratio={spread_now / av:.3f})"
     _mark_bar_signaled(conn, "SWING2", bar_ts)
     close = float(h4["c"].iloc[i])
-    return _sig("SWING2", direction, close, 0.0, 0.0, av,
-                f"dual-macd H4 cross {'bull' if bull else 'bear'}, "
-                f"spread={abs(cf - cs) / av:.2f} ATR, tanpa SL/TP "
-                f"(keluar saat cross balik; 1R={av:.2f})"), "ok"
+    sig = _sig("SWING2", direction, close, 0.0, 0.0, av,
+               f"dual-macd H4 cross {'bull' if bull else 'bear'}, "
+               f"spread={abs(cf - cs) / av:.2f} ATR, tanpa SL/TP "
+               f"(keluar saat cross balik; 1R={av:.2f})")
+    sig["entry_bar_utc"] = h4.index[i].isoformat()
+    return sig, "ok"
 
 
 def fmt_signal(s: Dict[str, Any], sid: int) -> str:
@@ -1172,6 +1217,21 @@ def send_digest(conn: sqlite3.Connection) -> None:
 
 # ============================ MODE ============================
 
+def _drop_forming(df: Optional[pd.DataFrame], tf_sec: int,
+                  now: datetime) -> Optional[pd.DataFrame]:
+    """RN-069: buang bar TERAKHIR bila belum tertutup (close > now). Sumber
+    live (TwelveData/yfinance) bisa mengembalikan bar berjalan; cron berjalan
+    di menit tengah-bar M5, jadi tanpa ini engine bisa menembak sinyal dari
+    silang bar setengah jadi yang bisa batal saat tutup (repaint) — replay
+    audit memakai bar tertutup saja."""
+    if df is None or len(df) == 0:
+        return df
+    last_close = df.index[-1] + pd.Timedelta(seconds=tf_sec)
+    if last_close > pd.Timestamp(now):
+        return df.iloc[:-1]
+    return df
+
+
 def run_live() -> None:
     conn = db_connect()
     now = now_utc()
@@ -1179,6 +1239,10 @@ def run_live() -> None:
     df1d, src1d = get_bars("1day", 200, "1d", "1y")
     df1h, src1h = get_bars("60min", 700, "1h", "60d")
     df5, src5 = get_bars("5min", 800, "5m", "60d")
+    df15 = _drop_forming(df15, 900, now)
+    df1d = _drop_forming(df1d, 86400, now)
+    df1h = _drop_forming(df1h, 3600, now)
+    df5 = _drop_forming(df5, 300, now)
     if df15 is None or df1d is None:
         send_telegram(f"⚠️ <b>[PEBANDING] data gagal</b>\n15m={src15}; 1d={src1d} — cek run berikutnya.")
         logging.error(f"[data] 15m={src15} 1d={src1d}")

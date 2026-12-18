@@ -2346,3 +2346,56 @@ setelah blackout di-stub). Dipatok stub blackout agar deterministik.
 **Kontrak:** 6 test baru (v40: extended veto, slope BUY/SELL, pass, koneksi
 shadow; blackout test deterministik). Full suite: **561 passed, 0 failed**
 (diverifikasi DI DALAM jendela blackout). Self-test compare: LULUS.
+
+## RN-069 — Forensik akhir pekan: bug exit `resolve_outcomes` + bar berjalan (2026-12-18/19)
+
+Mandat pemilik: "deteksi, analisa, sempurnakan semua bot; hanya terapkan yang
+terbukti akurat." Dua bug live ditemukan, keduanya dibuktikan dulu sebelum
+diperbaiki; dua kandidat perbaikan lain DITOLAK karena buktinya tidak cukup.
+
+### Bug #1 (parah): pemindai exit melewati bar pertama setelah entry
+- `resolve_outcomes` untuk engine murni (SWING2/INTRADAY2/SCALPING2/SCALPING2F)
+  memindai exit mulai bar setelah `created_utc` DAN me-skip bar pertamanya
+  (`if k == 0: continue`) — sisa logika SL/TP era RN-060 yang terbawa mentah
+  saat RN-061 mengganti aturan ke "keluar saat cross balik".
+- Akibat ganda: (a) pembalikan cepat 1–3 bar setelah entry TIDAK PERNAH
+  menutup posisi (setelah garis berbalik, kondisi "cross turun baru" tak
+  terpenuhi lagi sampai ada siklus cross berikutnya) → posisi menggantung
+  OPEN melawan aturan murni pemilik; (b) `dedup_ok` memblok sinyal baru
+  pada mode yang masih OPEN → sinyal berikutnya TERSUMBAT total.
+- **Ukuran dampak (replay GC=F 5m 60d, 13.523 bar, aturan benar vs bug):**
+  Appel n=72 ΣR +29.23→+30.08; Fib n=92 ΣR +95.02→+94.51 — agregat mirip,
+  tapi 6 trade Appel exit-cepat (hold ≤3 bar, avg −2.85R) dibiar menggantung:
+  laporan R tidak konsisten dgn aturan yang dijanjikan ke pemilik.
+- **Fix:** kolom `entry_bar_utc` (timestamp bar silang dari engine, migrasi
+  otomatis via `_ensure_column` di titik pakai — DB lama & self-test aman);
+  resolve memindai `bars >= entry_bar + 1 TF` (aman utk anchor open maupun
+  close) dan skip `k==0` dihapus. Fallback baris legacy: mulai setelah
+  `created_utc` tanpa skip.
+
+### Bug #2 (repaint live): bar berjalan ikut dievaluasi
+- **Bukti empiris:** `yf.download("GC=F", 5m)` mengembalikan bar BELUM TUTUP;
+  cron compare (:07 :22 :37 :52) selalu berada di tengah bar M5 → engine
+  bisa menembak sinyal dari silang bar setengah jadi yang bisa batal saat
+  bar tutup. Replay audit memakai bar tertutup → live ≠ replay.
+- **Fix:** `_drop_forming(df, tf_sec, now)` membuang bar terakhir bila
+  `index + TF > now`, diterapkan pada df15/df1d/df1h/df5 di `run_live`
+  (resolve & engine menerima frame yang sama → konsisten).
+- Bot utama TIDAK terdampak: `precompute_signals_for_threshold` berhenti di
+  `n_ent − 2` (dua bar terakhir tak pernah dievaluasi).
+
+### Kandidat yang DIUJI lalu DITOLAK (kontrak jujur)
+- **Sinyal stale (silang balik sebelum terkirim):** 0 kejadian dalam 60 hari
+  → tidak ada perubahan engine.
+- **Gate weekend-gap utk entry murni:** 60d hanya 0–1 trade lintas akhir
+  pekan, ΣR lintas weekend +0.89R; worst loss berasal dari pembalikan
+  intraday (konsekuensi bawaan tanpa SL, bukan gap) → tidak ditambah gate
+  tanpa bukti.
+
+### Kontrak
+- 5 test baru (entry_bar_utc disimpan; pembalikan bar-pertama menutup; baris
+  legacy tetap tertutup; migrasi kolom; _drop_forming). Full suite:
+  **566 passed, 0 failed**. Self-test compare: LULUS.
+- Efek samping yang disengaja: sinyal lama yang tergantung OPEN karena bug #1
+  akan tertutup pada run pertama setelah merge (bisa muncul notif hasil
+  retroaktif — memang itu R yang sebenarnya menurut aturan).
