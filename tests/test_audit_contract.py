@@ -306,3 +306,38 @@ def test_workflow_has_archiver_steps():
     assert "data/xauusd_15m_history.csv" in src
     y = yaml.safe_load(src)
     assert "contents: write" in str(y) or y["permissions"]["contents"] == "write"
+
+
+def test_persist_step_survives_subdir_files():
+    """RN-067: persist durable-state gagal sejak file arsip masuk FILES —
+    cp ke /tmp/durable-state/data/... tanpa mkdir dirname -> job audit exit 1
+    dan arsip 15m tak pernah sampai ke state-data. Guard mkdir -p
+    $(dirname) wajib ada di kedua sisi (copy + restore) kedua workflow."""
+    for wf_name in ("bot_audit.yml", "signal_bot.yml"):
+        src = (ROOT / ".github" / "workflows" / wf_name).read_text(encoding="utf-8")
+        assert 'mkdir -p "/tmp/durable-state/$(dirname "$f")"' in src, (
+            f"{wf_name}: guard mkdir dirname hilang di sisi copy")
+        assert 'mkdir -p "$(dirname "$f")"' in src, (
+            f"{wf_name}: guard mkdir dirname hilang di sisi restore")
+    audit_src = (ROOT / ".github" / "workflows" / "bot_audit.yml").read_text(encoding="utf-8")
+    assert 'data/xauusd_15m_history.csv' in audit_src
+
+
+def test_persist_loop_logic_with_subdir(tmp_path):
+    """Simulasi shell persist: file di subdir harus tersalin & dipulihkan
+    tanpa error — regresi langsung bug cp /tmp/durable-state/data/."""
+    import subprocess
+    script = """
+set -euo pipefail
+FILES="a.db data/xauusd_15m_history.csv"
+mkdir -p /tmp/ds-test-$$/data data
+echo db > a.db
+echo baris15m > data/xauusd_15m_history.csv
+for f in $FILES; do [ -f "$f" ] && { mkdir -p "/tmp/ds-test-$$/$(dirname "$f")"; cp "$f" "/tmp/ds-test-$$/$f"; rm -f "$f"; }; done
+rm -rf data
+for f in $FILES; do [ -f "/tmp/ds-test-$$/$f" ] && { mkdir -p "$(dirname "$f")"; cp "/tmp/ds-test-$$/$f" "$f"; }; done
+grep -q baris15m data/xauusd_15m_history.csv
+grep -q db a.db
+"""
+    r = subprocess.run(["bash", "-c", script], capture_output=True, text=True)
+    assert r.returncode == 0, f"loop persist gagal: {r.stderr}"
