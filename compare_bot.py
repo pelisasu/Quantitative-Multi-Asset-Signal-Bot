@@ -539,6 +539,65 @@ def insert_shadow_wib(conn: sqlite3.Connection, live_id: int, s: Dict[str, Any],
 # searah sinyal. EMA seed-SMA v4.0 TIDAK dipindah (mengubah angka engine
 # terdokumentasi RN-060..064). Tidak mengubah sinyal live.
 SHADOW_V40 = "v40gates"
+
+
+# ==================== SHADOW 5: H1TREND (RN-071) ====================
+# Riset RN-071 (replay GC=F 5m 60d + literatur MOP 2012 / HOP 2017): filter
+# arah tren H1 (EMA8 vs EMA21, definisi dipatok a-priori) memperbaiki profil
+# risiko Appel (PF 1.40→2.06, maxDD −22.6R→−10.5R, streak rugi 9→4, makin
+# tahan biaya) tapi justru memangkas ΣR Fib (menang 1-2/6 fold paired) —
+# bukti CAMPURAN → TIDAK boleh menyentuh sinyal live; dinilai sebagai A/B
+# bayangan, keputusan adopsi di n>=20 per kontrak RN-052.
+SHADOW_H1 = "h1trend"
+
+
+def insert_shadow_h1(conn: sqlite3.Connection, live_id: int, s: Dict[str, Any],
+                     df5: Optional[pd.DataFrame], now: datetime) -> Tuple[int, str]:
+    """RN-071: varian bayangan 'h1trend' — aligned=1 hanya bila arah sinyal
+    searah tren H1 (EMA8 > EMA21 = uptrend). Hanya menilai mesin M5
+    (SCALPING2/SCALPING2F) tempat buktinya ada. Tren dihitung dari bar H1
+    TERTUTUP (bar H1 berjalan dibuang) — sama seperti kontrak bar-close.
+    Data kurang = ikut live (netral, tidak membiaskan A/B)."""
+    mode = s["mode"]
+    if mode not in ("SCALPING2", "SCALPING2F"):
+        conn.execute(
+            "INSERT OR IGNORE INTO shadow_signals(live_id, created_utc, strategy,"
+            " mode, direction, entry, sl, tp, aligned) VALUES(?,?,?,?,?,?,?,?,1)",
+            (
+                live_id, now.strftime("%Y-%m-%dT%H:%M:%SZ"), SHADOW_H1,
+                mode, s["direction"], s["entry"], s["sl"], s["tp"],
+            ),
+        )
+        conn.commit()
+        return 1, "bukan-M5 (ikut live)"
+    if df5 is None or len(df5) < 300:
+        h1 = None
+    else:
+        h1 = df5["c"].resample("1h", label="right", closed="right").last().dropna()
+        if len(h1) and h1.index[-1] > pd.Timestamp(now):
+            h1 = h1.iloc[:-1]
+    if h1 is None or len(h1) < 25:
+        aligned, why = 1, "data-h1-kurang (ikut live)"
+    else:
+        up = (h1.ewm(span=8, adjust=False).mean().iloc[-1]
+              > h1.ewm(span=21, adjust=False).mean().iloc[-1])
+        want_up = s["direction"] == "BUY"
+        if up == want_up:
+            aligned, why = 1, "searah tren H1"
+        else:
+            aligned, why = 0, ("tren H1 turun" if want_up else "tren H1 naik")
+    conn.execute(
+        "INSERT OR IGNORE INTO shadow_signals(live_id, created_utc, strategy,"
+        " mode, direction, entry, sl, tp, aligned) VALUES(?,?,?,?,?,?,?,?,?)",
+        (
+            live_id, now.strftime("%Y-%m-%dT%H:%M:%SZ"), SHADOW_H1,
+            mode, s["direction"], s["entry"], s["sl"], s["tp"], aligned,
+        ),
+    )
+    conn.commit()
+    logging.info(f"[shadow] {SHADOW_H1} live=#{live_id} {mode} {s['direction']} "
+                 f"aligned={aligned} ({why})")
+    return aligned, why
 V40_MAX_SPREAD = {"M5": 2.80, "M15": 3.00}
 
 
@@ -1310,6 +1369,11 @@ def run_live() -> None:
                     insert_shadow_v40(conn, sid, sig, own, now)
                 except Exception as exc:
                     logging.warning(f"[shadow-v40] gagal catat varian (non-fatal): {exc}")
+            if sig["mode"] in ("SCALPING2", "SCALPING2F"):
+                try:
+                    insert_shadow_h1(conn, sid, sig, df5, now)
+                except Exception as exc:
+                    logging.warning(f"[shadow-h1] gagal catat varian (non-fatal): {exc}")
         send_telegram(fmt_signal(sig, sid))
         logging.info(f"[signal] #{sid} {sig['mode']} {sig['direction']} ({why2})")
     if now.hour == DIGEST_UTC_HOUR and now.minute < 15:
