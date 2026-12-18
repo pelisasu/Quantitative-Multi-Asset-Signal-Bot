@@ -1808,3 +1808,28 @@ never-tighten kedua arah, input degenerate (ATR 0/NaN), registry, wiring, dan
 sehat lolos).
 
 **Verifikasi**: unittest 273/273; `bot.py --mode self-test` lulus.
+
+## RN-050 — Adopsi standar "github-xauusd-architect"
+
+Standar kerja untuk semua perubahan bot ke depan: (1) pemisahan lapisan GitHub
+(riset/scanner/state/keamanan/kontrol-perubahan), (2) standar akurasi XAUUSD
+(close-only, biaya realistis, filter rezim/sesi, WF + MC wajib), (3) output PR
+wajib memuat: kode + dampak workflow/gate + risiko overfitting/lookahead yang
+dicegah.
+
+**Audit kepatuhan (2026-12-18):**
+- Anti-lookahead: NOL pola terlarang (`shift(-n)`, `bfill`, `center=True`) di
+  bot.py & compare_bot.py → kini DIKUNCI test `test_v4927_anti_lookahead.py`.
+- Biaya realistis: spread/2 + slippage + fee_bps per instrumen ✅ (statis-
+  konservatif; spread dinamis = opsi riset, bukan kebutuhan mendesak).
+- Filter rezim & sesi ✅ (ADX, regime, session, news, rollover).
+- Gate riset ✅ (IS/OOS, walk-forward multi-fold, OOS Monte Carlo, stress2x —
+  kalibrasi menolak instrumen yang gagal, cek `failed_wf(...)`).
+- Cron sebagai scanner/alert ✅; eksekusi order sensitif-tick sengaja TIDAK di
+  serverless (mode manual, keputusan pemilik).
+- Kekurangan yang diisi: CodeQL (security scanning) mingguan + per-PR;
+  dependabot (RN-049) sudah jalan.
+
+**Catatan pemilik (setelan browser):** Secret scanning + push protection,
+Environments (required reviewer utk run manual yang menulis state), branch
+protection `main` & `state-data`.
