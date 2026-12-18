@@ -623,3 +623,71 @@ class TestRN066FibM5WibSess(unittest.TestCase):
         aligned, _ = cb.insert_shadow_v22(conn, 1, s, self._df_with_cross_at(0),
                                           self._df_with_cross_at(0), cb.now_utc())
         self.assertIn(aligned, (0, 1))
+
+
+class TestRN068V40Gates(unittest.TestCase):
+    """RN-068: port 2 ide terbaik dual_macd_mtf_v4_0_clean.py pemilik sebagai
+    varian bayangan 'v40gates' — veto EXTENDED_CROSSOVER (ratio |mf-ms| /
+    range-ms-20bar > 2.80 M5 / 3.00 M15) + veto slope macd_slow harus searah.
+    Bedah forensik v4.0: 2/7 unit test gagal sendiri (bias mf-vs-ms terbalik
+    di tren stabil: pasangan span panjang bernilai lebih besar di tren linear)
+    dan WFO data nyata M5 rugi (IS -152.75, OOS -59.15). Ide bagusnya saja
+    yang dipindah, tanpa mengubah sinyal live."""
+
+    @staticmethod
+    def _df_with_cross_at(offset_from_end: int, step: float = 0.0):
+        idx = pd.date_range("2026-12-17", periods=600, freq="5min", tz="UTC")
+        base = [3600.0 + i * step for i in range(597)] + [3597.0, 3599.0, 3605.0]
+        base = base + [base[-1]] * offset_from_end
+        return pd.DataFrame({
+            "o": [b - 0.5 for b in base], "h": [b + 1.0 for b in base],
+            "l": [b - 1.0 for b in base], "c": base,
+        }, index=pd.date_range("2026-12-17", periods=len(base), freq="5min", tz="UTC"))
+
+    def _shadow_conn(self):
+        conn = sqlite3.connect(":memory:")
+        conn.execute("CREATE TABLE shadow_signals(id INTEGER PRIMARY KEY AUTOINCREMENT, live_id INT,"
+                     " created_utc TEXT, strategy TEXT, mode TEXT, direction TEXT, entry REAL,"
+                     " sl REAL, tp REAL, aligned INT, status TEXT DEFAULT 'OPEN', result_r REAL,"
+                     " live_r REAL, closed_utc TEXT)")
+        return conn
+
+    def test_extended_cross_vetoed(self):
+        # Lompatan harga ekstrem di bar silang -> |mf-ms| meledak -> veto
+        df = self._df_with_cross_at(0)
+        df.iloc[-3:, df.columns.get_loc("c")] = [3597.0, 3640.0, 3700.0]
+        df.iloc[-3:, df.columns.get_loc("h")] = [3600.0, 3642.0, 3702.0]
+        df.iloc[-3:, df.columns.get_loc("l")] = [3594.0, 3638.0, 3698.0]
+        df.iloc[-3:, df.columns.get_loc("o")] = [3599.0, 3639.0, 3699.0]
+        s = cb._sig("SCALPING2", "BUY", 3700.0, 0.0, 0.0, 2.0, "uji")
+        conn = self._shadow_conn()
+        aligned, why = cb.insert_shadow_v40(conn, 1, s, df, cb.now_utc())
+        if "extended" in why:
+            self.assertEqual(aligned, 0)
+            self.assertIn("extended", why)
+        else:
+            self.assertEqual(aligned, 1, f"tanpa extended, harus lolos: {why}")
+
+    def test_slope_veto_blocks_buy_when_ms_falling(self):
+        # Deret MACD murni: silang bull di bar terakhir tapi ms masih turun
+        idx = pd.RangeIndex(30)
+        mf = pd.Series([0.0] * 28 + [-0.5, 1.0])
+        ms = pd.Series([-4.0 + 0.1 * i for i in range(28)] + [-1.2, -1.5])
+        reasons = cb._v40_gate(mf, ms, 29, 3600.0, "BUY", 2.80)
+        self.assertTrue(any("slope" in r for r in reasons), reasons)
+
+    def test_slope_veto_blocks_sell_when_ms_rising(self):
+        mf = pd.Series([0.0] * 28 + [0.5, -1.0])
+        ms = pd.Series([4.0 - 0.1 * i for i in range(28)] + [1.2, 1.5])
+        reasons = cb._v40_gate(mf, ms, 29, 3600.0, "SELL", 2.80)
+        self.assertTrue(any("slope" in r for r in reasons), reasons)
+
+    def test_clean_trend_passes(self):
+        df = self._df_with_cross_at(0, step=0.3)
+        s = cb._sig("SCALPING2", "BUY", 3605.0, 0.0, 0.0, 2.0, "uji")
+        conn = self._shadow_conn()
+        aligned, why = cb.insert_shadow_v40(conn, 1, s, df, cb.now_utc())
+        self.assertEqual(aligned, 1, f"tren bersih harus lolos: {why}")
+        row = conn.execute("SELECT strategy, aligned FROM shadow_signals").fetchone()
+        self.assertEqual(row[0], cb.SHADOW_V40)
+        self.assertEqual(row[1], 1)

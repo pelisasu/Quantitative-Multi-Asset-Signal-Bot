@@ -339,5 +339,6 @@ for f in $FILES; do [ -f "/tmp/ds-test-$$/$f" ] && { mkdir -p "$(dirname "$f")";
 grep -q baris15m data/xauusd_15m_history.csv
 grep -q db a.db
 """
-    r = subprocess.run(["bash", "-c", script], capture_output=True, text=True)
+    r = subprocess.run(["bash", "-c", script], capture_output=True, text=True,
+                       cwd=str(tmp_path))  # RN-068: cwd tmp agar repo tak tercemar file uji
     assert r.returncode == 0, f"loop persist gagal: {r.stderr}"

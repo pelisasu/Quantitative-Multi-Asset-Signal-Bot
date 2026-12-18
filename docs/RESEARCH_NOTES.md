@@ -2311,3 +2311,38 @@ restore) loop persist — bot_audit.yml DAN signal_bot.yml (pola sama, pencegaha
 **Kontrak:** 2 test baru di test_audit_contract.py: (1) kedua workflow wajib
 memuat guard mkdir dirname; (2) simulasi shell loop persist dgn file subdir
 harus lolos. Full suite: 557 passed. Self-test compare: LULUS.
+
+## RN-068 (2026-12-19) — bedah forensik dual_macd_mtf_v4.0 pemilik + port "v40gates"
+
+**Alat v4.0 (MTF, dari pemilik) diuji pakai alatnya sendiri di data nyata
+GC=F 5m 60d (13.523 bar):**
+
+1. **Unit test bawaan: 2/7 GAGAL.** `test_spread_ratio_resilient...` tren
+   naik stabil terbaca BEARISH; `test_reentry...` 2.400 bar sintetis nol
+   sinyal valid.
+2. **Akar (matematis):** silang dua garis MACD beda-span mengukur KURVATUR,
+   bukan arah. Pada tren linear, MACD pasangan (n1,n2) = (n2−n1)/2 × slope —
+   pasangan span panjang bernilai LEBIH BESAR (H1: (19,39)→10s vs (6,17)→5.5s)
+   sehingga tanda mf−ms TERBALIK di tren stabil → bias arah salah sistematis,
+   BUY diblok & SELL diizinkan melawan tren.
+3. **WFO alat sendiri (biaya 0.35):** M5 IS −152.75 / OOS −59.15, WR OOS 30%,
+   fold positif 6/90 = GAGAL; M15 lemah positif (OOS +70.20, 8/33 fold).
+   Jauh di bawah engine terpasang (M5 Appel PF 1.48; INTRADAY2 OOS PF 2.18).
+
+**Keputusan pemilik:** JANGAN pasang v4.0 utuh; port ide bagus saja.
+
+**Port (varian bayangan ke-4 `v40gates`, tanpa mengubah sinyal live):**
+1. Veto `EXTENDED_CROSSOVER` — silang dgn |mf−ms| ekstrem (ratio v4.0:
+   penyebut = range macd_slow 20 bar; ambang 2.80 M5 / 3.00 M15) -> skip.
+2. Veto `SLOW_SLOPE_MISALIGNED` — slope macd_slow wajib searah sinyal.
+EMA seed-SMA v4.0 TIDAK dipindah (mengubah angka engine terdokumentasi
+RN-060..064). Bug bias arah v4.0 TIDAK dibawa.
+
+**Bonus perbaikan:** `test_retry_expired_when_position_already_closed`
+ternyata TERGANTUNG JAM — gagal bila dijalankan di jendela rollover blackout
+NY 16:55–18:05 (terbukti gagal 3× konsisten pada 21:55–23:05 UTC lalu lolos
+setelah blackout di-stub). Dipatok stub blackout agar deterministik.
+
+**Kontrak:** 6 test baru (v40: extended veto, slope BUY/SELL, pass, koneksi
+shadow; blackout test deterministik). Full suite: **561 passed, 0 failed**
+(diverifikasi DI DALAM jendela blackout). Self-test compare: LULUS.

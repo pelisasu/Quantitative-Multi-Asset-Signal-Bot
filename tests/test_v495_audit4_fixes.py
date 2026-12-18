@@ -71,8 +71,13 @@ def test_retry_expired_when_position_already_closed():
     conn = _retry_conn()
     _insert_pending(conn)
     conn.execute("INSERT INTO open_trades(signal_id,status) VALUES('sig-1','CLOSED_SL')")
+    # RN-068: blackout rollover/news tergantung jam NY (16:55-18:05) — tanpa
+    # stub, tes ini gagal bila dijalankan di dalam jendela blackout. Tes ini
+    # menguji logika posisi-tutup, bukan blackout -> dipatok False.
     with patch.object(bot, "TELEGRAM_BOT_TOKEN", "t"), patch.object(bot, "TELEGRAM_CHAT_ID", "c"), \
-         patch.object(bot, "_notify_all", return_value=(True, False)) as nf:
+         patch.object(bot, "_notify_all", return_value=(True, False)) as nf, \
+         patch.object(bot, "rollover_blackout", return_value=False), \
+         patch.object(bot, "news_blackout", return_value=False):
         bot.retry_pending_notifications(conn)
     nf.assert_not_called()  # posisi sudah selesai -> jangan kirim
     assert conn.execute("SELECT notified FROM signals WHERE id=1").fetchone()[0] == -1
