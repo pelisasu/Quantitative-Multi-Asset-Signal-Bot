@@ -63,6 +63,17 @@ TP_ATR_MULT_TU = 4.0
 
 DIGEST_UTC_HOUR = 21
 
+# RN-052: varian bayangan "tslope" — ukur nilai filter tren tanpa mengubah
+# sinyal live. Setiap sinyal live juga dicatat di shadow_signals bersama flag
+# "aligned" (searah slope SMA48 atau tidak). Saat sinyal live ditutup:
+#   aligned=1 -> hasil varian = hasil live (varian juga akan entry)
+#   aligned=0 -> hasil varian = 0.0R  (varian akan skip fade melawan tren)
+# Adopsi hanya bila n>=20 DAN ΣR varian > ΣR live pada set sinyal yang sama.
+SHADOW_STRATEGY = "tslope"
+SHADOW_SMA_WIN = 48
+SHADOW_SLOPE_LOOKBACK = 8
+SHADOW_SLOPE_MIN_ATR = 0.10
+
 
 def now_utc() -> datetime:
     return datetime.now(timezone.utc)
@@ -150,6 +161,41 @@ def sma_dev_atr(df: pd.DataFrame, win: int = 48) -> Tuple[float, float, float]:
     if not atr or atr <= 0:
         return 0.0, sma, 0.0
     return (close - sma) / atr, sma, atr
+
+
+# ============================ VARIAN BAYANGAN: TSLOPE ============================
+
+def trend_slope_dir(df: pd.DataFrame, win: int = SHADOW_SMA_WIN,
+                    lookback: int = SHADOW_SLOPE_LOOKBACK,
+                    min_atr_frac: float = SHADOW_SLOPE_MIN_ATR) -> str:
+    """Arah slope SMA win-bar: 'up' | 'down' | 'flat'.
+
+    Hanya memakai bar yang sudah selesai (iloc[-1] dan iloc[-1-lookback]) —
+    tanpa lookahead. Slope dinormalisasi ATR14 supaya ambang tidak bergantung
+    skala harga; di bawah ambang dianggap 'flat' (filter tidak menilai apa-apa).
+    """
+    if len(df) < win + lookback + 2:
+        return "flat"
+    sma = df["c"].rolling(win, min_periods=win // 2).mean()
+    delta = float(sma.iloc[-1] - sma.iloc[-1 - lookback])
+    atr = float(atr_series(df, 14).iloc[-1])
+    if not atr or atr <= 0:
+        return "flat"
+    if delta > min_atr_frac * atr:
+        return "up"
+    if delta < -min_atr_frac * atr:
+        return "down"
+    return "flat"
+
+
+def trend_aligns(direction: str, trend: str) -> int:
+    """1 bila arah trade searah (atau tren flat — varian tetap entry), 0 bila
+    trade fade melawan slope (pola loss sinyal #3/#4 pada 2026-12-17)."""
+    if trend == "flat":
+        return 1
+    if (direction == "BUY" and trend == "up") or (direction == "SELL" and trend == "down"):
+        return 1
+    return 0
 
 
 # ============================ MESIN 1: MEAN-REVERSION ============================
@@ -276,6 +322,19 @@ def db_connect() -> sqlite3.Connection:
     conn.execute(
         "CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT NOT NULL)"
     )
+    # RN-052: varian bayangan tslope — statistik A/B internal, tidak dikirim
+    # sebagai sinyal. live_id UNIQUE menjamin tepat 1 baris per sinyal live.
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS shadow_signals("
+        "id INTEGER PRIMARY KEY AUTOINCREMENT,"
+        "live_id INTEGER NOT NULL UNIQUE,"
+        "created_utc TEXT NOT NULL, strategy TEXT NOT NULL,"
+        "mode TEXT NOT NULL, direction TEXT NOT NULL,"
+        "entry REAL, sl REAL, tp REAL,"
+        "aligned INTEGER NOT NULL,"
+        "status TEXT NOT NULL DEFAULT 'OPEN',"
+        "result_r REAL, live_r REAL, closed_utc TEXT)"
+    )
     # v1.2: watermark notif hasil sinyal instan (0 = belum dikirim ke Telegram).
     scol = {r[1] for r in conn.execute("PRAGMA table_info(signals)").fetchall()}
     if "notified" not in scol:
@@ -329,6 +388,66 @@ def insert_signal(conn: sqlite3.Connection, s: Dict[str, Any], now: datetime) ->
     return int(cur.lastrowid)
 
 
+def insert_shadow(conn: sqlite3.Connection, live_id: int, s: Dict[str, Any],
+                  df: pd.DataFrame, now: datetime) -> int:
+    """Catat varian bayangan tslope untuk sinyal live yang baru masuk.
+    Tidak mengubah sinyal live sama sekali; INSERT OR IGNORE = idempoten."""
+    trend = trend_slope_dir(df)
+    aligned = trend_aligns(s["direction"], trend)
+    conn.execute(
+        "INSERT OR IGNORE INTO shadow_signals(live_id, created_utc, strategy,"
+        " mode, direction, entry, sl, tp, aligned) VALUES(?,?,?,?,?,?,?,?,?)",
+        (
+            live_id, now.strftime("%Y-%m-%dT%H:%M:%SZ"), SHADOW_STRATEGY,
+            s["mode"], s["direction"], s["entry"], s["sl"], s["tp"], aligned,
+        ),
+    )
+    conn.commit()
+    logging.info(f"[shadow] {SHADOW_STRATEGY} live=#{live_id} {s['mode']} "
+                 f"{s['direction']} trend={trend} aligned={aligned}")
+    return aligned
+
+
+def _close_shadow(conn: sqlite3.Connection, live_id: int, r: float, ts) -> None:
+    """Tutup baris bayangan bersama sinyal live-nya. Varian aligned menerima
+    hasil yang sama dengan live; varian counter-trend dianggap skip -> 0.0R.
+    live_r selalu menyimpan hasil live agar ΣR pembanding adil.
+    Non-fatal: kegagalan apa pun (termasuk DB tanpa tabel bayangan) tidak boleh
+    mengganggu resolusi sinyal live."""
+    try:
+        row = conn.execute(
+            "SELECT aligned, status FROM shadow_signals WHERE live_id=?", (live_id,)
+        ).fetchone()
+        if not row or row[1] != "OPEN":
+            return
+        variant_r = float(r) if row[0] else 0.0
+        conn.execute(
+            "UPDATE shadow_signals SET status='CLOSED', result_r=?, live_r=?,"
+            " closed_utc=? WHERE live_id=?",
+            (variant_r, float(r), pd.Timestamp(ts).strftime("%Y-%m-%dT%H:%M:%SZ"), live_id),
+        )
+        conn.commit()
+    except sqlite3.OperationalError as exc:
+        logging.warning(f"[shadow] tutup bayangan dilewati (non-fatal): {exc}")
+
+
+def shadow_stats(conn: sqlite3.Connection) -> List[Dict[str, Any]]:
+    """Ringkasan A/B per strategi bayangan (hanya baris CLOSED):
+    n = sampel, n_skip = fade yang akan di-skip varian,
+    sum_variant = ΣR varian, sum_live = ΣR live pada set yang sama."""
+    rows = conn.execute(
+        "SELECT strategy, COUNT(*),"
+        " SUM(CASE WHEN aligned=0 THEN 1 ELSE 0 END),"
+        " COALESCE(SUM(result_r), 0.0), COALESCE(SUM(live_r), 0.0)"
+        " FROM shadow_signals WHERE status='CLOSED' GROUP BY strategy"
+    ).fetchall()
+    return [
+        {"strategy": s, "n": n, "n_skip": ns, "sum_variant": round(sv, 3),
+         "sum_live": round(sl, 3)}
+        for s, n, ns, sv, sl in rows
+    ]
+
+
 def resolve_outcomes(conn: sqlite3.Connection, df15: Optional[pd.DataFrame],
                      df1d: Optional[pd.DataFrame]) -> List[Dict[str, Any]]:
     """Tutup sinyal OPEN yang SL/TP tersentuh. Aturan jujur-konservatif: bila
@@ -346,12 +465,15 @@ def resolve_outcomes(conn: sqlite3.Connection, df15: Optional[pd.DataFrame],
             hit_tp = (bar["h"] >= tp) if tp > entry else (bar["l"] <= tp)
             if hit_sl:
                 _close(conn, sid, -1.0, ts)
+                _close_shadow(conn, sid, -1.0, ts)
                 closed.append({"id": sid, "mode": mode, "r": -1.0})
                 break
             if hit_tp:
                 r = abs(tp - entry) / abs(entry - sl) if abs(entry - sl) > 0 else 0.0
-                _close(conn, sid, round(r, 2), ts)
-                closed.append({"id": sid, "mode": mode, "r": round(r, 2)})
+                r = round(r, 2)
+                _close(conn, sid, r, ts)
+                _close_shadow(conn, sid, r, ts)
+                closed.append({"id": sid, "mode": mode, "r": r})
                 break
     return closed
 
@@ -497,6 +619,15 @@ def send_digest(conn: sqlite3.Connection) -> None:
         mark = {"OPEN": "⏳", "CLOSED": ("✅" if (r or 0) > 0 else "❌")}.get(status, "•")
         rtxt = f" R={r:+.2f}" if status == "CLOSED" else ""
         lines.append(f"{mark} {mode} {direction} entry={entry:.2f} sl={sl:.2f} tp={tp:.2f}{rtxt}")
+    try:
+        for st in shadow_stats(conn):
+            lines.append(
+                f"🧪 Bayangan {st['strategy']}: n={st['n']} (skip {st['n_skip']}) "
+                f"ΣR varian {st['sum_variant']:+.2f} vs live {st['sum_live']:+.2f}"
+                f"{' — kandidat adopsi' if st['n'] >= 20 and st['sum_variant'] > st['sum_live'] else ''}"
+            )
+    except Exception as exc:
+        logging.warning(f"[digest] stat bayangan gagal (non-fatal): {exc}")
     send_telegram("\n".join(lines))
 
 
@@ -531,6 +662,10 @@ def run_live() -> None:
             logging.info(f"[dedup] {sig['mode']}: {why2}")
             continue
         sid = insert_signal(conn, sig, now)
+        try:
+            insert_shadow(conn, sid, sig, df, now)
+        except Exception as exc:
+            logging.warning(f"[shadow] gagal catat varian (non-fatal): {exc}")
         send_telegram(fmt_signal(sig, sid))
         logging.info(f"[signal] #{sid} {sig['mode']} {sig['direction']} ({why2})")
     if now.hour == DIGEST_UTC_HOUR and now.minute < 15:
@@ -615,6 +750,13 @@ def run_selftest() -> int:
     conn.execute("CREATE TABLE signals(id INTEGER PRIMARY KEY AUTOINCREMENT, created_utc TEXT,"
                  " mode TEXT, direction TEXT, entry REAL, sl REAL, tp REAL, atr REAL, rr REAL,"
                  " reason TEXT, status TEXT DEFAULT 'OPEN', result_r REAL, closed_utc TEXT, note TEXT)")
+    conn.execute(
+        "CREATE TABLE shadow_signals(id INTEGER PRIMARY KEY AUTOINCREMENT,"
+        "live_id INTEGER NOT NULL UNIQUE, created_utc TEXT, strategy TEXT,"
+        "mode TEXT, direction TEXT, entry REAL, sl REAL, tp REAL,"
+        "aligned INTEGER, status TEXT DEFAULT 'OPEN', result_r REAL,"
+        "live_r REAL, closed_utc TEXT)"
+    )
     s = _sig("SCALPING", "BUY", 100.0, 98.0, 103.0, 1.25, "uji")
     sid = insert_signal(conn, s, now_utc())
     hits = resolve_outcomes(conn, pd.DataFrame({
