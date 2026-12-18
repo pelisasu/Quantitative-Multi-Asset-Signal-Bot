@@ -217,3 +217,41 @@ class TestRN059EngineOverhaul(unittest.TestCase):
         if sig is not None:
             self.assertEqual(cb.trend_aligns(sig["direction"], "up"), 1,
                              "sinyal pada tren naik yang lolos harus searah (BUY)")
+
+
+class TestRN060DualMacd(unittest.TestCase):
+    """RN-060/061: dual MACD (preset pemilik) masuk sebagai mesin SWING2.
+    Replay 2y: scalping M5 & intraday GAGAL (tidak dipasang). Versi murni
+    pemilik (RN-061): TANPA SL/TP, keluar hanya saat cross balik; H4 replay
+    n=15 WR 73% ΣR +29.81R PF 3.81 → eksperimen live, dinilai ulang n>=20."""
+
+    def test_engine_fires_buy_pure_no_sl_tp(self):
+        idx = pd.date_range("2026-10-01", periods=600, freq="1h", tz="UTC")
+        base = [3600.0] * 597 + [3598.0, 3599.0, 3603.0]
+        df = pd.DataFrame({
+            "o": [b - 0.5 for b in base], "h": [b + 1.0 for b in base],
+            "l": [b - 1.0 for b in base], "c": base,
+        }, index=idx)
+        sig, why = cb.engine_dual_macd(df)
+        self.assertIsNotNone(sig, f"harus terpicu: {why}")
+        self.assertEqual(sig["mode"], "SWING2")
+        self.assertEqual(sig["direction"], "BUY")
+        self.assertEqual(sig["sl"], 0.0, "versi murni: tanpa SL")
+        self.assertEqual(sig["tp"], 0.0, "versi murni: tanpa TP")
+        self.assertGreater(sig["atr"], 0.0, "1R = ATR H4 di entry")
+
+    def test_engine_silent_without_crossover(self):
+        idx = pd.date_range("2026-10-01", periods=600, freq="1h", tz="UTC")
+        base = [3600.0] * 600
+        df = pd.DataFrame({
+            "o": [b - 0.5 for b in base], "h": [b + 1.0 for b in base],
+            "l": [b - 1.0 for b in base], "c": base,
+        }, index=idx)
+        sig, why = cb.engine_dual_macd(df)
+        self.assertIsNone(sig)
+        self.assertIn("crossover", why)
+
+    def test_engine_names_and_resolve_signature(self):
+        self.assertIn("SWING2", cb.ENGINE_NAMES)
+        import inspect
+        self.assertIn("df1h", str(inspect.signature(cb.resolve_outcomes)))

@@ -30,6 +30,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional, Tuple
 
 import pandas as pd
+import numpy as np
 import requests
 
 BOT_ID = "compare-bot"
@@ -457,12 +458,43 @@ def shadow_stats(conn: sqlite3.Connection) -> List[Dict[str, Any]]:
 
 
 def resolve_outcomes(conn: sqlite3.Connection, df15: Optional[pd.DataFrame],
-                     df1d: Optional[pd.DataFrame]) -> List[Dict[str, Any]]:
+                     df1d: Optional[pd.DataFrame],
+                     df1h: Optional[pd.DataFrame] = None) -> List[Dict[str, Any]]:
     """Tutup sinyal OPEN yang SL/TP tersentuh. Aturan jujur-konservatif: bila
-    satu bar menyentuh SL dan TP sekaligus, SL dihitung lebih dulu."""
+    satu bar menyentuh SL dan TP sekaligus, SL dihitung lebih dulu.
+    RN-060/061: SWING2 (dual MACD murni) di-resolve pada bar H4 — TANPA SL,
+    TANPA TP: keluar HANYA saat cross-balik MACD (klarifikasi pemilik); 1R =
+    1×ATR H4 saat entry (kolom atr)."""
     closed: List[Dict[str, Any]] = []
-    rows = conn.execute("SELECT id, mode, entry, sl, tp, created_utc FROM signals WHERE status='OPEN'").fetchall()
-    for sid, mode, entry, sl, tp, created in rows:
+    rows = conn.execute(
+        "SELECT id, mode, entry, sl, tp, created_utc, direction, atr "
+        "FROM signals WHERE status='OPEN'").fetchall()
+    for sid, mode, entry, sl, tp, created, direction, atr_entry in rows:
+        if mode == "SWING2":
+            if df1h is None:
+                continue
+            h4 = _h4_frame(df1h)
+            mf2, ms2 = _macd_lines(h4["c"])
+            start = pd.Timestamp(created.replace("Z", "+00:00"))
+            after2 = h4[h4.index > start]
+            is_buy = direction == "BUY"
+            risk = float(atr_entry) if atr_entry and atr_entry > 0 else 0.0
+            for k, (ts, bar) in enumerate(after2.iterrows()):
+                if k == 0:
+                    continue
+                j = h4.index.get_loc(ts)
+                rev = (float(mf2.iloc[j]) < float(ms2.iloc[j])
+                       and float(mf2.iloc[j - 1]) >= float(ms2.iloc[j - 1])) if is_buy else \
+                      (float(mf2.iloc[j]) > float(ms2.iloc[j])
+                       and float(mf2.iloc[j - 1]) <= float(ms2.iloc[j - 1]))
+                if rev:
+                    px = float(bar["c"])
+                    r = round(((px - entry) if is_buy else (entry - px)) / risk, 2) if risk > 0 else 0.0
+                    _close(conn, sid, r, ts)
+                    _close_shadow(conn, sid, r, ts)
+                    closed.append({"id": sid, "mode": mode, "r": r})
+                    break
+            continue
         df = df1d if mode == "SWING" else df15
         if df is None:
             continue
@@ -586,8 +618,89 @@ def get_bars(interval: str, size: int, yf_iv: str, yf_period: str) -> Tuple[Opti
 
 # ============================ TELEGRAM FORMAT ============================
 
+# ============================ MESIN 4: DUAL MACD (RN-060/061) ============================
+# Preset pemilik (dual_macd_pure). Replay 2y (RN-060, dgn SL): scalping M5
+# PF 0.72 & intraday M15 PF 0.61 GAGAL. RN-061 — klarifikasi pemilik: versi
+# MURNI tanpa SL & tanpa TP, keluar HANYA saat cross-balik MACD. Replay
+# murni 2y H4: n=15, WR 73%, ΣR +29.81R, PF 3.81 (worst −4.86R) — jauh
+# lebih kuat dari varian SL (PF 1.86): SL memotong momen momentum.
+# Asumsi jujur: spread_ratio di file tak didefinisikan → |fast−slow|/ATR14.
+# Satuan R: 1R = 1×ATR H4 saat entry (buku, bukan SL). Konsekuensi jujur:
+# tanpa SL, kerugian 1 OP TIDAK TERBATAS hingga cross balik — karena itu
+# mesin ini HANYA di bot pembanding A/B, tidak pernah menyentuh uang nyata.
+DM_FAST = (8, 21)
+DM_SLOW = (12, 26)
+DM_COOL_BARS = 6          # bar H4
+DM_MIN_SPREAD = 0.06      # |fast-slow|/ATR14
+
+
+def _h4_frame(df1h: pd.DataFrame) -> pd.DataFrame:
+    return df1h.resample("4h", label="right", closed="right").agg(
+        {"o": "first", "h": "max", "l": "min", "c": "last"}).dropna()
+
+
+def _macd_lines(c: pd.Series) -> Tuple[pd.Series, pd.Series]:
+    mf = c.ewm(span=DM_FAST[0], adjust=False).mean() - c.ewm(span=DM_FAST[1], adjust=False).mean()
+    ms = c.ewm(span=DM_SLOW[0], adjust=False).mean() - c.ewm(span=DM_SLOW[1], adjust=False).mean()
+    return mf, ms
+
+
+def engine_dual_macd(df1h: pd.DataFrame, conn: Optional[sqlite3.Connection] = None,
+                     now: Optional[datetime] = None) -> Tuple[Optional[Dict[str, Any]], str]:
+    """Crossover garis MACD cepat (8,21) vs lambat (12,26) pada H4 close.
+    Versi murni pemilik (RN-061): TANPA SL, TANPA TP — posisi keluar HANYA
+    saat cross balik (di-resolve di resolve_outcomes). Kolom sl/tp diisi 0
+    (kompatibilitas skema DB); satuan R = 1×ATR H4 saat entry.
+    Filter: cooldown 6 bar-H4, chop |f-s|/ATR<0.06, re-entry searah diblok."""
+    if df1h is None or len(df1h) < 200:
+        return None, f"bar H4 kurang ({0 if df1h is None else len(_h4_frame(df1h))})"
+    h4 = _h4_frame(df1h)
+    if len(h4) < 120:
+        return None, f"bar H4 kurang ({len(h4)})"
+    mf, ms = _macd_lines(h4["c"])
+    a = atr_series(h4, 14)
+    i = len(h4) - 1
+    pf, ps = float(mf.iloc[i - 1]), float(ms.iloc[i - 1])
+    cf, cs = float(mf.iloc[i]), float(ms.iloc[i])
+    bull = pf <= ps and cf > cs
+    bear = pf >= ps and cf < cs
+    if not (bull or bear):
+        return None, "no crossover"
+    direction = "BUY" if bull else "SELL"
+    av = float(a.iloc[i]) if not np.isnan(a.iloc[i]) else 0.0
+    if av <= 0:
+        return None, "atr tidak valid"
+    if conn is not None and now is not None:
+        last = conn.execute(
+            "SELECT created_utc, direction FROM signals WHERE mode='SWING2' "
+            "ORDER BY id DESC LIMIT 1").fetchone()
+        if last:
+            lt = datetime.fromisoformat(last[0].replace("Z", "+00:00"))
+            bars_since = (now - lt).total_seconds() / (4 * 3600.0)
+            if bars_since < DM_COOL_BARS:
+                return None, f"cooldown ({bars_since:.1f} H4 bar)"
+            if last[1] == direction:
+                return None, "re-entry searah diblok (max_reentries=1)"
+    if abs(cf - cs) / av < DM_MIN_SPREAD:
+        return None, f"overlapping chop (ratio={abs(cf - cs) / av:.3f})"
+    close = float(h4["c"].iloc[i])
+    return _sig("SWING2", direction, close, 0.0, 0.0, av,
+                f"dual-macd H4 cross {'bull' if bull else 'bear'}, "
+                f"spread={abs(cf - cs) / av:.2f} ATR, tanpa SL/TP "
+                f"(keluar saat cross balik; 1R={av:.2f})"), "ok"
+
+
 def fmt_signal(s: Dict[str, Any], sid: int) -> str:
     arrow = "🟢" if s["direction"] == "BUY" else "🔴"
+    if s["mode"] == "SWING2":
+        return (
+            f"🔵 <b>[PEBANDING] XAUUSD SWING2 — {ENGINE_NAMES['SWING2']}</b>\n"
+            f"{arrow} Arah: <b>{s['direction']}</b> (sinyal #{sid})\n"
+            f"Entry: {s['entry']:.2f} | <b>Tanpa SL/TP</b> — keluar saat cross balik MACD\n"
+            f"Satuan risiko: 1R = 1×ATR H4 ({s['atr']:.2f}) | Kerugian tak terbatas sampai exit\n"
+            f"Alasan: {s['reason']}\n"
+            f"⚡ A/B vs bot utama — eksperimen, tanpa uang nyata."
+        )
     return (
         f"🔵 <b>[PEBANDING] XAUUSD {s['mode']} — {ENGINE_NAMES[s['mode']]}</b>\n"
         f"{arrow} Arah: <b>{s['direction']}</b> (sinyal #{sid})\n"
@@ -602,6 +715,7 @@ ENGINE_NAMES = {
     "SCALPING": "Mean-Reversion SMA/ATR",
     "INTRADAY": "Breakout Sesi London→NY",
     "SWING": "Turtle Donchian 55/20",
+    "SWING2": "Dual MACD H4 (eksperimen RN-060)",
 }
 
 
@@ -646,22 +760,31 @@ def run_live() -> None:
     now = now_utc()
     df15, src15 = get_bars("15min", 400, "15m", "10d")
     df1d, src1d = get_bars("1day", 200, "1d", "1y")
+    df1h, src1h = get_bars("60min", 700, "1h", "60d")
     if df15 is None or df1d is None:
         send_telegram(f"⚠️ <b>[PEBANDING] data gagal</b>\n15m={src15}; 1d={src1d} — cek run berikutnya.")
         logging.error(f"[data] 15m={src15} 1d={src1d}")
         return
-    resolve_outcomes(conn, df15, df1d)
+    logging.info(f"[data] 1h={src1h} ({'ok' if df1h is not None else 'kosong — SWING2 skip'})")
+    resolve_outcomes(conn, df15, df1d, df1h)
     # v1.2: notif instan hasil sinyal yang baru saja tertutup; non-fatal.
     try:
         notify_closed_signals(conn)
     except Exception as exc:
         logging.warning(f"[notify] hasil gagal: {exc}")
-    for engine, df in ((engine_meanrev, df15), (engine_session_breakout, df15), (engine_turtle, df1d)):
+    for engine, df in ((engine_meanrev, df15), (engine_session_breakout, df15), (engine_turtle, df1d),
+                       (engine_dual_macd, df1h)):
         if engine is engine_session_breakout and not BREAKOUT_ENABLED:
             logging.info("[engine] breakout diparkir (RN-059: PF 0.50 replay 60d)")
             continue
+        if engine is engine_dual_macd and df is None:
+            logging.info("[engine] dual-macd skip: data 1h kosong")
+            continue
         try:
-            sig, why = engine(df)
+            if engine is engine_dual_macd:
+                sig, why = engine(df, conn, now)
+            else:
+                sig, why = engine(df)
         except Exception as exc:
             logging.exception(f"[engine] {engine.__name__}: {exc}")
             continue
@@ -764,6 +887,17 @@ def run_selftest() -> int:
 
     results.append(("RN-059: breakout diparkir + meanrev ter-gate tslope",
                     (not BREAKOUT_ENABLED) and MEANREV_TSLOPE_GATE))
+
+    idx_h = pd.date_range("2026-10-01", periods=600, freq="1h", tz="UTC")
+    base_h = [3600.0] * 597 + [3598.0, 3599.0, 3603.0]
+    df_h = pd.DataFrame({
+        "o": [b - 0.5 for b in base_h], "h": [b + 1.0 for b in base_h],
+        "l": [b - 1.0 for b in base_h], "c": base_h,
+    }, index=idx_h)
+    sig5, why5 = engine_dual_macd(df_h)
+    results.append(("dual-macd H4 terpicu BUY, murni tanpa SL/TP (RN-061)",
+                    sig5 is not None and sig5["direction"] == "BUY"
+                    and sig5["sl"] == 0.0 and sig5["tp"] == 0.0 and sig5["atr"] > 0))
 
     conn = sqlite3.connect(":memory:")
     conn.execute("CREATE TABLE signals(id INTEGER PRIMARY KEY AUTOINCREMENT, created_utc TEXT,"
