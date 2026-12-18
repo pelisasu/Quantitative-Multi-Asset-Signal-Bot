@@ -246,6 +246,7 @@ jobs:
         if: always() && github.event_name != 'pull_request'
         uses: actions/upload-artifact@v4
         with:
+          retention-days: 7
           name: bot-artifacts-${{ github.run_number }}
           path: |
             calibrated_params_v4_2.json

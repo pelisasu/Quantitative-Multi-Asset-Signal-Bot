@@ -176,6 +176,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
+          retention-days: 7
           name: bot-audit-artifacts-${{ github.run_number }}
           path: |
             calibrated_params_v4_2.json
