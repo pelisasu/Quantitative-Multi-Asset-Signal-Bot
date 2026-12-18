@@ -1833,3 +1833,31 @@ dicegah.
 **Catatan pemilik (setelan browser):** Secret scanning + push protection,
 Environments (required reviewer utk run manual yang menulis state), branch
 protection `main` & `state-data`.
+
+## RN-052 (2026-12-18, COMPARE v1.2 + bayangan) — Varian bayangan `tslope`: filter tren tanpa mengubah sinyal live
+
+**Konteks.** Telaah presisi (18 Des) menunjukkan kelemahan struktural mean-reversion
+pembanding: sinyal #3 (12/17 17:36 SELL @3699.21, t=−0.2) dan #4 (12/17 18:21 SELL
+@3714.04, t=+2.2) adalah fade melawan rally kuat — dua-duanya SL −1.00R. Blokir
+`slope_tstat ≥ 2.5` sudah ada, tapi t rendah ≠ aman saat jangkar SMA48 sendiri
+masih bergerak melawan arah trade.
+
+**Desain (pola RN-048):** varian bayangan `tslope` di compare_bot.py — sinyal live
+TIDAK berubah sama sekali (engine, dedup, notif, versi tetap v1.2). Setiap sinyal
+live baru juga dicatat di tabel `shadow_signals` (live_id UNIQUE) bersama flag
+`aligned` = searah/tidaknya arah trade vs slope SMA48(15m; 1d utk SWING) selama
+8 bar terakhir, ternormalisasi ATR14 (ambang 0.10×ATR; di bawahnya 'flat' =
+varian tetap entry). Saat sinyal live ditutup (aturan SL-first yang sama):
+- `aligned=1` → hasil varian = hasil live (varian ikut entry);
+- `aligned=0` → hasil varian = 0.0R (varian akan skip fade tersebut);
+- `live_r` selalu menyimpan hasil live → ΣR varian vs ΣR live pada set sinyal
+  yang sama, pembandingan adil.
+
+**Adopsi:** hanya bila n≥20 DAN ΣR varian > ΣR live (aturan RN-048). Rekap harian
+21:05 UTC kini menampilkan baris "🧪 Bayangan tslope" bila ada sampel.
+
+**Bukti non-regresi:** 18 test baru (`tests/test_v4928_compare_tshadow.py`) +
+298 test lama lulus; self-test subprocess lulus; test anti-lookahead (RN-050)
+tetap lulus — `trend_slope_dir` hanya memakai bar selesai (iloc[-1] vs
+iloc[-1−lookback]), tanpa `shift(-n)`/`bfill`/`center=True`. `_close_shadow`
+non-fatal (kegagalan bayangan tak boleh mengganggu resolusi sinyal live).
