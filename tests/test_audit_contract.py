@@ -135,9 +135,15 @@ def test_load_ohlc_csv_lowercase(tmp_path):
 
 class _StubBot:
     TIMEFRAMES = {"SCALPING": {"sl_atr": 1.2, "tp_atr": (1.0, 2.0),
-                               "htf_sec": 14400, "entry_sec": 900}}
+                               "htf_sec": 14400, "entry_sec": 900, "htf": "4h"},
+                  "SWING": {"sl_atr": 2.2, "tp_atr": (2.2, 4.0),
+                            "htf_sec": 14400, "entry_sec": 3600, "htf": "4h"}}
     GLOBAL = {"spread_pts": {"XAUUSD": 0.35}, "slippage_pts": {"XAUUSD": 0.15},
               "swing_lookback": 20}
+    market_open_result = True
+    scalping_session_result = True
+    rollover_result = False
+    weekend_result = False
 
     def compute_indicators(self, df):
         return df
@@ -155,6 +161,18 @@ class _StubBot:
         n = len(args[6])
         return [("BUY", 5.0)] + [None] * (n - 1)
 
+    def market_open(self, inst, now, mode=None):
+        return self.market_open_result
+
+    def scalping_session_ok(self, inst, now=None):
+        return self.scalping_session_result
+
+    def rollover_blackout(self, inst, now=None):
+        return self.rollover_result
+
+    def weekend_gap_blackout(self, inst, now=None):
+        return self.weekend_result
+
 
 def test_bot_adapter_wraps_without_param_mutation():
     import copy
@@ -170,3 +188,38 @@ def test_bot_adapter_wraps_without_param_mutation():
     assert out["signal"].iloc[0] == "LONG"
     assert out["sl_dist"].iloc[0] == pytest.approx(1.2 * 5.0)
     assert out["tp_dist"].iloc[0] == pytest.approx(2.0 * 5.0)
+
+
+def test_session_parity_zeroes_signals_outside_bot_gates():
+    from vibe_github_xauusd_architect import make_bot_signal_fn
+    idx = pd.date_range("2026-12-17", periods=8, freq="15min", tz="UTC")
+    df = pd.DataFrame({"open": 100.0, "high": 101.0, "low": 99.0, "close": 100.0}, index=idx)
+    b = _StubBot()
+    assert make_bot_signal_fn(b, mode="SWING")(df)["signal"].iloc[0] == "LONG"
+    b.market_open_result = False
+    assert make_bot_signal_fn(b, mode="SWING")(df)["signal"].iloc[0] == ""
+    b.market_open_result = True
+    b.rollover_result = True
+    assert make_bot_signal_fn(b, mode="SWING")(df)["signal"].iloc[0] == ""
+    b.rollover_result = False
+    b.weekend_result = True
+    assert make_bot_signal_fn(b, mode="SWING")(df)["signal"].iloc[0] == ""
+    b.weekend_result = False
+    b.scalping_session_result = False
+    assert make_bot_signal_fn(b, mode="SCALPING")(df)["signal"].iloc[0] == ""
+    assert make_bot_signal_fn(b, mode="SCALPING", session_parity=False)(df)["signal"].iloc[0] == "LONG"
+
+
+def test_bot_adapter_reads_htf_from_timeframes_not_hardcoded():
+    from vibe_github_xauusd_architect import make_bot_signal_fn
+    b = _StubBot()
+    seen = []
+    orig = b.compute_indicators
+    def spy(df):
+        seen.append(len(df))
+        return orig(df)
+    b.compute_indicators = spy
+    idx = pd.date_range("2026-12-17", periods=48, freq="15min", tz="UTC")
+    df = pd.DataFrame({"open": 100.0, "high": 101.0, "low": 99.0, "close": 100.0}, index=idx)
+    make_bot_signal_fn(b, mode="SWING")(df)
+    assert len(seen) == 2 and min(seen) < len(df)  # 15m -> 4h resample memperkecil bar HTF

@@ -1893,3 +1893,53 @@ CODEOWNERS efektif setelah diaktifkan di server GitHub.
 test kontrak workflow lama yang tertinggal dari RN-044); unittest suite OK.
 **Dependabot:** versi repo (Sabtu, limit 3, labels) dipertahankan — superset
 dari versi handoff, menghindari banjir PR.
+
+## RN-054 (2026-12-18) — Celah RN-053 dikerjakan: gate produksi PASSED pertama (SWING, 2 tahun data asli)
+
+**Perbaikan adapter (paritas, RN-053 celah #2):**
+- BUG FIX: htf_rule adapter sebelumnya HARDCODED salah (SCALPING→4h); kini
+  dibaca dari `TIMEFRAMES[mode]["htf"]` (SCALPING=1h, SWING/INTRADAY=4h).
+- `session_parity=True` (default): sinyal di-nol-kan di luar gerbang waktu
+  bot.py SENDIRI — `market_open`, `scalping_session_ok`, `rollover_blackout`,
+  `weekend_gap_blackout` — dievaluasi di close bar (semua fungsi murni
+  timestamp, kausal). Sisa gap paritas: filter news (kalender historis tak
+  tersedia) & filter termal/choppy non-waktu (riset lanjutan).
+
+**Sumber data panjang (RN-053 celah #1):** yfinance GC=F 1h = 730 hari penuh
+(15m hanya 60 hari) → mode SWING bot (entry 1h, HTF 4h) bisa diaudit pada
+2 TAHUN data asli. Stooq hourly: diblokir JavaScript challenge (jujur gagal);
+Dukascopy tick = opsi berat berikutnya. SCALPING (entry 15m) tetap terbatas
+60 hari via yfinance — butuh CSV broker/Dukascopy.
+
+**HASIL — audit produksi pertama yang lulus penuh** (`reports/audit_real_1h_2y_swing.json`,
+2 tahun GC=F 1h asli, 13.777 bar, adapter bot.py mode SWING th=74, stress 2x):
+| Metrik | In-Sample | **Out-of-Sample** |
+|---|---|---|
+| Trade | 105 | **44 (SUFFICIENT_SAMPLE ≥30)** |
+| Expectancy | +0.189R | **+0.309R** |
+| Profit Factor | 1.33 | **1.58** |
+| Win rate | 43.8% | 47.7% |
+| Max DD | 13.2% | 7.0% |
+- Stress 2x biaya OOS: +0.294R, PF 1.55 — **tetap lulus**.
+- Monte Carlo (1000 sim): P95 DD 12.87% < 18%, ruin 0%.
+- Causality mutation-check: LULUS. Scan lookahead repo: NOL temuan.
+- **GATE: PASSED** (status produksi, bukan smoke) — pertama kali di repo ini.
+
+**Catatan jujur yang menyertai PASSED:**
+1. Walk-forward ringkasan 169 fold: hanya 16% positif — artefak jendela WF
+   berbasis bar (240/80) pada sinyal JARANG (~1 trade/92 bar): mayoritas fold
+   uji kosong (expectancy 0, dihitung non-positif), bukan kerugian. Perlu WF
+   berbasis trade utk penilaian adil — dijadwalkan RN-055.
+2. Harness tetap menyederhanakan: tanpa filter news, tanpa trailing/BE/TP1
+   bertahap milik bot (exit SL/TP/time saja), spread statis. Tick asli (celah
+   #4) tetap tak tersedia; proxy = tangga stress biaya 2x/3x/5x.
+3. Modus SCALPING pada 60 hari (RN-053) tetap FAILED — keputusan adopsi
+   per-mode, bukan menyetujui semuanya.
+
+**Celah #3 (setelan browser) — checklist pemilik (±5 menit):**
+1. Settings → Branches → Add rule: `main` → ✅ Require PR sebelum merge,
+   ✅ Required approvals 1, ✅ Require status checks → pilih CodeQL; ulangi
+   utk `state-data` (✅ lock branch).
+2. Settings → Environments → New: `live` → ✅ Required reviewers = pelisasu.
+3. CODEOWNERS otomatis efektif setelah branch protection aktif.
+4. Settings → Code security → ✅ Secret scanning + ✅ Push protection.

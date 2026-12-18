@@ -1,0 +1,164 @@
+{
+  "generated_at_utc": "2026-12-18T07:32:23.005859+00:00",
+  "data_source": "HISTORICAL_CSV:gc_1h_2y_lc.csv",
+  "sample_adequacy": "SUFFICIENT_SAMPLE",
+  "bars_count": 13777,
+  "config": {
+    "symbol": "XAUUSD",
+    "timeframe": "15m",
+    "spread_points": 0.3,
+    "slippage_points": 0.15,
+    "cost_stress_mult": 2.0,
+    "commission_per_trade": 0.0,
+    "risk_per_trade_usd": 100.0,
+    "initial_equity_usd": 10000.0,
+    "is_ratio": 0.7,
+    "max_holding_bars": 96,
+    "allowed_utc_hours": [
+      0,
+      1,
+      2,
+      3,
+      4,
+      5,
+      6,
+      7,
+      8,
+      9,
+      10,
+      11,
+      12,
+      13,
+      14,
+      15,
+      16,
+      17,
+      18,
+      19,
+      20,
+      21,
+      22,
+      23
+    ],
+    "wf_train_bars": 240,
+    "wf_test_bars": 80,
+    "wf_step_bars": 80,
+    "wf_anchored": false,
+    "mc_simulations": 1000,
+    "mc_seed": 42,
+    "mc_bootstrap": false,
+    "mc_ruin_dd_pct": 25.0,
+    "min_oos_trades": 1,
+    "min_oos_expectancy_r": 0.05,
+    "max_mc_p95_dd_pct": 18.0,
+    "require_historical_for_prod_gate": true
+  },
+  "github_facilities": {
+    "repo_root": "/workspace/github__pelisasu__Quantitative-Multi-Asset-Signal-Bot",
+    "file_checks": {
+      "bot_candidates": [
+        "bot.py",
+        "compare_bot.py",
+        "fund1_bot.py",
+        "sirine_bot.py"
+      ],
+      "workflows": [
+        "backtest_audit.yml",
+        "bot_audit.yml",
+        "codeql.yml",
+        "compare_bot.yml",
+        "fund1_bot.yml",
+        "r31_research.yml",
+        "r32_research.yml",
+        "r33_research.yml",
+        "r34_research.yml",
+        "r35_research.yml",
+        "r36_research.yml",
+        "r37_research.yml",
+        "revo_analyst.yml",
+        "signal_bot.yml",
+        "sirine_bot.yml",
+        "weekly_digest.yml"
+      ],
+      "matrix": true,
+      "concurrency": true,
+      "artifacts": true,
+      "environments": false,
+      "dependabot": true,
+      "codeowners": true,
+      "gitignore": true,
+      "vibe_skill": true,
+      "contract_tests": true
+    },
+    "cli_probes": {
+      "git_remote": {
+        "status": "AVAILABLE",
+        "exit_code": 0,
+        "stdout_tail": "origin\thttps://github.com/pelisasu/Quantitative-Multi-Asset-Signal-Bot.git (fetch)\norigin\thttps://github.com/pelisasu/Quantitative-Multi-Asset-Signal-Bot.git (push)",
+        "stderr_tail": ""
+      },
+      "gh_auth": {
+        "status": "AVAILABLE",
+        "exit_code": 0,
+        "stdout_tail": "github.com\n  \u2713 Logged in to github.com account sandbox (/tmp/sandbox-proxy/gh-config/hosts.yml)\n  - Active account: true\n  - Git operations protocol: https\n  - Token: ****************************************************************************************************************************************************************************************************************************************************************************************************************************************************************************************************************************************************************************************************************************",
+        "stderr_tail": ""
+      }
+    }
+  },
+  "static_lookahead_findings": [],
+  "causality": {
+    "passed": true,
+    "violations": []
+  },
+  "overall": {
+    "trades": 149,
+    "win_rate": 44.97,
+    "profit_factor": 1.4,
+    "expectancy_r": 0.225,
+    "max_drawdown_pct": 13.16,
+    "net_pnl_usd": 3345.78
+  },
+  "in_sample": {
+    "trades": 105,
+    "win_rate": 43.81,
+    "profit_factor": 1.33,
+    "expectancy_r": 0.189,
+    "max_drawdown_pct": 13.16,
+    "net_pnl_usd": 1987.95
+  },
+  "out_of_sample": {
+    "trades": 44,
+    "win_rate": 47.73,
+    "profit_factor": 1.58,
+    "expectancy_r": 0.309,
+    "max_drawdown_pct": 7.02,
+    "net_pnl_usd": 1357.83
+  },
+  "stress_2x_out_of_sample": {
+    "trades": 44,
+    "win_rate": 47.73,
+    "profit_factor": 1.55,
+    "expectancy_r": 0.294,
+    "max_drawdown_pct": 7.24,
+    "net_pnl_usd": 1292.21
+  },
+  "walk_forward": {
+    "folds_count": 169,
+    "summary": {
+      "positive_folds_ratio": 0.16,
+      "avg_test_expectancy_r": -0.024
+    }
+  },
+  "monte_carlo": {
+    "simulations": 1000,
+    "max_dd_median_pct": 8.15,
+    "max_dd_p95_pct": 12.87,
+    "max_dd_p99_pct": 15.29,
+    "ruin_probability_pct": 0.0
+  },
+  "quality_gate": {
+    "passed": true,
+    "status": "PASSED",
+    "reasons": []
+  }
+}
