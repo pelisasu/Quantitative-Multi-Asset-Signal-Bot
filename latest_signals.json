@@ -1,6 +1,6 @@
 {
  "schema": "bot-signals-v1",
- "generated_at": "2026-12-18T20:56:17Z",
+ "generated_at": "2026-12-18T21:01:14Z",
  "exit_style": "manual",
  "max_age_min": {
   "SCALPING": 18.0,
