@@ -1,7 +1,7 @@
 {
-  "generated_at_utc": "2026-12-18T07:39:18.122902+00:00",
+  "generated_at_utc": "2026-12-18T07:43:43.722990+00:00",
   "data_source": "HISTORICAL_CSV:gc_1h_2y_lc.csv",
-  "sample_adequacy": "SUFFICIENT_SAMPLE",
+  "sample_adequacy": "PRELIMINER",
   "bars_count": 13777,
   "config": {
     "symbol": "XAUUSD",
@@ -111,116 +111,109 @@
     "violations": []
   },
   "overall": {
-    "trades": 149,
-    "win_rate": 44.97,
-    "profit_factor": 1.4,
-    "expectancy_r": 0.225,
-    "max_drawdown_pct": 13.16,
-    "net_pnl_usd": 3345.78
+    "trades": 49,
+    "win_rate": 36.73,
+    "profit_factor": 0.98,
+    "expectancy_r": -0.013,
+    "max_drawdown_pct": 9.43,
+    "net_pnl_usd": -65.7
   },
   "in_sample": {
-    "trades": 105,
-    "win_rate": 43.81,
-    "profit_factor": 1.33,
-    "expectancy_r": 0.189,
-    "max_drawdown_pct": 13.16,
-    "net_pnl_usd": 1987.95
+    "trades": 33,
+    "win_rate": 30.3,
+    "profit_factor": 0.7,
+    "expectancy_r": -0.211,
+    "max_drawdown_pct": 9.43,
+    "net_pnl_usd": -696.24
   },
   "out_of_sample": {
-    "trades": 44,
-    "win_rate": 47.73,
-    "profit_factor": 1.58,
-    "expectancy_r": 0.309,
-    "max_drawdown_pct": 7.02,
-    "net_pnl_usd": 1357.83
+    "trades": 16,
+    "win_rate": 50.0,
+    "profit_factor": 1.78,
+    "expectancy_r": 0.394,
+    "max_drawdown_pct": 2.17,
+    "net_pnl_usd": 630.54
   },
   "stress_2x_out_of_sample": {
-    "trades": 44,
-    "win_rate": 47.73,
-    "profit_factor": 1.55,
-    "expectancy_r": 0.294,
-    "max_drawdown_pct": 7.24,
-    "net_pnl_usd": 1292.21
+    "trades": 16,
+    "win_rate": 50.0,
+    "profit_factor": 1.73,
+    "expectancy_r": 0.379,
+    "max_drawdown_pct": 2.26,
+    "net_pnl_usd": 606.53
   },
   "walk_forward": {
     "folds_count": 169,
     "summary": {
-      "positive_folds_ratio": 0.16,
-      "avg_test_expectancy_r": -0.024
+      "positive_folds_ratio": 0.11,
+      "avg_test_expectancy_r": -0.028
     }
   },
   "walk_forward_trades": {
-    "folds_count": 8,
-    "folds_with_trades": 8,
+    "folds_count": 7,
+    "folds_with_trades": 7,
     "folds": [
       {
         "fold": 1,
-        "trades": 19,
-        "expectancy_r": 0.436,
-        "profit_factor": 1.88,
-        "win_rate": 52.63
+        "trades": 7,
+        "expectancy_r": -0.234,
+        "profit_factor": 0.68,
+        "win_rate": 28.57
       },
       {
         "fold": 2,
-        "trades": 19,
-        "expectancy_r": -0.383,
-        "profit_factor": 0.49,
-        "win_rate": 26.32
+        "trades": 7,
+        "expectancy_r": -0.007,
+        "profit_factor": 0.99,
+        "win_rate": 42.86
       },
       {
         "fold": 3,
-        "trades": 19,
-        "expectancy_r": 0.159,
-        "profit_factor": 1.27,
-        "win_rate": 42.11
+        "trades": 7,
+        "expectancy_r": -0.218,
+        "profit_factor": 0.7,
+        "win_rate": 28.57
       },
       {
         "fold": 4,
-        "trades": 19,
-        "expectancy_r": 0.305,
-        "profit_factor": 1.56,
-        "win_rate": 47.37
+        "trades": 7,
+        "expectancy_r": -0.215,
+        "profit_factor": 0.7,
+        "win_rate": 28.57
       },
       {
         "fold": 5,
-        "trades": 19,
-        "expectancy_r": 0.321,
-        "profit_factor": 1.6,
-        "win_rate": 47.37
+        "trades": 7,
+        "expectancy_r": -0.207,
+        "profit_factor": 0.71,
+        "win_rate": 28.57
       },
       {
         "fold": 6,
-        "trades": 19,
-        "expectancy_r": 0.421,
-        "profit_factor": 1.88,
-        "win_rate": 52.63
+        "trades": 7,
+        "expectancy_r": 0.597,
+        "profit_factor": 2.37,
+        "win_rate": 57.14
       },
       {
         "fold": 7,
-        "trades": 19,
-        "expectancy_r": -0.125,
-        "profit_factor": 0.82,
-        "win_rate": 31.58
-      },
-      {
-        "fold": 8,
-        "trades": 16,
-        "expectancy_r": 0.746,
-        "profit_factor": 2.95,
-        "win_rate": 62.5
+        "trades": 7,
+        "expectancy_r": 0.191,
+        "profit_factor": 1.33,
+        "win_rate": 42.86
       }
     ],
     "summary": {
-      "positive_folds_ratio": 0.75,
-      "avg_expectancy_r": 0.235,
-      "min_fold_expectancy_r": -0.383
+      "positive_folds_ratio": 0.29,
+      "avg_expectancy_r": -0.013,
+      "min_fold_expectancy_r": -0.234
     }
   },
   "monte_carlo": {
     "simulations": 1000,
-    "max_dd_median_pct": 8.15,
-    "max_dd_p95_pct": 12.87,
-    "max_dd_p99_pct": 15.29,
+    "max_dd_median_pct": 9.14,
+    "max_dd_p95_pct": 13.59,
+    "max_dd_p99_pct": 15.63,
     "ruin_probability_pct": 0.0
   },
   "quality_gate": {

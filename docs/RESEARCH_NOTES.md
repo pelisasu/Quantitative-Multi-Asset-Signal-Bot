@@ -1963,3 +1963,37 @@ stabilitas kronologis. Tersedia di payload `walk_forward_trades`.
   2 & 7 dilaporkan terbuka sebagai karakter strategi, bukan disembunyikan.
 
 **Test:** 2 test baru (kronologi fold, fold kosong/single) → pytest 522 lulus.
+
+## RN-056 (2026-12-18) — Koreksi penting: paritas penuh MENURUNKAN klaim PASSED SWING
+
+**Yang ditambahkan.** `position_parity=True` (default) di adapter: tiruan
+cooldown live bot — sinyal diabaikan selama `max_hold_bars` dari sinyal
+terakhir yang disimpan (bot: reject "open") + `cooldown_same/flip_min` antar
+sinyal (bot: reject "cooldown_age"). Ditambah temuan bahwa filter rezim/choppy
+/ADX/spike TERNYATA sudah tercakup otomatis (mereka hidup di dalam
+`precompute_signals_for_threshold` → `evaluate_bar_pair_arrays` bot.py:2936).
+
+**Koreksi hasil SWING 2 tahun (bukti `reports/audit_real_1h_2y_swing.json`):**
+| | Tanpa paritas posisi (RN-054/55) | Dengan paritas penuh |
+|---|---|---|
+| Total trade | 149 | **49** (~100 sinyal bertumpuk dihapus) |
+| In-Sample | +0.189R | **−0.211R (negatif)** |
+| OOS | 44 tr, +0.309R | **16 tr (PRELIMINER)**, +0.394R, PF 1.78 |
+| WF-trade | 75% positif | **29% positif** (7 fold) |
+| Gate | PASSED | PASSED (teknis: OOS exp & MC lulus) — tapi n=16 < 30 |
+
+**Makna jujur:** klaim PASSED RN-054/055 sebagian ditopang posisi bertumpuk
+yang DILARANG bot live. Setelah paritas: IS negatif, OOS belum memadai,
+stabilitas fold rendah. **Keputusan adopsi SWING TIDAK bisa diambil dari
+angka ini.** Gate teknis tetap lulus (OOS +0.394R, MC P95 13.6%, stress 2x
++0.379R) — tapi itu bukan izin mengklaim akurat.
+
+**SCALPING data panjang (celah #2):** Dukascopy 503/timeout dari sandbox;
+Stooq JS-blocked; yfinance 15m max 60 hari. Status jujur: TIDAK BISA saat
+ini. **Solusi zero-click yang diusulkan (RN-057 kandidat):** bot mengarsip
+CSV 15m harian ke branch state-data → dataset panjang terkumpul otomatis
+seiring waktu (6-12 bulan → audit SCALPING adil).
+
+**Test:** 1 test paritas posisi baru → pytest 523 lulus. Sisa gap paritas:
+filter news (kalender historis tak tersedia), 5-layer XAU live-only, spread
+dinamis.

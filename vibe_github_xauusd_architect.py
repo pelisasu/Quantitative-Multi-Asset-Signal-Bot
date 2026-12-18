@@ -148,7 +148,8 @@ def default_xauusd_signal_fn(df: pd.DataFrame) -> pd.DataFrame:
 
 def make_bot_signal_fn(bot: Any = None, instrument: str = "XAUUSD", mode: str = "SCALPING",
                        threshold: Optional[int] = None,
-                       session_parity: bool = True) -> SignalFn:
+                       session_parity: bool = True,
+                       position_parity: bool = True) -> SignalFn:
     """Adapter (langkah 4 handoff): bungkus jalur sinyal & SL/TP bot.py apa
     adanya menjadi SignalFn (df -> df dengan kolom signal/sl_dist/tp_dist)
     TANPA mengubah parameter historis (threshold default & TIMEFRAMES).
@@ -156,7 +157,10 @@ def make_bot_signal_fn(bot: Any = None, instrument: str = "XAUUSD", mode: str = 
     simulator di bawah; SL/TP = TIMEFRAMES sl_atr/tp_atr × ATR per bar.
     session_parity=True (RN-054): sinyal di-nol-kan di luar gerbang waktu
     milik bot.py sendiri (market_open, scalping_session_ok, rollover_blackout,
-    weekend_gap_blackout) — semua fungsi murni timestamp, tetap kausal."""
+    weekend_gap_blackout) — semua fungsi murni timestamp, tetap kausal.
+    position_parity=True (RN-056): tiruan cooldown live — 1 posisi per
+    inst+mode (sinyal baru diabaikan selama max_hold_bars dari sinyal
+    terakhir yang DISIMPAN) + cooldown_same/flip_min antar sinyal."""
     if bot is None:
         import bot as bot  # noqa: F811
     tf = bot.TIMEFRAMES[mode]
@@ -203,6 +207,11 @@ def make_bot_signal_fn(bot: Any = None, instrument: str = "XAUUSD", mode: str = 
         sl_dist = [0.0] * len(out)
         tp_dist = [0.0] * len(out)
         n = len(ent_dts)
+        sec_per_bar = float(tfm["entry_sec"])
+        cd_same_bars = float(tfm["cooldown_same_min"]) * 60.0 / sec_per_bar
+        cd_flip_bars = float(tfm["cooldown_flip_min"]) * 60.0 / sec_per_bar
+        last_idx = -10 ** 9
+        last_dir: Optional[str] = None
         for i, s in enumerate(sc):
             if s is None or i + 1 >= n:
                 continue
@@ -214,9 +223,19 @@ def make_bot_signal_fn(bot: Any = None, instrument: str = "XAUUSD", mode: str = 
             dt_close = ent_dts[i] + pd.Timedelta(seconds=int(tfm["entry_sec"]))
             if not _time_gates_ok(dt_close):
                 continue
+            if position_parity:
+                if i - last_idx < int(tfm["max_hold_bars"]):
+                    continue  # posisi sebelumnya masih "OPEN" (bot: reject 'open')
+                if last_idx >= 0:
+                    gap_bars = (ent_dts[i] - ent_dts[last_idx]).total_seconds() / sec_per_bar
+                    need = cd_same_bars if (last_dir is None or direction == last_dir) else cd_flip_bars
+                    if gap_bars < need:
+                        continue  # bot: reject 'cooldown_age'
             sig[i] = "LONG" if direction == "BUY" else "SHORT"
             sl_dist[i] = sl_atr * atr
             tp_dist[i] = tp_mult * atr
+            last_idx = i
+            last_dir = direction
         out["signal"] = sig
         out["sl_dist"] = sl_dist
         out["tp_dist"] = tp_dist
