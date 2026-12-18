@@ -100,6 +100,16 @@
       "output_sha256": "b48fc4f5ca7a1dcec3b5695f144b4d5314802afc9e2cb0e26b32a53cb0a96dee",
       "gate_status": "PASSED",
       "exit_code": 0
+    },
+    {
+      "timestamp_utc": "2026-12-18T07:43:43.722990+00:00",
+      "timeframe": "1h",
+      "cost_stress_mult": 2.0,
+      "data_source": "HISTORICAL_CSV:gc_1h_2y_lc.csv (bot_adapter SWING, RN-056 posisi+sesi penuh)",
+      "output_file": "reports/audit_real_1h_2y_swing.json",
+      "output_sha256": "a055937308b04f667fe22cc8b063a62b1fcabfcbda84e4563f148a7e2374fd20",
+      "gate_status": "PASSED",
+      "exit_code": 0
     }
   ]
 }

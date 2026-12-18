@@ -135,9 +135,13 @@ def test_load_ohlc_csv_lowercase(tmp_path):
 
 class _StubBot:
     TIMEFRAMES = {"SCALPING": {"sl_atr": 1.2, "tp_atr": (1.0, 2.0),
-                               "htf_sec": 14400, "entry_sec": 900, "htf": "4h"},
+                               "htf_sec": 14400, "entry_sec": 900, "htf": "4h",
+                               "max_hold_bars": 40,
+                               "cooldown_same_min": 60, "cooldown_flip_min": 120},
                   "SWING": {"sl_atr": 2.2, "tp_atr": (2.2, 4.0),
-                            "htf_sec": 14400, "entry_sec": 3600, "htf": "4h"}}
+                            "htf_sec": 14400, "entry_sec": 3600, "htf": "4h",
+                            "max_hold_bars": 96,
+                            "cooldown_same_min": 120, "cooldown_flip_min": 240}}
     GLOBAL = {"spread_pts": {"XAUUSD": 0.35}, "slippage_pts": {"XAUUSD": 0.15},
               "swing_lookback": 20}
     market_open_result = True
@@ -244,3 +248,23 @@ def test_wf_trades_empty_and_single():
     assert run_walk_forward_trades(pd.DataFrame(), cfg)["folds_count"] == 0
     one = run_walk_forward_trades(pd.DataFrame([{"pnl_usd": 10.0, "r_multiple": 0.1}]), cfg, n_folds=4)
     assert one["folds_with_trades"] == 1 and one["summary"]["positive_folds_ratio"] == 1.0
+
+
+def test_position_parity_enforces_open_and_cooldown():
+    from vibe_github_xauusd_architect import make_bot_signal_fn
+    b = _StubBot()
+    # stub precompute: sinyal BUY di SEMUA bar (ATR 5.0) — tanpa paritas posisi
+    # semua bar jadi sinyal; dengan paritas, hanya yang lolos max_hold+cooldown.
+    b.precompute_signals_for_threshold = lambda *a: [("BUY", 5.0)] * len(a[6])
+    idx = pd.date_range("2026-12-17", periods=48, freq="15min", tz="UTC")
+    df = pd.DataFrame({"open": 100.0, "high": 101.0, "low": 99.0, "close": 100.0}, index=idx)
+    out = make_bot_signal_fn(b, mode="SCALPING")(df)
+    n_par = int((out["signal"] == "LONG").sum())
+    out_free = make_bot_signal_fn(b, mode="SCALPING", position_parity=False)(df)
+    n_free = int((out_free["signal"] == "LONG").sum())
+    assert n_free == len(df) - 1      # tanpa paritas: semua bar kecuali terakhir (tak ada bar entry i+1)
+    assert 0 < n_par < n_free         # dengan paritas: posisi tidak bertumpuk
+    kept = [i for i, s in enumerate(out["signal"]) if s == "LONG"]
+    tf = b.TIMEFRAMES["SCALPING"]
+    for a, c in zip(kept, kept[1:]):
+        assert c - a >= tf["max_hold_bars"]  # tak ada sinyal saat posisi masih open
