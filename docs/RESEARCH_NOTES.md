@@ -1861,3 +1861,35 @@ varian tetap entry). Saat sinyal live ditutup (aturan SL-first yang sama):
 tetap lulus — `trend_slope_dir` hanya memakai bar selesai (iloc[-1] vs
 iloc[-1−lookback]), tanpa `shift(-n)`/`bfill`/`center=True`. `_close_shadow`
 non-fatal (kegagalan bayangan tak boleh mengganggu resolusi sinyal live).
+
+## RN-053 (2026-12-18) — Gate audit v2: modul versi pemilik (WF/MC penuh) + adapter bot.py + data asli
+
+**Konteks.** Pemilik mengirim ulang handoff dengan Bagian 3-6 LENGKAP: modul
+audit `vibe_github_xauusd_architect.py` v2 (XAUUSDConfig, walk-forward, Monte
+Carlo, causality mutation-check, simulator biaya, gate produksi fail-closed),
+test kontrak, CODEOWNERS, dependabot. Modul RN-051 versi Vibe digantikan.
+
+**Eksekusi langkah 1-5 handoff (bukti di `reports/proof_ledger.json`, sha256
+tercantum per entri):**
+- Inventaris fasilitas GitHub → `github_facilities` dalam audit JSON (file +
+  probe `git remote -v` / `gh auth status`).
+- Audit forensik baris-terkunci → tetap di `reports/audit_forensic_bot.md`
+  (RN-051) + addendum RN-053.
+- Adapter bot.py (`make_bot_signal_fn`) → lulus uji non-mutasi parameter.
+- Smoke synthetic → `PASSED_SYNTHETIC_SMOKE` (exit 0).
+- Stress 2x biaya → tercatat di ledger; hasil asli memburuk konsisten.
+- **Gate data asli (GC=F 15m, 60 hari, 4.452 bar): FAILED untuk kedua sinyal**
+  (EMA bawaan: MC P95 DD 25.88%>18%; adapter bot.py: OOS exp −1.022R, n=2).
+  Klaim "PASSED" produksi = belum ada dasarnya. Kausalitas & scan lookahead
+  bot live: LULUS/NOL temuan.
+
+**Keputusan yang butuh manusia:** (1) sumber data lebih panjang (≥1-2 tahun
+15m) agar OOS ≥30 trade sebelum gate produksi bisa dinilai adil; (2) paritas
+harness vs replay bot (filter sesi/news/termal) bila ingin audit mencerminkan
+perilaku live penuh; (3) setelan browser: Environments/branch protection/
+CODEOWNERS efektif setelah diaktifkan di server GitHub.
+
+**Non-regresi:** pytest 518 lulus (termasuk 11 test kontrak baru + perbaikan 2
+test kontrak workflow lama yang tertinggal dari RN-044); unittest suite OK.
+**Dependabot:** versi repo (Sabtu, limit 3, labels) dipertahankan — superset
+dari versi handoff, menghindari banjir PR.

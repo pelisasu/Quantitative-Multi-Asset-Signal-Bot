@@ -1,10 +1,11 @@
-name: Backtest Audit Gate (Smoke, Anti-Halusinasi)
+name: Backtest Audit Gate (Anti-Halusinasi)
 
-# RN-051 (github-xauusd-architect). CATATAN JUJUR: "Bagian 4" handoff pemilik
-# TIDAK terpaste — workflow ini ditulis oleh Vibe sesuai kontrak Bagian 0.
-# Sifat: workflow_dispatch-only (bukan cron), data SYNTHETIC bertanda jelas,
-# smoke test struktur adapter & gate — BUKAN klaim strategi siap live.
-# Validasi live-ready tetap wajib: data asli + IS/OOS + WF + Monte Carlo.
+# RN-053 (github-xauusd-architect v2 — Bagian 3-6 handoff pemilik diterima
+# lengkap). Gate CI = jalur SYNTHETIC dengan ambang smoke longgar eksplisit:
+# yang diuji ketat adalah (a) NOL temuan lookahead statis repo-wide,
+# (b) causality mutation-check lulus, (c) pipeline WF/MC berjalan & ledger
+# tertulis. Gate produksi (data asli + ambang penuh) dijalankan manual via
+# --data-csv — lihat RN-053. Bukan klaim strategi siap live.
 
 on:
   workflow_dispatch:
@@ -24,7 +25,7 @@ permissions:
 jobs:
   gate-smoke:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -40,18 +41,22 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt
 
-      - name: Run anti-halusinasi gate (SYNTHETIC, smoke)
+      - name: Run anti-halusinasi audit (SYNTHETIC smoke + scan lookahead + causality)
         run: |
           set -euo pipefail
-          python vibe_github_xauusd_architect.py --allow-synthetic-gate \
+          python vibe_github_xauusd_architect.py --timeframe 15m \
+            --allow-synthetic-gate \
+            --min-oos-exp -10 --max-mc-p95-dd 99 \
+            --output reports/audit_smoke_15m.json \
+            --ledger reports/proof_ledger.json \
             $( [ "${{ inputs.strict }}" != "false" ] && echo "--strict-gate" )
 
-      - name: Upload proof ledger & sample
+      - name: Upload proof ledger & audit JSON
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: proof-ledger-${{ github.run_number }}
           path: |
             reports/proof_ledger.json
-            reports/signals_sample.json
-          retention-days: 14
+            reports/audit_smoke_15m.json
+          retention-days: 7

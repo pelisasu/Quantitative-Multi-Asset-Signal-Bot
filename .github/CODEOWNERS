@@ -1,0 +1,7 @@
+# CODEOWNERS — RN-053 (handoff Bagian 5, versi pemilik).
+# Pemilik wajib mereview semua perubahan; logika sinyal/risk/gate dan
+# workflow audit butuh persetujuan pemilik sebelum merge.
+* @pelisasu
+/.github/ @pelisasu
+/vibe_github_xauusd_architect.py @pelisasu
+/tests/ @pelisasu

@@ -1,32 +1,85 @@
 {
-  "generated_utc": "2026-12-18T06:42:12Z",
-  "data_source": "SYNTHETIC",
-  "notes": "Bagian 3/4/5 handoff NOT_PROVIDED \u2014 modul ditulis oleh Vibe sesuai kontrak Bagian 0.",
-  "steps": [
+  "legacy": {
+    "generated_utc": "2026-12-18T07:11:37Z",
+    "data_source": "REAL_CSV",
+    "notes": "Bagian 3-6 handoff NOT_PROVIDED (terpotong) \u2014 modul ditulis oleh Vibe sesuai kontrak Bagian 0.",
+    "steps": [
+      {
+        "step": "import bot.py",
+        "command": "/usr/local/bin/python3 -c import bot; print(bot.BOT_VERSION)",
+        "exit_code": 0,
+        "stdout_tail": "v4.9.24-XAU-NAS\n",
+        "stderr_tail": ""
+      },
+      {
+        "step": "write_ledger",
+        "exit_code": 0
+      }
+    ],
+    "data": {
+      "csv": "/tmp/gc_15m_real.csv",
+      "n_ent_bars": 4452,
+      "n_htf_bars": 304,
+      "range_utc": [
+        "2026-10-09 04:00:00+00:00",
+        "2026-12-18 07:00:00+00:00"
+      ]
+    },
+    "gate_metrics": {
+      "data_source": "REAL_CSV",
+      "n_signals": 44,
+      "n_invalid": 0,
+      "smoke_only": false,
+      "live_ready_claim": "DILARANG \u2014 butuh IS/OOS + WF + Monte Carlo penuh pada data asli",
+      "gate": "STRUCTURAL_PASS_REAL_CSV",
+      "reasons": []
+    },
+    "cost_stress": {
+      "mult": 2.0,
+      "n_base": 44,
+      "n_stress": 44,
+      "coherent_under_stress": true,
+      "min_sl_distance_price": 9.2167,
+      "note": "stress biaya = uji koherensi struktur SL/TP dengan biaya dinaikkan; bukan simulasi profit."
+    },
+    "artifacts": {
+      "signals_sample.json": "e919a5e23ad16b0aeee5c9258e7bc6a989cb4e823740247218fbc4a0894a288c",
+      "SKILL.md": "b583f2d1f9fcc90292c8a9e2ddc436f5fcd9f3cd10c6f5d601575f81e6c3f676",
+      "vibe_github_xauusd_architect.py": "cdc0d9cae9338a2d49faf90b2456345e9875de19ae86277705337c23d54cb34f",
+      "proof_ledger.json": "6fafc23e9563f27a5ec211f45c42e14d851f48a3df787a519ead387074c92c70",
+      "reports/smoke_15m_real.json": "30fbd15ba2d398e02a54474ce71811b0550f73362721b02242070939da37c089"
+    }
+  },
+  "entries": [
     {
-      "step": "import bot.py",
-      "command": "/usr/local/bin/python -c import bot; print(bot.BOT_VERSION)",
-      "exit_code": 0,
-      "stdout_tail": "v4.9.24-XAU-NAS\n",
-      "stderr_tail": ""
+      "timestamp_utc": "2026-12-18T07:14:47.525136+00:00",
+      "timeframe": "15m",
+      "cost_stress_mult": 2.0,
+      "data_source": "SYNTHETIC",
+      "output_file": "reports/smoke_15m.json",
+      "output_sha256": "f7521da7c18ebd1c1bd0a28cf87caa375d79e7cdfbca9258e901f8fbb3e96cb4",
+      "gate_status": "PASSED_SYNTHETIC_SMOKE",
+      "exit_code": 0
     },
     {
-      "step": "write_ledger",
+      "timestamp_utc": "2026-12-18T07:15:02.649171+00:00",
+      "timeframe": "15m",
+      "cost_stress_mult": 2.0,
+      "data_source": "HISTORICAL_CSV:/tmp/gc_15m_real_lc.csv",
+      "output_file": "reports/audit_real_15m.json",
+      "output_sha256": "bc6d58d2c604072e800a52721193e4754c5486037c6492656e7564004703219f",
+      "gate_status": "FAILED",
+      "exit_code": 1
+    },
+    {
+      "timestamp_utc": "2026-12-18T07:15:17.709510+00:00",
+      "timeframe": "15m",
+      "cost_stress_mult": 2.0,
+      "data_source": "HISTORICAL_CSV:gc_15m_real_lc.csv (bot_adapter SCALPING)",
+      "output_file": "reports/audit_real_15m_bot.json",
+      "output_sha256": "d9e6f7402dad44e1e15da2c29212e27a57492d875af51233676d15edc290a98b",
+      "gate_status": "FAILED",
       "exit_code": 0
     }
-  ],
-  "gate_metrics": {
-    "data_source": "SYNTHETIC",
-    "n_signals": 4,
-    "n_invalid": 0,
-    "smoke_only": true,
-    "live_ready_claim": "DILARANG \u2014 data SYNTHETIC & tanpa WF/MC penuh",
-    "gate": "SMOKE_PASS",
-    "reasons": []
-  },
-  "artifacts": {
-    "signals_sample.json": "7c57bcf72c074255cba2e974172f3183704253860d3b9a8d5f5c26790ec5594b",
-    "SKILL.md": "9d435dd7fe24d1de819cd78c23ccc32cfc60c866703802e35dece15e0f16ca75",
-    "vibe_github_xauusd_architect.py": "3ca741561b4196cbc93e9ca8aa14ebdbe6dd00f0327797d328a22d64705e0df3"
-  }
+  ]
 }

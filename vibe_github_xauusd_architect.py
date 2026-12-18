@@ -1,184 +1,523 @@
-#!/usr/bin/env python3
-"""vibe_github_xauusd_architect — Gate runner & adapter sinyal bot.py (RN-051).
-
-CATATAN JUJUR: "Bagian 3" dari handoff pemilik TIDAK ikut terpaste (terpotong).
-Modul ini ditulis oleh Vibe mengikuti kontrak Bagian 0 (fail-closed):
-  - hasil dari generate_sample_xauusd() SELALU bertanda data_source "SYNTHETIC"
-    dan tidak boleh dipakai mengklaim strategi siap live;
-  - adapter signal_fn HANYA membungkus fungsi & parameter historis bot.py apa
-    adanya (threshold, sl_atr, tp_atr dari TIMEFRAMES) — tanpa mengubah nilai;
-  - --strict-gate gagal (exit 2) bila gate tidak lulus; --allow-synthetic-gate
-    hanya mengizinkan jalur SMOKE (bukan klaim live).
-"""
 from __future__ import annotations
 
 import argparse
 import hashlib
 import json
-import random
+import re
 import subprocess
-import sys
-from datetime import datetime, timedelta, timezone
+import urllib.parse
+import urllib.request
+from dataclasses import asdict, dataclass
+from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Callable, Literal, Optional
 
+import numpy as np
 import pandas as pd
 
-REPORTS = Path("reports")
-LEDGER_PATH = REPORTS / "proof_ledger.json"
-DATA_SOURCE = "SYNTHETIC"  # jangan diubah tanpa sumber data asli terverifikasi
+Side = Literal["LONG", "SHORT"]
+SignalFn = Callable[[pd.DataFrame], pd.DataFrame]
 
 
-def now_iso() -> str:
-    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+@dataclass
+class XAUUSDConfig:
+    symbol: str = "XAUUSD"
+    timeframe: str = "15m"
+    spread_points: float = 0.30
+    slippage_points: float = 0.15
+    cost_stress_mult: float = 1.0
+    commission_per_trade: float = 0.0
+    risk_per_trade_usd: float = 100.0
+    initial_equity_usd: float = 10_000.0
+    is_ratio: float = 0.70
+    max_holding_bars: int = 24
+    allowed_utc_hours: tuple[int, ...] = tuple(range(7, 22))
+    wf_train_bars: int = 240
+    wf_test_bars: int = 80
+    wf_step_bars: int = 80
+    wf_anchored: bool = False
+    mc_simulations: int = 1000
+    mc_seed: int = 42
+    mc_bootstrap: bool = False
+    mc_ruin_dd_pct: float = 25.0
+    min_oos_trades: int = 1
+    min_oos_expectancy_r: float = 0.05
+    max_mc_p95_dd_pct: float = 18.0
+    require_historical_for_prod_gate: bool = True
 
 
-def sha256_file(p: Path) -> str:
+def sha256_file(path: Path) -> str:
     h = hashlib.sha256()
-    h.update(p.read_bytes())
+    with path.open("rb") as f:
+        for chunk in iter(lambda: f.read(65536), b""):
+            h.update(chunk)
     return h.hexdigest()
 
 
-def run_cmd(cmd: List[str], cwd: Optional[str] = None) -> Dict[str, Any]:
-    r = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, timeout=600)
-    return {
-        "command": " ".join(cmd),
-        "exit_code": r.returncode,
-        "stdout_tail": r.stdout[-2000:],
-        "stderr_tail": r.stderr[-2000:],
+def _probe_cli(cmd: list[str], cwd: Path) -> dict:
+    try:
+        proc = subprocess.run(cmd, cwd=str(cwd), capture_output=True, text=True, timeout=15)
+        return {
+            "status": "AVAILABLE" if proc.returncode == 0 else "UNAVAILABLE",
+            "exit_code": proc.returncode,
+            "stdout_tail": "\n".join(proc.stdout.splitlines()[-10:]),
+            "stderr_tail": "\n".join(proc.stderr.splitlines()[-10:]),
+        }
+    except FileNotFoundError:
+        return {"status": "UNKNOWN_NO_CLI", "exit_code": 127, "stdout_tail": "", "stderr_tail": "cli not found"}
+    except Exception as exc:
+        return {"status": "ERROR", "exit_code": -1, "stdout_tail": "", "stderr_tail": str(exc)}
+
+
+def inspect_github_facilities(repo_root: Path) -> dict:
+    gh_dir = repo_root / ".github"
+    wf_dir = gh_dir / "workflows"
+    workflows = sorted(
+        [p.name for p in wf_dir.glob("*.yml")] + [p.name for p in wf_dir.glob("*.yaml")]
+    ) if wf_dir.exists() else []
+    wf_text = "\n".join(p.read_text(encoding="utf-8", errors="ignore") for p in wf_dir.glob("*.*")) if wf_dir.exists() else ""
+    bot_candidates = sorted(
+        [str(p.relative_to(repo_root)) for p in repo_root.glob("*.py") if "bot" in p.name.lower() or "scanner" in p.name.lower()]
+    )
+
+    file_checks = {
+        "bot_candidates": bot_candidates,
+        "workflows": workflows,
+        "matrix": "matrix:" in wf_text,
+        "concurrency": "concurrency:" in wf_text,
+        "artifacts": "upload-artifact" in wf_text,
+        "environments": "environment:" in wf_text,
+        "dependabot": (gh_dir / "dependabot.yml").exists(),
+        "codeowners": (gh_dir / "CODEOWNERS").exists() or (repo_root / "CODEOWNERS").exists(),
+        "gitignore": (repo_root / ".gitignore").exists(),
+        "vibe_skill": (repo_root / ".vibe" / "skills" / "github-xauusd-architect" / "SKILL.md").exists(),
+        "contract_tests": (repo_root / "tests" / "test_audit_contract.py").exists(),
     }
+    cli_probes = {
+        "git_remote": _probe_cli(["git", "remote", "-v"], repo_root),
+        "gh_auth": _probe_cli(["gh", "auth", "status"], repo_root),
+    }
+    return {"repo_root": str(repo_root.resolve()), "file_checks": file_checks, "cli_probes": cli_probes}
 
 
-def generate_sample_xauusd(n: int, freq: str, base: float = 3650.0, seed: int = 7) -> pd.DataFrame:
-    """SYNTHETIC OHLC — smoke test CI saja. BUKAN data pasar XAUUSD asli."""
-    rnd = random.Random(seed)
-    idx = pd.date_range("2026-01-01", periods=n, freq=freq, tz="UTC")
-    rows, p = [], base
-    for _ in range(n):
-        o = p
-        c = o + rnd.gauss(0, 1.5)
-        h = max(o, c) + abs(rnd.gauss(0, 0.8))
-        l = min(o, c) - abs(rnd.gauss(0, 0.8))
-        rows.append({"Open": o, "High": h, "Low": l, "Close": c, "Volume": 10.0})
-        p = c
-    return pd.DataFrame(rows, index=idx)
+def scan_static_lookahead(repo_root: Path) -> list[dict]:
+    # "xau-paper" dikecualikan dengan sengaja: skrip riset memakai shift(-n)
+    # untuk MEMBANGUN label forward-return (tujuan riset, bukan fitur live).
+    # Bot live (bot.py, compare_bot.py, dll.) tetap dipindai penuh.
+    excluded = {".venv", "venv", ".git", "__pycache__", "tests", "node_modules", "xau-paper"}
+    patterns = [
+        (r"\.shift\(\s*-\d+", "shift(-n) membaca masa depan"),
+        (r"\.bfill\(", "bfill() mengisi masa lalu dari masa depan"),
+        (r"center\s*=\s*True", "rolling(center=True) memakai window masa depan"),
+    ]
+    findings: list[dict] = []
+    this_file = Path(__file__).resolve()
+    for path in sorted(repo_root.rglob("*.py")):
+        if any(part in excluded for part in path.parts) or path.resolve() == this_file:
+            continue
+        lines = path.read_text(encoding="utf-8", errors="ignore").splitlines()
+        for i, line in enumerate(lines, start=1):
+            s = line.strip()
+            if not s or s.startswith("#"):
+                continue
+            for pat, desc in patterns:
+                if re.search(pat, line):
+                    findings.append({"file": str(path.relative_to(repo_root)), "line": i, "snippet": s[:200], "reason": desc})
+    return findings
 
 
-def make_signal_fn(bot: Any, instrument: str = "XAUUSD", mode: str = "SCALPING",
-                   threshold: Optional[int] = None) -> Callable[[Any, Any], List[Dict[str, Any]]]:
-    """Adapter signal_fn: membungkus jalur sinyal bot.py TANPA mengubah
-    parameter historis (threshold default & TIMEFRAMES sl_atr/tp_atr)."""
+def default_xauusd_signal_fn(df: pd.DataFrame) -> pd.DataFrame:
+    out = df.copy()
+    prev_close = out["close"].shift(1)
+    tr = pd.concat([
+        out["high"] - out["low"],
+        (out["high"] - prev_close).abs(),
+        (out["low"] - prev_close).abs(),
+    ], axis=1).max(axis=1)
+    atr = tr.rolling(14, min_periods=14).mean().ffill()
+    ema_fast = out["close"].ewm(span=13, adjust=False).mean()
+    ema_slow = out["close"].ewm(span=34, adjust=False).mean()
+    up = (ema_fast.shift(1) <= ema_slow.shift(1)) & (ema_fast > ema_slow)
+    dn = (ema_fast.shift(1) >= ema_slow.shift(1)) & (ema_fast < ema_slow)
+    warmup = atr.isna()
+    out["signal"] = np.where(warmup, "", np.where(up, "LONG", np.where(dn, "SHORT", "")))
+    out["sl_dist"] = (atr * 1.5).clip(lower=2.0)
+    out["tp_dist"] = (atr * 3.0).clip(lower=4.0)
+    return out
+
+
+def make_bot_signal_fn(bot: Any = None, instrument: str = "XAUUSD", mode: str = "SCALPING",
+                       threshold: Optional[int] = None) -> SignalFn:
+    """Adapter (langkah 4 handoff): bungkus jalur sinyal & SL/TP bot.py apa
+    adanya menjadi SignalFn (df -> df dengan kolom signal/sl_dist/tp_dist)
+    TANPA mengubah parameter historis (threshold default & TIMEFRAMES).
+    Sinyal di bar i dieksekusi di open bar i+1 — semantik yang sama dengan
+    simulator di bawah; SL/TP = TIMEFRAMES sl_atr/tp_atr × ATR per bar."""
+    if bot is None:
+        import bot as bot  # noqa: F811
     tf = bot.TIMEFRAMES[mode]
     sl_atr = float(tf["sl_atr"])
     tp_mult = float(tf["tp_atr"][1])
     th = int(threshold) if threshold else 74
     spread = float(bot.GLOBAL["spread_pts"].get(instrument, 0.35))
     slip = float(bot.GLOBAL["slippage_pts"].get(instrument, 0.15))
+    tfm = bot.TIMEFRAMES[mode]
+    htf_rule = {"SCALPING": "4h", "INTRADAY": "4h", "SWING": "1d"}[mode]
 
-    def signal_fn(df_htf: pd.DataFrame, df_ent: pd.DataFrame) -> List[Dict[str, Any]]:
-        df_htf = bot.compute_indicators(df_htf)
-        df_ent = bot.compute_indicators(df_ent)
+    def signal_fn(df: pd.DataFrame) -> pd.DataFrame:
+        ent = df.rename(columns={c: c.capitalize() for c in df.columns})
+        ent = ent[["Open", "High", "Low", "Close"]].astype(float).copy()
+        if "Volume" not in ent.columns:
+            ent["Volume"] = 0.0
+        agg = {"Open": "first", "High": "max", "Low": "min", "Close": "last", "Volume": "sum"}
+        htf = ent.resample(htf_rule, label="right", closed="right").agg(agg).dropna()
+        df_htf = bot.compute_indicators(htf)
+        df_ent = bot.compute_indicators(ent)
         htf_a, ent_a = bot.extract_arrays(df_htf), bot.extract_arrays(df_ent)
         htf_sh, htf_sl = bot.extract_causal_swings(df_htf, lookback=int(bot.GLOBAL["swing_lookback"]))
-        tfm = bot.TIMEFRAMES[mode]
         htf_close_ts = bot._to_epoch_sec(df_htf.index) + tfm["htf_sec"]
         ent_close_ts = bot._to_epoch_sec(df_ent.index) + tfm["entry_sec"]
         ent_dts = [ts.to_pydatetime() for ts in df_ent.index]
         sc = bot.precompute_signals_for_threshold(
             htf_a, htf_sh, htf_sl, htf_close_ts, ent_a, ent_close_ts, ent_dts,
             instrument, mode, th)
-        out: List[Dict[str, Any]] = []
+        out = df.copy()
+        sig = [""] * len(out)
+        sl_dist = [0.0] * len(out)
+        tp_dist = [0.0] * len(out)
         n = len(ent_dts)
         for i, s in enumerate(sc):
             if s is None or i + 1 >= n:
                 continue
             direction, atr = s
             atr = float(atr)
-            if direction == "BUY":
-                fill = float(ent_a["Open"][i + 1]) + spread / 2.0 + slip
-                sl_p, tp_p = fill - sl_atr * atr, fill + tp_mult * atr
-            else:
-                fill = float(ent_a["Open"][i + 1]) - spread / 2.0 - slip
-                sl_p, tp_p = fill + sl_atr * atr, fill - tp_mult * atr
-            out.append({
-                "data_source": DATA_SOURCE,
-                "instrument": instrument, "mode": mode, "direction": direction,
-                "bar_ts": ent_dts[i].strftime("%Y-%m-%dT%H:%M:%SZ"),
-                "entry": round(fill, 4), "sl": round(sl_p, 4), "tp": round(tp_p, 4),
-                "atr": round(atr, 4), "threshold": th,
-                "sl_atr": sl_atr, "tp_mult": tp_mult,
-            })
+            # Sinyal diketahui di close bar i (bot mengeksekusi di open bar
+            # i+1 — sama dengan semantik simulator: signal[i] -> open[i+1]).
+            sig[i] = "LONG" if direction == "BUY" else "SHORT"
+            sl_dist[i] = sl_atr * atr
+            tp_dist[i] = tp_mult * atr
+        out["signal"] = sig
+        out["sl_dist"] = sl_dist
+        out["tp_dist"] = tp_dist
         return out
 
     return signal_fn
 
 
-def structural_gate(signals: List[Dict[str, Any]], allow_synthetic: bool) -> Dict[str, Any]:
-    """Gate struktural SMOKE: sinyal harus valid & koheren. BUKAN validasi live
-    (itu butuh data asli + IS/OOS + WF + Monte Carlo penuh)."""
-    reasons: List[str] = []
-    if not signals:
-        reasons.append("tidak ada sinyal dari adapter")
-    for s in signals:
-        e, sl, tp = s["entry"], s["sl"], s["tp"]
-        if s["direction"] == "BUY" and not (sl < e < tp):
-            reasons.append(f"BUY tidak koheren di {s['bar_ts']}")
-        if s["direction"] == "SELL" and not (tp < e < sl):
-            reasons.append(f"SELL tidak koheren di {s['bar_ts']}")
-        if min(e, sl, tp) <= 0:
-            reasons.append("harga non-positif")
-    n = len(signals)
-    metrics = {
-        "data_source": DATA_SOURCE,
-        "n_signals": n,
-        "n_invalid": sum(1 for r in reasons if "koheren" in r or "non-positif" in r),
-        "smoke_only": True,
-        "live_ready_claim": "DILARANG — data SYNTHETIC & tanpa WF/MC penuh",
+def verify_causality(df: pd.DataFrame, signal_fn: SignalFn) -> dict:
+    base = signal_fn(df.copy())
+    n = len(df)
+    violations = []
+    for cut in [int(n * 0.45), int(n * 0.75)]:
+        if not (20 < cut < n - 5):
+            continue
+        mut = df.copy()
+        cols = [c for c in ("open", "high", "low", "close") if c in mut.columns]
+        mut.iloc[cut:, mut.columns.get_indexer(cols)] *= 1.25
+        out_mut = signal_fn(mut)
+        diff = base["signal"].iloc[:cut].fillna("") != out_mut["signal"].iloc[:cut].fillna("")
+        if diff.any():
+            violations.append({"cutoff": cut, "changed_rows": int(diff.sum())})
+    return {"passed": len(violations) == 0, "violations": violations}
+
+
+def load_ohlc_csv(csv_path: Path) -> pd.DataFrame:
+    df = pd.read_csv(csv_path)
+    required = {"open", "high", "low", "close"}
+    missing = required - set(df.columns)
+    if missing:
+        raise ValueError(f"CSV kehilangan kolom wajib: {sorted(missing)}")
+    time_col = next((c for c in ("timestamp", "time", "datetime", "date") if c in df.columns), None)
+    if time_col:
+        idx = pd.to_datetime(df[time_col], utc=True, errors="coerce")
+        df = df.assign(_idx=idx).dropna(subset=["_idx"]).set_index("_idx").sort_index()
+    return df[["open", "high", "low", "close"]].astype(float)
+
+
+def generate_sample_xauusd(n: int = 1200, seed: int = 42) -> pd.DataFrame:
+    rng = np.random.default_rng(seed)
+    idx = pd.date_range("2026-01-01", periods=n, freq="15min", tz="UTC")
+    rets = rng.normal(0.00015, 0.0025, size=n)
+    close = 2700.0 * np.cumprod(1.0 + rets)
+    high = close + rng.uniform(0.6, 3.8, size=n)
+    low = close - rng.uniform(0.6, 3.8, size=n)
+    open_ = np.roll(close, 1)
+    open_[0] = close[0]
+    return pd.DataFrame({"open": open_, "high": high, "low": low, "close": close}, index=idx)
+
+
+def simulate_xauusd_trades(df: pd.DataFrame, cfg: XAUUSDConfig) -> pd.DataFrame:
+    records: list[dict] = []
+    n = len(df)
+    mult = cfg.cost_stress_mult
+    entry_cost = ((cfg.spread_points / 2.0) + cfg.slippage_points) * mult
+    exit_cost = ((cfg.spread_points / 2.0) + cfg.slippage_points) * mult
+    has_tz = hasattr(df.index, "hour")
+
+    for i in range(n - 2):
+        side = str(df["signal"].iloc[i]) if "signal" in df.columns else ""
+        if side not in ("LONG", "SHORT"):
+            continue
+        if has_tz and int(df.index[i].hour) not in cfg.allowed_utc_hours:
+            continue
+        entry_bar = i + 1
+        raw_entry = float(df["open"].iloc[entry_bar])
+        sl_dist = float(df["sl_dist"].iloc[i])
+        tp_dist = float(df["tp_dist"].iloc[i])
+        if not (np.isfinite(sl_dist) and np.isfinite(tp_dist)) or sl_dist <= 0 or tp_dist <= 0:
+            continue
+
+        if side == "LONG":
+            entry_price, sl_price, tp_price = raw_entry + entry_cost, raw_entry + entry_cost - sl_dist, raw_entry + entry_cost + tp_dist
+        else:
+            entry_price, sl_price, tp_price = raw_entry - entry_cost, raw_entry - entry_cost + sl_dist, raw_entry - entry_cost - tp_dist
+
+        exit_bar = min(entry_bar + cfg.max_holding_bars, n - 1)
+        raw_exit = float(df["close"].iloc[exit_bar])
+        exit_price = (raw_exit - exit_cost) if side == "LONG" else (raw_exit + exit_cost)
+        reason = "TIME_EXIT"
+
+        for j in range(entry_bar, exit_bar + 1):
+            hi, lo = float(df["high"].iloc[j]), float(df["low"].iloc[j])
+            if side == "LONG":
+                if lo <= sl_price:
+                    exit_price, reason, exit_bar = sl_price - exit_cost, "SL", j
+                    break
+                if hi >= tp_price:
+                    exit_price, reason, exit_bar = tp_price - exit_cost, "TP", j
+                    break
+            else:
+                if hi >= sl_price:
+                    exit_price, reason, exit_bar = sl_price + exit_cost, "SL", j
+                    break
+                if lo <= tp_price:
+                    exit_price, reason, exit_bar = tp_price + exit_cost, "TP", j
+                    break
+
+        pnl_pts = (exit_price - entry_price) if side == "LONG" else (entry_price - exit_price)
+        r_mult = (pnl_pts / sl_dist) - ((cfg.commission_per_trade * mult) / cfg.risk_per_trade_usd)
+        records.append({
+            "time": str(df.index[i]),
+            "side": side,
+            "reason": reason,
+            "r_multiple": r_mult,
+            "pnl_usd": r_mult * cfg.risk_per_trade_usd,
+        })
+    return pd.DataFrame(records)
+
+
+def compute_metrics(trades: pd.DataFrame, initial_equity: float) -> dict:
+    if trades.empty:
+        return {"trades": 0, "win_rate": 0.0, "profit_factor": 0.0, "expectancy_r": 0.0, "max_drawdown_pct": 0.0, "net_pnl_usd": 0.0}
+    wins = trades[trades["pnl_usd"] > 0]["pnl_usd"]
+    losses = trades[trades["pnl_usd"] < 0]["pnl_usd"]
+    gp = float(wins.sum()) if not wins.empty else 0.0
+    gl = abs(float(losses.sum())) if not losses.empty else 0.0
+    pf = float(gp / gl) if gl > 0 else 999.0
+    eq = initial_equity + trades["pnl_usd"].cumsum()
+    peak = eq.cummax()
+    dd = ((peak - eq) / peak.replace(0, np.nan)) * 100.0
+    return {
+        "trades": int(len(trades)),
+        "win_rate": round(float(len(wins) / len(trades) * 100.0), 2),
+        "profit_factor": round(pf, 2) if np.isfinite(pf) else 999.0,
+        "expectancy_r": round(float(trades["r_multiple"].mean()), 3),
+        "max_drawdown_pct": round(float(dd.max()) if not dd.empty else 0.0, 2),
+        "net_pnl_usd": round(float(trades["pnl_usd"].sum()), 2),
     }
-    ok = (not reasons) and n > 0
-    if DATA_SOURCE == "SYNTHETIC" and not allow_synthetic:
-        reasons.append("data SYNTHETIC tanpa --allow-synthetic-gate")
-    metrics["gate"] = "SMOKE_PASS" if ok and allow_synthetic else "FAIL"
-    metrics["reasons"] = reasons[:20]
-    return metrics
 
 
-def main() -> int:
-    ap = argparse.ArgumentParser(description="Anti-halusinasi gate & adapter smoke test")
-    ap.add_argument("--strict-gate", action="store_true")
-    ap.add_argument("--allow-synthetic-gate", action="store_true")
-    ap.add_argument("--mode", default="SCALPING", choices=["SCALPING", "INTRADAY", "SWING"])
-    args = ap.parse_args()
-    REPORTS.mkdir(exist_ok=True)
-    ledger: Dict[str, Any] = {"generated_utc": now_iso(), "data_source": DATA_SOURCE,
-                              "notes": "Bagian 3/4/5 handoff NOT_PROVIDED — modul ditulis oleh Vibe sesuai kontrak Bagian 0.",
-                              "steps": []}
+def run_walk_forward(df: pd.DataFrame, cfg: XAUUSDConfig) -> dict:
+    folds = []
+    start_tr, end_tr, fold = 0, cfg.wf_train_bars, 0
+    while end_tr + cfg.wf_test_bars <= len(df):
+        tr = simulate_xauusd_trades(df.iloc[start_tr:end_tr], cfg)
+        te = simulate_xauusd_trades(df.iloc[end_tr : end_tr + cfg.wf_test_bars], cfg)
+        fold += 1
+        folds.append({"fold": fold, "train": compute_metrics(tr, cfg.initial_equity_usd), "test": compute_metrics(te, cfg.initial_equity_usd)})
+        end_tr += cfg.wf_step_bars
+        if not cfg.wf_anchored:
+            start_tr += cfg.wf_step_bars
+    if not folds:
+        return {"folds_count": 0, "summary": {}}
+    exps = [f["test"]["expectancy_r"] for f in folds]
+    return {"folds_count": len(folds), "summary": {"positive_folds_ratio": round(sum(1 for x in exps if x > 0) / len(folds), 2), "avg_test_expectancy_r": round(float(np.mean(exps)), 3)}}
 
-    ledger["steps"].append({"step": "import bot.py", **run_cmd([sys.executable, "-c", "import bot; print(bot.BOT_VERSION)"])})
 
-    import bot  # noqa: E402
-    signal_fn = make_signal_fn(bot, mode=args.mode)
-    df_htf = generate_sample_xauusd(600, "4h")
-    df_ent = generate_sample_xauusd(3000, "15min")
-    signals = signal_fn(df_htf, df_ent)
-    metrics = structural_gate(signals, args.allow_synthetic_gate)
-    ledger["gate_metrics"] = metrics
-
-    (REPORTS / "signals_sample.json").write_text(json.dumps(signals[:50], indent=2))
-    ledger["artifacts"] = {
-        "signals_sample.json": sha256_file(REPORTS / "signals_sample.json"),
-        "SKILL.md": sha256_file(Path(".vibe/skills/github-xauusd-architect/SKILL.md")),
-        "vibe_github_xauusd_architect.py": sha256_file(Path(__file__)),
+def run_monte_carlo(trades: pd.DataFrame, cfg: XAUUSDConfig) -> dict:
+    if trades.empty:
+        return {"max_dd_median_pct": 0.0, "max_dd_p95_pct": 0.0, "max_dd_p99_pct": 0.0, "ruin_probability_pct": 0.0}
+    pnl = trades["pnl_usd"].to_numpy(dtype=float)
+    rng = np.random.default_rng(cfg.mc_seed)
+    dds = np.empty(cfg.mc_simulations, dtype=float)
+    ruins = 0
+    for i in range(cfg.mc_simulations):
+        sample = rng.choice(pnl, size=len(pnl), replace=True) if cfg.mc_bootstrap else rng.permutation(pnl)
+        eq = np.concatenate(([cfg.initial_equity_usd], cfg.initial_equity_usd + np.cumsum(sample)))
+        peak = np.maximum.accumulate(eq)
+        dd = float(np.max(np.where(peak > 0, (peak - eq) / peak * 100.0, 0.0)))
+        dds[i] = dd
+        if dd >= cfg.mc_ruin_dd_pct:
+            ruins += 1
+    return {
+        "simulations": cfg.mc_simulations,
+        "max_dd_median_pct": round(float(np.percentile(dds, 50)), 2),
+        "max_dd_p95_pct": round(float(np.percentile(dds, 95)), 2),
+        "max_dd_p99_pct": round(float(np.percentile(dds, 99)), 2),
+        "ruin_probability_pct": round(ruins / cfg.mc_simulations * 100.0, 2),
     }
-    ledger["steps"].append({"step": "write_ledger", "exit_code": 0})
-    LEDGER_PATH.write_text(json.dumps(ledger, indent=2))
 
-    print(json.dumps(metrics, indent=2))
-    if args.strict_gate and metrics["gate"] != "SMOKE_PASS":
-        print("[strict-gate] GAGAL", file=sys.stderr)
-        return 2
-    return 0
+
+def evaluate_gate(oos: dict, mc: dict, causality: dict, static_findings: list[dict], cfg: XAUUSDConfig, data_source: str, allow_synthetic_gate: bool) -> dict:
+    reasons = []
+    if data_source == "SYNTHETIC" and cfg.require_historical_for_prod_gate and not allow_synthetic_gate:
+        reasons.append("Data sintetis dilarang lulus gate produksi")
+    if static_findings:
+        reasons.append(f"Static lookahead findings: {len(static_findings)}")
+    if not causality.get("passed", False):
+        reasons.append("Causality check gagal")
+    if oos["trades"] < cfg.min_oos_trades:
+        reasons.append(f"OOS trades {oos['trades']} < {cfg.min_oos_trades}")
+    if oos["expectancy_r"] <= cfg.min_oos_expectancy_r:
+        reasons.append(f"OOS expectancy {oos['expectancy_r']:.3f}R <= {cfg.min_oos_expectancy_r:.3f}R")
+    if mc["max_dd_p95_pct"] > cfg.max_mc_p95_dd_pct:
+        reasons.append(f"MC P95 DD {mc['max_dd_p95_pct']:.2f}% > {cfg.max_mc_p95_dd_pct:.2f}%")
+    status = "FAILED" if reasons else ("PASSED_SYNTHETIC_SMOKE" if data_source == "SYNTHETIC" else "PASSED")
+    return {"passed": len(reasons) == 0, "status": status, "reasons": reasons}
+
+
+def append_proof_ledger(ledger_path: Path, entry: dict) -> None:
+    ledger_path.parent.mkdir(parents=True, exist_ok=True)
+    data = json.loads(ledger_path.read_text(encoding="utf-8")) if ledger_path.exists() else {"entries": []}
+    if "entries" not in data:
+        # Migrasi ledger skema lama (RN-051): isi lama disimpan utuh di "legacy".
+        legacy = dict(data)
+        data.clear()
+        data["legacy"] = legacy
+        data["entries"] = []
+    data["entries"].append(entry)
+    ledger_path.write_text(json.dumps(data, indent=2), encoding="utf-8")
+
+
+def send_telegram_summary(results: list[dict], token: str, chat_id: str) -> None:
+    lines = ["<b>Vibe XAUUSD Multi-TF Audit</b>"]
+    for r in results:
+        gate, oos, mc = r["quality_gate"], r["out_of_sample"], r["monte_carlo"]
+        lines.append(f"TF <b>{r['config']['timeframe']}</b> [{r['data_source']}]: {gate['status']} | OOS {oos['trades']}tr {oos['expectancy_r']:.3f}R | P95 {mc['max_dd_p95_pct']:.2f}%")
+    req = urllib.request.Request(
+        f"https://api.telegram.org/bot{token}/sendMessage",
+        data=urllib.parse.urlencode({"chat_id": chat_id, "text": "\n".join(lines), "parse_mode": "HTML"}).encode(),
+        method="POST",
+    )
+    with urllib.request.urlopen(req, timeout=20):
+        pass
+
+
+def run_architect_audit(df: pd.DataFrame, cfg: XAUUSDConfig, data_source: str, allow_synthetic_gate: bool, signal_fn: SignalFn = default_xauusd_signal_fn, repo_root: Path | None = None) -> dict:
+    root = repo_root or Path.cwd()
+    gh_audit = inspect_github_facilities(root)
+    static_findings = scan_static_lookahead(root)
+    causality = verify_causality(df, signal_fn)
+    signaled = signal_fn(df.copy())
+    split = int(len(signaled) * cfg.is_ratio)
+    is_tr = simulate_xauusd_trades(signaled.iloc[:split], cfg)
+    oos_tr = simulate_xauusd_trades(signaled.iloc[split:], cfg)
+    all_tr = pd.concat([is_tr, oos_tr], ignore_index=True)
+
+    stress_cfg = XAUUSDConfig(**{**asdict(cfg), "cost_stress_mult": cfg.cost_stress_mult * 2.0})
+    stress_oos_tr = simulate_xauusd_trades(signaled.iloc[split:], stress_cfg)
+
+    is_m = compute_metrics(is_tr, cfg.initial_equity_usd)
+    oos_m = compute_metrics(oos_tr, cfg.initial_equity_usd)
+    stress_oos_m = compute_metrics(stress_oos_tr, cfg.initial_equity_usd)
+    all_m = compute_metrics(all_tr, cfg.initial_equity_usd)
+    wf = run_walk_forward(signaled, cfg)
+    mc = run_monte_carlo(all_tr, cfg)
+    gate = evaluate_gate(oos_m, mc, causality, static_findings, cfg, data_source, allow_synthetic_gate)
+    sample_flag = "PRELIMINER" if oos_m["trades"] < 30 else "SUFFICIENT_SAMPLE"
+
+    return {
+        "generated_at_utc": datetime.now(timezone.utc).isoformat(),
+        "data_source": data_source,
+        "sample_adequacy": sample_flag,
+        "bars_count": int(len(df)),
+        "config": asdict(cfg),
+        "github_facilities": gh_audit,
+        "static_lookahead_findings": static_findings,
+        "causality": causality,
+        "overall": all_m,
+        "in_sample": is_m,
+        "out_of_sample": oos_m,
+        "stress_2x_out_of_sample": stress_oos_m,
+        "walk_forward": wf,
+        "monte_carlo": mc,
+        "quality_gate": gate,
+    }
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--repo-root", default=".")
+    parser.add_argument("--timeframe", default="15m")
+    parser.add_argument("--data-csv", default="")
+    parser.add_argument("--allow-synthetic-gate", action="store_true")
+    parser.add_argument("--spread", type=float, default=0.30)
+    parser.add_argument("--slippage", type=float, default=0.15)
+    parser.add_argument("--cost-stress-mult", type=float, default=1.0)
+    parser.add_argument("--min-oos-exp", type=float, default=0.05)
+    parser.add_argument("--max-mc-p95-dd", type=float, default=18.0)
+    parser.add_argument("--output", default="reports/vibe_xauusd_audit.json")
+    parser.add_argument("--ledger", default="reports/proof_ledger.json")
+    parser.add_argument("--reports-glob", default="")
+    parser.add_argument("--notify-summary", action="store_true")
+    parser.add_argument("--telegram-token", default="")
+    parser.add_argument("--telegram-chat-id", default="")
+    parser.add_argument("--strict-gate", action="store_true")
+    args = parser.parse_args()
+
+    if args.notify_summary:
+        files = sorted(Path(".").glob(args.reports_glob or "reports/audit_*.json"))
+        results = [json.loads(p.read_text(encoding="utf-8")) for p in files]
+        if results and args.telegram_token and args.telegram_chat_id:
+            send_telegram_summary(results, args.telegram_token, args.telegram_chat_id)
+        return
+
+    if args.data_csv:
+        csv_path = Path(args.data_csv)
+        df = load_ohlc_csv(csv_path)
+        data_source = f"HISTORICAL_CSV:{csv_path}"
+    else:
+        df = generate_sample_xauusd()
+        data_source = "SYNTHETIC"
+
+    cfg = XAUUSDConfig(
+        timeframe=args.timeframe,
+        spread_points=args.spread,
+        slippage_points=args.slippage,
+        cost_stress_mult=args.cost_stress_mult,
+        min_oos_expectancy_r=args.min_oos_exp,
+        max_mc_p95_dd_pct=args.max_mc_p95_dd,
+    )
+    payload = run_architect_audit(df=df, cfg=cfg, data_source=data_source, allow_synthetic_gate=args.allow_synthetic_gate, repo_root=Path(args.repo_root))
+    out = Path(args.output)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+
+    exit_code = 1 if (args.strict_gate and not payload["quality_gate"]["passed"]) else 0
+    append_proof_ledger(Path(args.ledger), {
+        "timestamp_utc": payload["generated_at_utc"],
+        "timeframe": args.timeframe,
+        "cost_stress_mult": args.cost_stress_mult,
+        "data_source": data_source,
+        "output_file": str(out),
+        "output_sha256": sha256_file(out),
+        "gate_status": payload["quality_gate"]["status"],
+        "exit_code": exit_code,
+    })
+    print(json.dumps({"data_source": data_source, "quality_gate": payload["quality_gate"], "ledger_file": args.ledger}, indent=2))
+    if exit_code != 0:
+        raise SystemExit(exit_code)
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    main()

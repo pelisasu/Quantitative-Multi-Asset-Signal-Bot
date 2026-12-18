@@ -1,0 +1,157 @@
+{
+  "generated_at_utc": "2026-12-18T07:15:02.649171+00:00",
+  "data_source": "HISTORICAL_CSV:/tmp/gc_15m_real_lc.csv",
+  "sample_adequacy": "PRELIMINER",
+  "bars_count": 4452,
+  "config": {
+    "symbol": "XAUUSD",
+    "timeframe": "15m",
+    "spread_points": 0.3,
+    "slippage_points": 0.15,
+    "cost_stress_mult": 2.0,
+    "commission_per_trade": 0.0,
+    "risk_per_trade_usd": 100.0,
+    "initial_equity_usd": 10000.0,
+    "is_ratio": 0.7,
+    "max_holding_bars": 24,
+    "allowed_utc_hours": [
+      7,
+      8,
+      9,
+      10,
+      11,
+      12,
+      13,
+      14,
+      15,
+      16,
+      17,
+      18,
+      19,
+      20,
+      21
+    ],
+    "wf_train_bars": 240,
+    "wf_test_bars": 80,
+    "wf_step_bars": 80,
+    "wf_anchored": false,
+    "mc_simulations": 1000,
+    "mc_seed": 42,
+    "mc_bootstrap": false,
+    "mc_ruin_dd_pct": 25.0,
+    "min_oos_trades": 1,
+    "min_oos_expectancy_r": 0.05,
+    "max_mc_p95_dd_pct": 18.0,
+    "require_historical_for_prod_gate": true
+  },
+  "github_facilities": {
+    "repo_root": "/workspace/github__pelisasu__Quantitative-Multi-Asset-Signal-Bot",
+    "file_checks": {
+      "bot_candidates": [
+        "bot.py",
+        "compare_bot.py",
+        "fund1_bot.py",
+        "sirine_bot.py"
+      ],
+      "workflows": [
+        "backtest_audit.yml",
+        "bot_audit.yml",
+        "codeql.yml",
+        "compare_bot.yml",
+        "fund1_bot.yml",
+        "r31_research.yml",
+        "r32_research.yml",
+        "r33_research.yml",
+        "r34_research.yml",
+        "r35_research.yml",
+        "r36_research.yml",
+        "r37_research.yml",
+        "revo_analyst.yml",
+        "signal_bot.yml",
+        "sirine_bot.yml",
+        "weekly_digest.yml"
+      ],
+      "matrix": true,
+      "concurrency": true,
+      "artifacts": true,
+      "environments": false,
+      "dependabot": true,
+      "codeowners": true,
+      "gitignore": true,
+      "vibe_skill": true,
+      "contract_tests": true
+    },
+    "cli_probes": {
+      "git_remote": {
+        "status": "AVAILABLE",
+        "exit_code": 0,
+        "stdout_tail": "origin\thttps://github.com/pelisasu/Quantitative-Multi-Asset-Signal-Bot.git (fetch)\norigin\thttps://github.com/pelisasu/Quantitative-Multi-Asset-Signal-Bot.git (push)",
+        "stderr_tail": ""
+      },
+      "gh_auth": {
+        "status": "AVAILABLE",
+        "exit_code": 0,
+        "stdout_tail": "github.com\n  \u2713 Logged in to github.com account sandbox (/tmp/sandbox-proxy/gh-config/hosts.yml)\n  - Active account: true\n  - Git operations protocol: https\n  - Token: ****************************************************************************************************************************************************************************************************************************************************************************************************************************************************************************************************************************************************************************************************************************",
+        "stderr_tail": ""
+      }
+    }
+  },
+  "static_lookahead_findings": [],
+  "causality": {
+    "passed": true,
+    "violations": []
+  },
+  "overall": {
+    "trades": 76,
+    "win_rate": 31.58,
+    "profit_factor": 0.69,
+    "expectancy_r": -0.218,
+    "max_drawdown_pct": 21.12,
+    "net_pnl_usd": -1655.38
+  },
+  "in_sample": {
+    "trades": 52,
+    "win_rate": 26.92,
+    "profit_factor": 0.54,
+    "expectancy_r": -0.348,
+    "max_drawdown_pct": 20.87,
+    "net_pnl_usd": -1811.19
+  },
+  "out_of_sample": {
+    "trades": 24,
+    "win_rate": 41.67,
+    "profit_factor": 1.11,
+    "expectancy_r": 0.065,
+    "max_drawdown_pct": 5.2,
+    "net_pnl_usd": 155.81
+  },
+  "stress_2x_out_of_sample": {
+    "trades": 24,
+    "win_rate": 41.67,
+    "profit_factor": 1.01,
+    "expectancy_r": 0.007,
+    "max_drawdown_pct": 5.55,
+    "net_pnl_usd": 15.89
+  },
+  "walk_forward": {
+    "folds_count": 52,
+    "summary": {
+      "positive_folds_ratio": 0.27,
+      "avg_test_expectancy_r": -0.058
+    }
+  },
+  "monte_carlo": {
+    "simulations": 1000,
+    "max_dd_median_pct": 20.23,
+    "max_dd_p95_pct": 25.88,
+    "max_dd_p99_pct": 28.23,
+    "ruin_probability_pct": 7.8
+  },
+  "quality_gate": {
+    "passed": false,
+    "status": "FAILED",
+    "reasons": [
+      "MC P95 DD 25.88% > 18.00%"
+    ]
+  }
+}
