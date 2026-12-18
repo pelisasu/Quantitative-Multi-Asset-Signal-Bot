@@ -284,7 +284,7 @@ jobs:
           if [ "$FOUND" = "0" ]; then echo "no state files to persist"; exit 0; fi
           mkdir -p /tmp/durable-state
           rm -f trading_signals_v4_2.db-wal trading_signals_v4_2.db-shm
-          for f in $FILES; do [ -f "$f" ] && { cp "$f" "/tmp/durable-state/$f"; rm -f "$f"; }; done
+          for f in $FILES; do [ -f "$f" ] && { mkdir -p "/tmp/durable-state/$(dirname "$f")"; cp "$f" "/tmp/durable-state/$f"; rm -f "$f"; }; done
           git config user.email "actions@users.noreply.github.com"
           git config user.name "bot-state-sync"
           ok=""
@@ -297,7 +297,7 @@ jobs:
               git checkout --orphan state-data
               git rm -rf --cached . >/dev/null 2>&1 || true
             fi
-            for f in $FILES; do [ -f "/tmp/durable-state/$f" ] && cp "/tmp/durable-state/$f" "$f"; done
+            for f in $FILES; do [ -f "/tmp/durable-state/$f" ] && { mkdir -p "$(dirname "$f")"; cp "/tmp/durable-state/$f" "$f"; }; done
             for f in $FILES; do [ -f "$f" ] && git add "$f"; done
             if git diff --cached --quiet; then echo "state unchanged, skip commit"; ok=skip; break; fi
             git -c commit.gpgsign=false commit -m "state sync run=${{ github.run_id }} $(date -u +%FT%TZ)" || true

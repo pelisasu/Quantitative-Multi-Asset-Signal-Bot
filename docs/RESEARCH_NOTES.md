@@ -2291,3 +2291,23 @@ adu langsung LIVE, bukan memercayai replay.
 **Kontrak:** 5 test baru (TestRN066FibM5WibSess): fire BUY murni, dedup,
 resolve tutup saat cross balik, gerbang WIB dalam/luar sesi, resep+nama+
 notif. Full suite: 555 passed. Self-test: LULUS.
+
+## RN-067 (2026-12-18/19) — audit gagal sejak 09:50 UTC: persist durable-state tumbang oleh subdir arsip
+
+**Temuan saat "cek":** bot_audit.yml failure 09:50/14:51(fail)/18:20 UTC
+(cancel), log: `cp: cannot create regular file
+'/tmp/durable-state/data/xauusd_15m_history.csv'`. Akar: langkah persist
+`mkdir -p /tmp/durable-state` saja — sejak RN-057/058 arsip
+`data/xauusd_15m_history.csv` masuk FILES, cp ke subdir yang belum ada ->
+`set -euo pipefail` -> job exit 1 SEBELUM commit -> arsip tak pernah sampai
+ke state-data (tree tanpa file itu; restore tiap run gagal lalu backfill 5d
+rebuild lalu hilang lagi). Efet samping: keluaran audit (calibrated params)
+tak terpersist sejak 09:50. DB utama AMAN — signal_bot sync state-data tiap
+5 menit ("state sync run=..." normal sampai 20:36).
+
+**Perbaikan:** guard `mkdir -p "$(dirname "$f")"` di kedua sisi (copy &
+restore) loop persist — bot_audit.yml DAN signal_bot.yml (pola sama, pencegahan).
+
+**Kontrak:** 2 test baru di test_audit_contract.py: (1) kedua workflow wajib
+memuat guard mkdir dirname; (2) simulasi shell loop persist dgn file subdir
+harus lolos. Full suite: 557 passed. Self-test compare: LULUS.
