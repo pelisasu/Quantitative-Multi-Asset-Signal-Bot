@@ -1,0 +1,58 @@
+[
+  {
+    "data_source": "SYNTHETIC",
+    "instrument": "XAUUSD",
+    "mode": "SCALPING",
+    "direction": "BUY",
+    "bar_ts": "2026-01-16T08:15:00Z",
+    "entry": 3644.7464,
+    "sl": 3640.5314,
+    "tp": 3651.7714,
+    "atr": 2.3417,
+    "threshold": 74,
+    "sl_atr": 1.8,
+    "tp_mult": 3.0
+  },
+  {
+    "data_source": "SYNTHETIC",
+    "instrument": "XAUUSD",
+    "mode": "SCALPING",
+    "direction": "SELL",
+    "bar_ts": "2026-01-27T10:00:00Z",
+    "entry": 3578.8578,
+    "sl": 3583.6026,
+    "tp": 3570.9499,
+    "atr": 2.636,
+    "threshold": 74,
+    "sl_atr": 1.8,
+    "tp_mult": 3.0
+  },
+  {
+    "data_source": "SYNTHETIC",
+    "instrument": "XAUUSD",
+    "mode": "SCALPING",
+    "direction": "SELL",
+    "bar_ts": "2026-01-27T18:00:00Z",
+    "entry": 3571.9084,
+    "sl": 3576.1836,
+    "tp": 3564.7832,
+    "atr": 2.3751,
+    "threshold": 74,
+    "sl_atr": 1.8,
+    "tp_mult": 3.0
+  },
+  {
+    "data_source": "SYNTHETIC",
+    "instrument": "XAUUSD",
+    "mode": "SCALPING",
+    "direction": "SELL",
+    "bar_ts": "2026-01-29T14:15:00Z",
+    "entry": 3589.7469,
+    "sl": 3594.2883,
+    "tp": 3582.1779,
+    "atr": 2.523,
+    "threshold": 74,
+    "sl_atr": 1.8,
+    "tp_mult": 3.0
+  }
+]

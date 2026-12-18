@@ -1,0 +1,57 @@
+name: Backtest Audit Gate (Smoke, Anti-Halusinasi)
+
+# RN-051 (github-xauusd-architect). CATATAN JUJUR: "Bagian 4" handoff pemilik
+# TIDAK terpaste — workflow ini ditulis oleh Vibe sesuai kontrak Bagian 0.
+# Sifat: workflow_dispatch-only (bukan cron), data SYNTHETIC bertanda jelas,
+# smoke test struktur adapter & gate — BUKAN klaim strategi siap live.
+# Validasi live-ready tetap wajib: data asli + IS/OOS + WF + Monte Carlo.
+
+on:
+  workflow_dispatch:
+    inputs:
+      strict:
+        description: "Gagal bila gate tidak lulus (strict)"
+        type: boolean
+        default: true
+
+concurrency:
+  group: bot-pipeline-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  gate-smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: "pip"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Run anti-halusinasi gate (SYNTHETIC, smoke)
+        run: |
+          set -euo pipefail
+          python vibe_github_xauusd_architect.py --allow-synthetic-gate \
+            $( [ "${{ inputs.strict }}" != "false" ] && echo "--strict-gate" )
+
+      - name: Upload proof ledger & sample
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: proof-ledger-${{ github.run_number }}
+          path: |
+            reports/proof_ledger.json
+            reports/signals_sample.json
+          retention-days: 14
