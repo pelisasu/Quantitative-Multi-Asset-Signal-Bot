@@ -1,0 +1,172 @@
+"""Kontrak audit RN-053 — vibe_github_xauusd_architect versi pemilik (Bagian 3-6).
+
+Kontrak yang dikunci:
+1. Sinyal default KAUSAL (mutation check: masa depan diubah, sinyal masa lalu
+   tetap).
+2. Data sintetis GAGAL gate produksi secara default (fail-closed).
+3. File tata kelola wajib ada: CODEOWNERS, dependabot.yml.
+4. Ekstra: sha256 jujur, static lookahead scanner mendeteksi pelanggaran,
+   stress 2x biaya hanya mengubah biaya (bukan SL/TP distance), adapter
+   bot.py tidak memutasi parameter historis.
+"""
+
+import hashlib
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+import pytest
+
+from vibe_github_xauusd_architect import (
+    XAUUSDConfig,
+    compute_metrics,
+    default_xauusd_signal_fn,
+    evaluate_gate,
+    generate_sample_xauusd,
+    load_ohlc_csv,
+    scan_static_lookahead,
+    sha256_file,
+    simulate_xauusd_trades,
+    verify_causality,
+)
+
+ROOT = Path(__file__).resolve().parent.parent
+
+
+def test_default_signal_is_causal():
+    df = generate_sample_xauusd(n=400, seed=7)
+    res = verify_causality(df, default_xauusd_signal_fn)
+    assert res["passed"] is True, f"Causality violation: {res}"
+
+
+def test_synthetic_data_fails_prod_gate_by_default():
+    cfg = XAUUSDConfig(min_oos_trades=1, min_oos_expectancy_r=-10.0, max_mc_p95_dd_pct=99.0)
+    gate = evaluate_gate(
+        oos={"trades": 10, "expectancy_r": 0.5},
+        mc={"max_dd_p95_pct": 5.0},
+        causality={"passed": True},
+        static_findings=[],
+        cfg=cfg,
+        data_source="SYNTHETIC",
+        allow_synthetic_gate=False,
+    )
+    assert gate["passed"] is False
+    assert any("sintetis" in r.lower() for r in gate["reasons"])
+
+
+def test_required_governance_files_exist():
+    root = Path(__file__).resolve().parent.parent
+    assert (root / ".github" / "CODEOWNERS").exists()
+    assert (root / ".github" / "dependabot.yml").exists()
+
+
+def test_sha256_file_matches_hashlib(tmp_path):
+    p = tmp_path / "proof.bin"
+    p.write_bytes(b"audit-contract-proof")
+    assert sha256_file(p) == hashlib.sha256(b"audit-contract-proof").hexdigest()
+
+
+def test_static_scanner_detects_planted_lookahead(tmp_path):
+    bad = tmp_path / "planted_bad.py"
+    bad.write_text("x = df.shift(-1)\n", encoding="utf-8")
+    findings = scan_static_lookahead(tmp_path)
+    assert any(f["file"] == "planted_bad.py" for f in findings)
+    bad.unlink()
+
+
+def test_repo_has_no_static_lookahead_findings():
+    findings = scan_static_lookahead(ROOT)
+    assert findings == [], f"lookahead ditemukan: {findings[:3]}"
+
+
+def test_compute_metrics_empty_trades():
+    import pandas as pd
+    m = compute_metrics(pd.DataFrame(), 10_000.0)
+    assert m["trades"] == 0 and m["expectancy_r"] == 0.0
+
+
+def test_simulator_sl_first_conservative():
+    idx = pd.date_range("2026-12-17", periods=5, freq="15min", tz="UTC")
+    cfg = XAUUSDConfig(spread_points=0.0, slippage_points=0.0, allowed_utc_hours=tuple(range(24)))
+    df = pd.DataFrame({
+        "open": [100.0, 100.0, 100.0, 100.0, 100.0],
+        "high": [100.5, 104.0, 100.5, 100.5, 100.5],
+        "low": [99.5, 95.5, 100.5, 100.5, 100.5],
+        "close": [100.0, 100.0, 100.0, 100.0, 100.0],
+        "signal": ["LONG", "", "", "", ""],
+        "sl_dist": [2.0, 0.0, 0.0, 0.0, 0.0],
+        "tp_dist": [3.0, 0.0, 0.0, 0.0, 0.0],
+    }, index=idx)
+    trades = simulate_xauusd_trades(df, cfg)
+    assert len(trades) == 1
+    assert trades.iloc[0]["reason"] == "SL"          # SL & TP tersentuh bar sama -> SL dulu
+    assert trades.iloc[0]["r_multiple"] == -1.0
+
+
+def test_stress_2x_only_moves_costs_not_structure():
+    idx = pd.date_range("2026-12-17", periods=6, freq="15min", tz="UTC")
+    df = pd.DataFrame({
+        "open": [100.0] * 6,
+        "high": [101.0] * 6,
+        "low": [99.0] * 6,
+        "close": [100.0] * 6,
+        "signal": ["LONG", "", "", "", "", ""],
+        "sl_dist": [2.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+        "tp_dist": [3.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+    }, index=idx)
+    cfg1 = XAUUSDConfig(spread_points=0.30, slippage_points=0.15, allowed_utc_hours=tuple(range(24)))
+    cfg2 = XAUUSDConfig(spread_points=0.30, slippage_points=0.15, cost_stress_mult=2.0,
+                        allowed_utc_hours=tuple(range(24)))
+    t1 = simulate_xauusd_trades(df, cfg1).iloc[0]
+    t2 = simulate_xauusd_trades(df, cfg2).iloc[0]
+    assert t2["pnl_usd"] < t1["pnl_usd"]  # biaya 2x memperburuk hasil — wajib
+
+
+def test_load_ohlc_csv_lowercase(tmp_path):
+    idx = pd.date_range("2026-12-17", periods=8, freq="15min", tz="UTC")
+    pd.DataFrame({
+        "timestamp": idx.strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "open": 1.0, "high": 2.0, "low": 0.5, "close": 1.5,
+    }).to_csv(tmp_path / "ohlc.csv", index=False)
+    df = load_ohlc_csv(tmp_path / "ohlc.csv")
+    assert list(df.columns) == ["open", "high", "low", "close"]
+    assert len(df) == 8
+
+
+class _StubBot:
+    TIMEFRAMES = {"SCALPING": {"sl_atr": 1.2, "tp_atr": (1.0, 2.0),
+                               "htf_sec": 14400, "entry_sec": 900}}
+    GLOBAL = {"spread_pts": {"XAUUSD": 0.35}, "slippage_pts": {"XAUUSD": 0.15},
+              "swing_lookback": 20}
+
+    def compute_indicators(self, df):
+        return df
+
+    def extract_arrays(self, df):
+        return {"Open": df["Open"]}
+
+    def extract_causal_swings(self, df, lookback):
+        return [], []
+
+    def _to_epoch_sec(self, idx):
+        return pd.Series([0.0] * len(idx))
+
+    def precompute_signals_for_threshold(self, *args):
+        n = len(args[6])
+        return [("BUY", 5.0)] + [None] * (n - 1)
+
+
+def test_bot_adapter_wraps_without_param_mutation():
+    import copy
+    from vibe_github_xauusd_architect import make_bot_signal_fn
+    b = _StubBot()
+    snap_tf = copy.deepcopy(b.TIMEFRAMES)
+    snap_gl = copy.deepcopy(b.GLOBAL)
+    idx = pd.date_range("2026-12-17", periods=8, freq="15min", tz="UTC")
+    df = pd.DataFrame({"open": 100.0, "high": 101.0, "low": 99.0, "close": 100.0}, index=idx)
+    out = make_bot_signal_fn(b, mode="SCALPING")(df)
+    assert b.TIMEFRAMES == snap_tf and b.GLOBAL == snap_gl
+    assert list(out.columns[-3:]) == ["signal", "sl_dist", "tp_dist"]
+    assert out["signal"].iloc[0] == "LONG"
+    assert out["sl_dist"].iloc[0] == pytest.approx(1.2 * 5.0)
+    assert out["tp_dist"].iloc[0] == pytest.approx(2.0 * 5.0)

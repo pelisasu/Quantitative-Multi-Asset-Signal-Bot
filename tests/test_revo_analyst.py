@@ -266,7 +266,8 @@ def test_format_message_accepts_extra_warn():
 def test_analyst_cron_moved_to_closed_bar_minutes():
     p = os.path.join(os.path.dirname(ra.__file__), ".github", "workflows", "revo_analyst.yml")
     src = open(p, encoding="utf-8").read()
-    assert '"2,32 * * * *"' in src and '"13,43 * * * *"' not in src
+    # RN-044: cron 2,17,32,47 — tiap 15 menit, selalu tepat setelah bar H1/M15 tutup
+    assert '"2,17,32,47 * * * *"' in src and '"13,43 * * * *"' not in src
     assert "latest_signals.json" in src  # fetch utk peringatan double-exposure
 
 # ---------------- 8. ra1.2.1: gerbang TUNGGU tidak memblokir OP sah berikutnya ----------------

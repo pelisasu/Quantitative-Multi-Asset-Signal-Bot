@@ -10,10 +10,13 @@ def test_workflow_contract():
     y = yaml.safe_load(open(".github/workflows/sirine_bot.yml", encoding="utf-8"))
     trig = y[True] if True in y else y["on"]
     crons = [s["cron"] for s in trig["schedule"]]
-    assert crons == ["11 * * * *"], "jadwal per jam menit :11 (bebas dari menit produksi & audit)"
-    minute = int(crons[0].split()[0])
-    prod = {3, 9, 18, 24, 33, 39, 48}
-    assert minute not in prod and minute != 5 and minute != 35
+    # RN-044: slot kedua ":41" = keep-alive anti-drop GitHub cron (jam yang sama,
+    # bebas dari menit produksi {5,35} & audit).
+    assert crons == ["11 * * * *", "41 * * * *"], "jadwal per jam :11 + keep-alive :41"
+    for c in crons:
+        minute = int(c.split()[0])
+        prod = {3, 9, 18, 24, 33, 39, 48}
+        assert minute not in prod and minute not in {5, 35}
     assert y["concurrency"]["group"] == "sirine-pipeline", "grup concurrency terpisah dari bot-pipeline"
     assert y["permissions"]["contents"] == "write"
 

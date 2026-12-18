@@ -44,3 +44,37 @@ Metode: grep/sed pada file aktual + eksekusi gate smoke. Semua baris merujuk
 - KRITIS: **0**. SEDANG: 1 (gap risk > 1R — inherent, sudah dimodelkan & termitigasi berlapis). MINOR: 2.
 - Tidak ada perubahan parameter historis pada PR ini (anti-drift kontrak dipatuhi).
 - Klaim live-ready: **DILARANG** dari gate smoke SYNTHETIC — validasi penuh butuh data asli + IS/OOS + WF + MC.
+
+## Addendum RN-053 (2026-12-18) — Audit mesin v2 (modul versi pemilik, WF/MC penuh)
+
+Modul `vibe_github_xauusd_architect.py` diganti dengan versi pemilik (Bagian 3-6
+handoff diterima lengkap). Perbaikan yang dilakukan Vibe terhadap teks pemilik:
+1. URL Telegram rusak format markdown `[https://...](https://...)` → dipulihkan
+   ke `https://api.telegram.org/bot{token}/sendMessage` (send_telegram_summary).
+2. `append_proof_ledger` kini toleran skema ledger lama RN-051 (migrasi ke
+   `legacy`), sebab ledger lama tidak punya kunci `entries`.
+3. Scanner lookahead: `xau-paper/` dikecualikan eksplisit — skrip riset memakai
+   `shift(-n)` untuk MEMBANGUN label forward-return (tujuan riset). Bot live
+   tetap dipindai penuh: **NOL temuan**.
+4. Tambahan `make_bot_signal_fn`: adapter (langkah 4 handoff) membungkus jalur
+   sinyal & SL/TP bot.py tanpa mengubah parameter historis (TIMEFRAMES
+   sl_atr/tp_atr, threshold 74) — sinyal bar i dieksekusi open bar i+1.
+
+### Hasil audit mesin (bukti, bukan narasi)
+| Run | Data | Sinyal | Gate | Alasan |
+|---|---|---|---|---|
+| `reports/smoke_15m.json` | SYNTHETIC | EMA-cross bawaan | **PASSED_SYNTHETIC_SMOKE** | — |
+| `reports/audit_real_15m.json` | GC=F 15m asli 60 hari (4.452 bar) | EMA-cross bawaan | **FAILED** | MC P95 DD 25.88% > 18% |
+| `reports/audit_real_15m_bot.json` | GC=F 15m asli 60 hari | **adapter bot.py SCALPING (th=74)** | **FAILED** | OOS expectancy −1.022R ≤ 0.05R |
+
+Detail jalur bot.py pada data asli: IS 42 trade (exp +0.043R, PF 1.07),
+OOS **2 trade** (exp −1.022R) → `PRELIMINER`; WF 52 fold, hanya 12% positif;
+MC P95 DD 11.96%, ruin 0%; causality mutation-check **LULUS**; stress 2x biaya
+konsisten memperburuk (−204.49 → −208.99 USD).
+
+**Interpretasi jujur:** harness ini sengaja menyederhanakan (tanpa filter
+sesi/news/termal/hibernasi bot, max-hold 24 bar, exit SL/TP/time saja) — jadi
+bukan vonis atas bot live yang berjalan dengan semua filter itu. Tetapi sebagai
+gate produksi: **belum ada dasar untuk klaim "PASSED"** pada strategi apapun
+di repo ini dengan data 60 hari. Sampel OOS memadai (≥30 trade OOS) belum
+tercapai — itu keputusan/kebutuhan berikutnya: data lebih panjang.
