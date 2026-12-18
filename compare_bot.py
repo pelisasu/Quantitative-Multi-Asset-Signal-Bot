@@ -470,19 +470,25 @@ def resolve_outcomes(conn: sqlite3.Connection, df15: Optional[pd.DataFrame],
         "SELECT id, mode, entry, sl, tp, created_utc, direction, atr "
         "FROM signals WHERE status='OPEN'").fetchall()
     for sid, mode, entry, sl, tp, created, direction, atr_entry in rows:
-        if mode == "SWING2":
-            if df1h is None:
-                continue
-            h4 = _h4_frame(df1h)
-            mf2, ms2 = _macd_lines(h4["c"])
+        if mode in ("SWING2", "INTRADAY2"):
+            if mode == "SWING2":
+                if df1h is None:
+                    continue
+                bars2 = _h4_frame(df1h)
+                mf2, ms2 = _macd_lines(bars2["c"])
+            else:
+                if df15 is None:
+                    continue
+                bars2 = df15
+                mf2, ms2 = _macd_lines_dm2(bars2["c"])
             start = pd.Timestamp(created.replace("Z", "+00:00"))
-            after2 = h4[h4.index > start]
+            after2 = bars2[bars2.index > start]
             is_buy = direction == "BUY"
             risk = float(atr_entry) if atr_entry and atr_entry > 0 else 0.0
             for k, (ts, bar) in enumerate(after2.iterrows()):
                 if k == 0:
                     continue
-                j = h4.index.get_loc(ts)
+                j = bars2.index.get_loc(ts)
                 rev = (float(mf2.iloc[j]) < float(ms2.iloc[j])
                        and float(mf2.iloc[j - 1]) >= float(ms2.iloc[j - 1])) if is_buy else \
                       (float(mf2.iloc[j]) > float(ms2.iloc[j])
@@ -645,6 +651,64 @@ def _macd_lines(c: pd.Series) -> Tuple[pd.Series, pd.Series]:
     return mf, ms
 
 
+# ============================ MESIN 5: DUAL MACD M15 (RN-062) ============================
+# Hasil racik grid 32 kombinasi IS/OOS (RN-062): resep intraday terkuat yang
+# positif di DUA-duanya: fast (8,21), slow (19,39) — IS +7.0R PF 1.57,
+# OOS +9.2R PF 2.18 (n 13/11). Slow lebih lambat memangkas whipsaw.
+# Versi murni sama dgn SWING2: tanpa SL/TP, keluar saat cross balik;
+# 1R = 1×ATR M15 di entry. Eksperimen A/B, tanpa uang nyata.
+DM2_FAST = (8, 21)
+DM2_SLOW = (19, 39)
+DM2_COOL_BARS = 3         # bar M15
+DM2_MIN_SPREAD = 0.08     # |fast-slow|/ATR14
+
+
+def _macd_lines_dm2(c: pd.Series) -> Tuple[pd.Series, pd.Series]:
+    mf = c.ewm(span=DM2_FAST[0], adjust=False).mean() - c.ewm(span=DM2_FAST[1], adjust=False).mean()
+    ms = c.ewm(span=DM2_SLOW[0], adjust=False).mean() - c.ewm(span=DM2_SLOW[1], adjust=False).mean()
+    return mf, ms
+
+
+def engine_dual_macd_m15(df15: pd.DataFrame, conn: Optional[sqlite3.Connection] = None,
+                         now: Optional[datetime] = None) -> Tuple[Optional[Dict[str, Any]], str]:
+    """Dual MACD M15 versi murni (RN-062): cross garis (8,21) vs (19,39) di
+    close M15, tanpa SL/TP — keluar saat cross balik (resolve_outcomes).
+    Filter: cooldown 3 bar-M15, chop |f-s|/ATR<0.08, re-entry searah diblok."""
+    if df15 is None or len(df15) < 120:
+        return None, f"bar M15 kurang ({0 if df15 is None else len(df15)})"
+    mf, ms = _macd_lines_dm2(df15["c"])
+    a = atr_series(df15, 14)
+    i = len(df15) - 1
+    pf, ps = float(mf.iloc[i - 1]), float(ms.iloc[i - 1])
+    cf, cs = float(mf.iloc[i]), float(ms.iloc[i])
+    bull = pf <= ps and cf > cs
+    bear = pf >= ps and cf < cs
+    if not (bull or bear):
+        return None, "no crossover"
+    direction = "BUY" if bull else "SELL"
+    av = float(a.iloc[i]) if not np.isnan(a.iloc[i]) else 0.0
+    if av <= 0:
+        return None, "atr tidak valid"
+    if conn is not None and now is not None:
+        last = conn.execute(
+            "SELECT created_utc, direction FROM signals WHERE mode='INTRADAY2' "
+            "ORDER BY id DESC LIMIT 1").fetchone()
+        if last:
+            lt = datetime.fromisoformat(last[0].replace("Z", "+00:00"))
+            bars_since = (now - lt).total_seconds() / (15 * 60.0)
+            if bars_since < DM2_COOL_BARS:
+                return None, f"cooldown ({bars_since:.1f} M15 bar)"
+            if last[1] == direction:
+                return None, "re-entry searah diblok (max_reentries=1)"
+    if abs(cf - cs) / av < DM2_MIN_SPREAD:
+        return None, f"overlapping chop (ratio={abs(cf - cs) / av:.3f})"
+    close = float(df15["c"].iloc[i])
+    return _sig("INTRADAY2", direction, close, 0.0, 0.0, av,
+                f"dual-macd M15 cross {'bull' if bull else 'bear'}, "
+                f"spread={abs(cf - cs) / av:.2f} ATR, tanpa SL/TP "
+                f"(keluar saat cross balik; 1R={av:.2f})"), "ok"
+
+
 def engine_dual_macd(df1h: pd.DataFrame, conn: Optional[sqlite3.Connection] = None,
                      now: Optional[datetime] = None) -> Tuple[Optional[Dict[str, Any]], str]:
     """Crossover garis MACD cepat (8,21) vs lambat (12,26) pada H4 close.
@@ -692,12 +756,13 @@ def engine_dual_macd(df1h: pd.DataFrame, conn: Optional[sqlite3.Connection] = No
 
 def fmt_signal(s: Dict[str, Any], sid: int) -> str:
     arrow = "🟢" if s["direction"] == "BUY" else "🔴"
-    if s["mode"] == "SWING2":
+    if s["mode"] in ("SWING2", "INTRADAY2"):
+        tf = "H4" if s["mode"] == "SWING2" else "M15"
         return (
-            f"🔵 <b>[PEBANDING] XAUUSD SWING2 — {ENGINE_NAMES['SWING2']}</b>\n"
+            f"🔵 <b>[PEBANDING] XAUUSD {s['mode']} — {ENGINE_NAMES[s['mode']]}</b>\n"
             f"{arrow} Arah: <b>{s['direction']}</b> (sinyal #{sid})\n"
-            f"Entry: {s['entry']:.2f} | <b>Tanpa SL/TP</b> — keluar saat cross balik MACD\n"
-            f"Satuan risiko: 1R = 1×ATR H4 ({s['atr']:.2f}) | Kerugian tak terbatas sampai exit\n"
+            f"Entry: {s['entry']:.2f} | <b>Tanpa SL/TP</b> — keluar saat cross balik MACD ({tf})\n"
+            f"Satuan risiko: 1R = 1×ATR {tf} ({s['atr']:.2f}) | Kerugian tak terbatas sampai exit\n"
             f"Alasan: {s['reason']}\n"
             f"⚡ A/B vs bot utama — eksperimen, tanpa uang nyata."
         )
@@ -716,6 +781,7 @@ ENGINE_NAMES = {
     "INTRADAY": "Breakout Sesi London→NY",
     "SWING": "Turtle Donchian 55/20",
     "SWING2": "Dual MACD H4 (eksperimen RN-060)",
+    "INTRADAY2": "Dual MACD M15 8,21/19,39 (eksperimen RN-062)",
 }
 
 
@@ -773,7 +839,7 @@ def run_live() -> None:
     except Exception as exc:
         logging.warning(f"[notify] hasil gagal: {exc}")
     for engine, df in ((engine_meanrev, df15), (engine_session_breakout, df15), (engine_turtle, df1d),
-                       (engine_dual_macd, df1h)):
+                       (engine_dual_macd, df1h), (engine_dual_macd_m15, df15)):
         if engine is engine_session_breakout and not BREAKOUT_ENABLED:
             logging.info("[engine] breakout diparkir (RN-059: PF 0.50 replay 60d)")
             continue
@@ -781,7 +847,7 @@ def run_live() -> None:
             logging.info("[engine] dual-macd skip: data 1h kosong")
             continue
         try:
-            if engine is engine_dual_macd:
+            if engine in (engine_dual_macd, engine_dual_macd_m15):
                 sig, why = engine(df, conn, now)
             else:
                 sig, why = engine(df)
@@ -898,6 +964,17 @@ def run_selftest() -> int:
     results.append(("dual-macd H4 terpicu BUY, murni tanpa SL/TP (RN-061)",
                     sig5 is not None and sig5["direction"] == "BUY"
                     and sig5["sl"] == 0.0 and sig5["tp"] == 0.0 and sig5["atr"] > 0))
+
+    idx_m = pd.date_range("2026-12-14", periods=600, freq="15min", tz="UTC")
+    base_m = [3600.0] * 597 + [3597.0, 3599.0, 3605.0]
+    df_m = pd.DataFrame({
+        "o": [b - 0.5 for b in base_m], "h": [b + 1.0 for b in base_m],
+        "l": [b - 1.0 for b in base_m], "c": base_m,
+    }, index=idx_m)
+    sig6, why6 = engine_dual_macd_m15(df_m)
+    results.append(("dual-macd M15 (8,21/19,39) terpicu BUY, tanpa SL/TP (RN-062)",
+                    sig6 is not None and sig6["direction"] == "BUY"
+                    and sig6["sl"] == 0.0 and sig6["tp"] == 0.0 and sig6["atr"] > 0))
 
     conn = sqlite3.connect(":memory:")
     conn.execute("CREATE TABLE signals(id INTEGER PRIMARY KEY AUTOINCREMENT, created_utc TEXT,"

@@ -255,3 +255,40 @@ class TestRN060DualMacd(unittest.TestCase):
         self.assertIn("SWING2", cb.ENGINE_NAMES)
         import inspect
         self.assertIn("df1h", str(inspect.signature(cb.resolve_outcomes)))
+
+
+class TestRN062DualMacdM15(unittest.TestCase):
+    """RN-062: hasil racik grid IS/OOS — resep intraday terkuat yang positif
+    di dua-duanya: fast (8,21), slow (19,39) — IS +7.0R PF 1.57, OOS +9.2R
+    PF 2.18 (n 13/11). Mesin INTRADAY2, versi murni tanpa SL/TP."""
+
+    def test_engine_fires_buy_pure(self):
+        idx = pd.date_range("2026-12-14", periods=600, freq="15min", tz="UTC")
+        base = [3600.0] * 597 + [3597.0, 3599.0, 3605.0]
+        df = pd.DataFrame({
+            "o": [b - 0.5 for b in base], "h": [b + 1.0 for b in base],
+            "l": [b - 1.0 for b in base], "c": base,
+        }, index=idx)
+        sig, why = cb.engine_dual_macd_m15(df)
+        self.assertIsNotNone(sig, f"harus terpicu: {why}")
+        self.assertEqual(sig["mode"], "INTRADAY2")
+        self.assertEqual(sig["direction"], "BUY")
+        self.assertEqual(sig["sl"], 0.0)
+        self.assertEqual(sig["tp"], 0.0)
+        self.assertGreater(sig["atr"], 0.0)
+
+    def test_engine_silent_without_crossover(self):
+        idx = pd.date_range("2026-12-14", periods=600, freq="15min", tz="UTC")
+        base = [3600.0] * 600
+        df = pd.DataFrame({
+            "o": [b - 0.5 for b in base], "h": [b + 1.0 for b in base],
+            "l": [b - 1.0 for b in base], "c": base,
+        }, index=idx)
+        sig, why = cb.engine_dual_macd_m15(df)
+        self.assertIsNone(sig)
+        self.assertIn("crossover", why)
+
+    def test_recipe_and_names(self):
+        self.assertEqual(cb.DM2_FAST, (8, 21))
+        self.assertEqual(cb.DM2_SLOW, (19, 39))
+        self.assertIn("INTRADAY2", cb.ENGINE_NAMES)

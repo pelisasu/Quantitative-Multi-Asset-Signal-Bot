@@ -2137,3 +2137,29 @@ entry); notifikasi Telegram berlabel "Tanpa SL/TP — kerugian tak terbatas
 sampai exit". Peringatan jujur yang menyertai: tanpa SL, satu OP bisa
 rugi jauh melebihi 1R (worst replay −10.26R di M5, −4.86R di H4) — mesin
 ini tetap HANYA di bot pembanding A/B tanpa uang nyata.
+
+## RN-062 (2026-12-18) — hasil racik parameter Dual MACD (grid IS/OOS) + mesin INTRADAY2
+
+**Permintaan pemilik:** racik angka MACD terbaik utk scalping, intraday,
+swing — dari rumus persilangan 2 MACD versi murni. Disiplin: grid 32
+kombinasi (8 fast × 4 slow), CARI di IS 70% pertama, UJI jujur di OOS 30%
+terakhir. Aturan sama dgn RN-061: exit hanya cross balik, 1R = ATR entry.
+
+**Hasil racik (kandidat = positif di IS DAN OOS):**
+| Mode | Resep terpilih | IS | OOS | Catatan |
+|---|---|---|---|---|
+| swing H4 | **(8,21)/(12,26) preset** | +20.2R PF 3.95 | +7.9R PF 2.50 | preset pemilik SUDAH optimal — tidak diubah |
+| intraday M15 | **(8,21)/(19,39)** | +7.0R PF 1.57 | +9.2R PF 2.18 | kandidat terkuat → dipasang INTRADAY2 |
+| scalping M5 | (6,17)/(10,30) | +13.1R PF 1.49 | +11.1R PF 2.55 | kandidat di atas kertas; TIDAK dipasang (worst −10R tanpa SL, M1 tak tersedia live) |
+
+**Pola struktural:** slow MACD lebih lambat (19,39 / 10,30) memangkas
+whipsaw; fast (8,21) menang di semua mode.
+
+**Yang dipasang:** `engine_dual_macd_m15` (mode INTRADAY2, resep 8,21/19,39,
+murni tanpa SL/TP, cooldown 3 bar-M15, chop 0.08, re-entry diblok) —
+resolve pada bar M15 via cross balik, R = PnL/ATR entry. Eksperimen A/B,
+tanpa uang nyata; dinilai ulang n≥20.
+
+**Kejujuran:** jendela OOS M5/M15 (27 Nov–18 Des) = fase tren turun yang
+ramah momentum — resep ini kandidat terbaik yg bisa dibuktikan data saat
+ini, bukan jaminan. Hakim final = sampel live.
