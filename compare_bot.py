@@ -80,6 +80,7 @@ DIGEST_UTC_HOUR = 21
 # Adopsi hanya bila n>=20 DAN ΣR varian > ΣR live pada set sinyal yang sama.
 SHADOW_STRATEGY = "tslope"
 SHADOW_V22 = "v22gates"   # RN-065: 2 gerbang terbaik Pine v2.2 pemilik
+SHADOW_WIB = "wibsess"    # RN-066: gerbang sesi WIB 13:30-23:30 (Pine v2.3)
 SHADOW_SMA_WIN = 48
 SHADOW_SLOPE_LOOKBACK = 8
 SHADOW_SLOPE_MIN_ATR = 0.10
@@ -457,7 +458,7 @@ def insert_shadow_v22(conn: sqlite3.Connection, live_id: int, s: Dict[str, Any],
     (Pine v2.2: H4 standalone). Non-fatal dari sisi pemanggil."""
     mode = s["mode"]
     reasons: List[str] = []
-    fast = DM3_FAST if mode == "SCALPING2" else DM2_FAST
+    fast = {("SCALPING2"): DM3_FAST, ("SCALPING2F"): DMF_FAST}.get(mode, DM2_FAST)
     if df_own is not None and len(df_own) >= 30:
         n_chop = _v22_chop_count(df_own["c"], fast)
         if n_chop >= 3:
@@ -465,7 +466,7 @@ def insert_shadow_v22(conn: sqlite3.Connection, live_id: int, s: Dict[str, Any],
     else:
         reasons.append("data-own-kurang")
     if df_htf is not None and len(df_htf) >= 40:
-        slow = (12, 26) if mode == "SCALPING2" else (19, 39)
+        slow = {"SCALPING2": (12, 26), "SCALPING2F": (13, 34)}.get(mode, (19, 39))
         health = _v22_htf_health(df_htf, slow)
         want = 1 if s["direction"] == "BUY" else -1
         if health != 0 and health != want:
@@ -483,6 +484,31 @@ def insert_shadow_v22(conn: sqlite3.Connection, live_id: int, s: Dict[str, Any],
     logging.info(f"[shadow] {SHADOW_V22} live=#{live_id} {mode} {s['direction']} "
                  f"aligned={aligned} ({'; '.join(reasons) if reasons else 'lolos'})")
     return aligned, ("; ".join(reasons) if reasons else "lolos")
+
+
+def insert_shadow_wib(conn: sqlite3.Connection, live_id: int, s: Dict[str, Any],
+                      now: datetime) -> Tuple[int, str]:
+    """RN-066: varian bayangan 'wibsess' — gerbang sesi WIB 13:30-23:30
+    (Pine v2.3 pemilik, input.session "1330-2330" Asia/Jakarta). aligned=1
+    hanya bila sinyal lahir di dalam sesi aktif; di luar sesi = skip.
+    Posisi tetap dikelola 24 jam (sesuai v2.3). Waktu acuan = waktu sinyal
+    live tercatat (bar close)."""
+    wib = now.astimezone(timezone(timedelta(hours=7)))
+    minutes = wib.hour * 60 + wib.minute
+    in_sess = (13 * 60 + 30) <= minutes < (23 * 60 + 30)
+    aligned = 1 if in_sess else 0
+    conn.execute(
+        "INSERT OR IGNORE INTO shadow_signals(live_id, created_utc, strategy,"
+        " mode, direction, entry, sl, tp, aligned) VALUES(?,?,?,?,?,?,?,?,?)",
+        (
+            live_id, now.strftime("%Y-%m-%dT%H:%M:%SZ"), SHADOW_WIB,
+            s["mode"], s["direction"], s["entry"], s["sl"], s["tp"], aligned,
+        ),
+    )
+    conn.commit()
+    logging.info(f"[shadow] {SHADOW_WIB} live=#{live_id} {s['mode']} "
+                 f"{s['direction']} aligned={aligned} (wib={wib.strftime('%H:%M')})")
+    return aligned, ("dalam sesi" if in_sess else "luar sesi")
 
 
 def _close_shadow(conn: sqlite3.Connection, live_id: int, r: float, ts) -> None:
@@ -541,17 +567,18 @@ def resolve_outcomes(conn: sqlite3.Connection, df15: Optional[pd.DataFrame],
         "SELECT id, mode, entry, sl, tp, created_utc, direction, atr "
         "FROM signals WHERE status='OPEN'").fetchall()
     for sid, mode, entry, sl, tp, created, direction, atr_entry in rows:
-        if mode in ("SWING2", "INTRADAY2", "SCALPING2"):
+        if mode in ("SWING2", "INTRADAY2", "SCALPING2", "SCALPING2F"):
             if mode == "SWING2":
                 if df1h is None:
                     continue
                 bars2 = _h4_frame(df1h)
                 mf2, ms2 = _macd_lines(bars2["c"])
-            elif mode == "SCALPING2":
+            elif mode in ("SCALPING2", "SCALPING2F"):
                 if df5 is None:
                     continue
                 bars2 = df5
-                mf2, ms2 = _macd_lines_dm3(bars2["c"])
+                mf2, ms2 = (_macd_lines_dm3 if mode == "SCALPING2"
+                            else _macd_lines_fib)(bars2["c"])
             else:
                 if df15 is None:
                     continue
@@ -855,6 +882,70 @@ def engine_dual_macd_m5(df5: pd.DataFrame, conn: Optional[sqlite3.Connection] = 
                 f"(keluar saat cross balik; 1R={av:.2f})"), "ok"
 
 
+# ==================== MESIN 7: DUAL MACD M5 FIB (RN-066) ====================
+# Preset "Fibonacci Gold" Pine v2.3 pemilik: fast (5,13,5), slow (13,34,8).
+# Aturan MURNI sama persis dgn SCALPING2 (tanpa SL/TP, exit cross balik,
+# 1R = ATR M5) — tujuannya ADU LANGSUNG Appel vs Fib pada data & aturan
+# identik; sampel live yang memutuskan. Catatan jujur replay 60d GC=F 5m
+# (13.417 bar, sebelum dipasang): Fib n=91 WR 66% ΣR +88.92R PF 2.11 —
+# tapi worst −18.58R (satu posisi tanpa-SL lawan tren panjang); Appel
+# n=72 WR 49% ΣR +32.92R PF 1.48 worst −4.75R. EKSPERIMEN A/B.
+DMF_FAST = (5, 13)
+DMF_SLOW = (13, 34)
+DMF_COOL_BARS = 6         # bar M5 (= 30 menit)
+DMF_MIN_SPREAD = 0.10     # |fast-slow|/ATR14
+
+
+def _macd_lines_fib(c: pd.Series) -> Tuple[pd.Series, pd.Series]:
+    mf = c.ewm(span=DMF_FAST[0], adjust=False).mean() - c.ewm(span=DMF_FAST[1], adjust=False).mean()
+    ms = c.ewm(span=DMF_SLOW[0], adjust=False).mean() - c.ewm(span=DMF_SLOW[1], adjust=False).mean()
+    return mf, ms
+
+
+def engine_dual_macd_m5_fib(df5: pd.DataFrame, conn: Optional[sqlite3.Connection] = None,
+                            now: Optional[datetime] = None) -> Tuple[Optional[Dict[str, Any]], str]:
+    """Dual MACD M5 preset Fibonacci Gold (RN-066): cross garis (5,13) vs
+    (13,34) di close M5, tanpa SL/TP — keluar saat cross balik. Filter:
+    cooldown 6 bar-M5, chop |f-s|/ATR<0.10, re-entry searah diblok."""
+    if df5 is None or len(df5) < 120:
+        return None, f"bar M5 kurang ({0 if df5 is None else len(df5)})"
+    mf, ms = _macd_lines_fib(df5["c"])
+    a = atr_series(df5, 14)
+    i_last = len(df5) - 1
+    found = _scan_recent_cross(mf, ms, i_last - DM_CROSS_LOOKBACK + 1, i_last)
+    cf, cs = float(mf.iloc[i_last]), float(ms.iloc[i_last])
+    if not found:
+        return None, f"no crossover (f-s={cf - cs:+.3f})"
+    i, bull = found
+    direction = "BUY" if bull else "SELL"
+    av = float(a.iloc[i]) if not np.isnan(a.iloc[i]) else 0.0
+    if av <= 0:
+        return None, "atr tidak valid"
+    bar_ts = df5.index[i].isoformat()
+    if _bar_already_signaled(conn, "SCALPING2F", bar_ts):
+        return None, f"sudah disinyal (dedup bar {bar_ts})"
+    if conn is not None and now is not None:
+        last = conn.execute(
+            "SELECT created_utc, direction FROM signals WHERE mode='SCALPING2F' "
+            "ORDER BY id DESC LIMIT 1").fetchone()
+        if last:
+            lt = datetime.fromisoformat(last[0].replace("Z", "+00:00"))
+            bars_since = (now - lt).total_seconds() / (5 * 60.0)
+            if bars_since < DMF_COOL_BARS:
+                return None, f"cooldown ({bars_since:.1f} M5 bar)"
+            if last[1] == direction:
+                return None, "re-entry searah diblok (max_reentries=1)"
+    spread_now = abs(float(mf.iloc[i]) - float(ms.iloc[i]))
+    if spread_now / av < DMF_MIN_SPREAD:
+        return None, f"overlapping chop (ratio={spread_now / av:.3f})"
+    _mark_bar_signaled(conn, "SCALPING2F", bar_ts)
+    close = float(df5["c"].iloc[i])
+    return _sig("SCALPING2F", direction, close, 0.0, 0.0, av,
+                f"dual-macd M5 FIB cross {'bull' if bull else 'bear'}, "
+                f"spread={abs(cf - cs) / av:.2f} ATR, tanpa SL/TP "
+                f"(keluar saat cross balik; 1R={av:.2f})"), "ok"
+
+
 DM_CROSS_LOOKBACK = 4     # bar tertutup terakhir yang discan (RN-063)
 
 
@@ -939,8 +1030,9 @@ def engine_dual_macd(df1h: pd.DataFrame, conn: Optional[sqlite3.Connection] = No
 
 def fmt_signal(s: Dict[str, Any], sid: int) -> str:
     arrow = "🟢" if s["direction"] == "BUY" else "🔴"
-    if s["mode"] in ("SWING2", "INTRADAY2", "SCALPING2"):
-        tf = {"SWING2": "H4", "INTRADAY2": "M15", "SCALPING2": "M5"}[s["mode"]]
+    if s["mode"] in ("SWING2", "INTRADAY2", "SCALPING2", "SCALPING2F"):
+        tf = {"SWING2": "H4", "INTRADAY2": "M15", "SCALPING2": "M5",
+              "SCALPING2F": "M5"}[s["mode"]]
         return (
             f"🔵 <b>[PEBANDING] XAUUSD {s['mode']} — {ENGINE_NAMES[s['mode']]}</b>\n"
             f"{arrow} Arah: <b>{s['direction']}</b> (sinyal #{sid})\n"
@@ -966,6 +1058,7 @@ ENGINE_NAMES = {
     "SWING2": "Dual MACD H4 (eksperimen RN-060)",
     "INTRADAY2": "Dual MACD M15 8,21/19,39 (eksperimen RN-062)",
     "SCALPING2": "Dual MACD M5 6,17/12,26 (eksperimen RN-064)",
+    "SCALPING2F": "Dual MACD M5 FIB 5,13/13,34 (eksperimen RN-066)",
 }
 
 
@@ -1026,18 +1119,19 @@ def run_live() -> None:
         logging.warning(f"[notify] hasil gagal: {exc}")
     for engine, df in ((engine_meanrev, df15), (engine_session_breakout, df15), (engine_turtle, df1d),
                        (engine_dual_macd, df1h), (engine_dual_macd_m15, df15),
-                       (engine_dual_macd_m5, df5)):
+                       (engine_dual_macd_m5, df5), (engine_dual_macd_m5_fib, df5)):
         if engine is engine_session_breakout and not BREAKOUT_ENABLED:
             logging.info("[engine] breakout diparkir (RN-059: PF 0.50 replay 60d)")
             continue
         if engine is engine_dual_macd and df is None:
             logging.info("[engine] dual-macd skip: data 1h kosong")
             continue
-        if engine is engine_dual_macd_m5 and df is None:
+        if engine in (engine_dual_macd_m5, engine_dual_macd_m5_fib) and df is None:
             logging.info("[engine] dual-macd-m5 skip: data 5m kosong")
             continue
         try:
-            if engine in (engine_dual_macd, engine_dual_macd_m15, engine_dual_macd_m5):
+            if engine in (engine_dual_macd, engine_dual_macd_m15, engine_dual_macd_m5,
+                          engine_dual_macd_m5_fib):
                 sig, why = engine(df, conn, now)
             else:
                 sig, why = engine(df)
@@ -1061,13 +1155,17 @@ def run_live() -> None:
             insert_shadow(conn, sid, sig, df, now)
         except Exception as exc:
             logging.warning(f"[shadow] gagal catat varian (non-fatal): {exc}")
-        if sig["mode"] in ("SCALPING2", "INTRADAY2"):
+        if sig["mode"] in ("SCALPING2", "INTRADAY2", "SCALPING2F"):
             try:
-                own = df5 if sig["mode"] == "SCALPING2" else df15
-                htf = df15 if sig["mode"] == "SCALPING2" else df1h
+                own = df5 if sig["mode"] in ("SCALPING2", "SCALPING2F") else df15
+                htf = df15 if sig["mode"] in ("SCALPING2", "SCALPING2F") else df1h
                 insert_shadow_v22(conn, sid, sig, own, htf, now)
             except Exception as exc:
                 logging.warning(f"[shadow-v22] gagal catat varian (non-fatal): {exc}")
+            try:
+                insert_shadow_wib(conn, sid, sig, now)
+            except Exception as exc:
+                logging.warning(f"[shadow-wib] gagal catat varian (non-fatal): {exc}")
         send_telegram(fmt_signal(sig, sid))
         logging.info(f"[signal] #{sid} {sig['mode']} {sig['direction']} ({why2})")
     if now.hour == DIGEST_UTC_HOUR and now.minute < 15:

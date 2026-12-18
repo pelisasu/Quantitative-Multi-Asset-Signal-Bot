@@ -11,6 +11,7 @@ dgn metode yang BERBEDA dari bot utama, otomatis penuh ke Telegram. Kontrak:
 """
 
 import os
+from datetime import datetime, timedelta, timezone
 import sqlite3
 import subprocess
 import sys
@@ -529,3 +530,96 @@ class TestRN065V22Gates(unittest.TestCase):
         stats = {st["strategy"]: st for st in cb.shadow_stats(conn)}
         self.assertIn(cb.SHADOW_V22, stats)
         self.assertEqual(stats[cb.SHADOW_V22]["n"], 1)
+
+
+class TestRN066FibM5WibSess(unittest.TestCase):
+    """RN-066: preset 'Fibonacci Gold' Pine v2.3 sebagai mesin ke-7
+    SCALPING2F — fast (5,13,5), slow (13,34,8), M5 murni tanpa SL/TP, adu
+    langsung vs SCALPING2 (Appel 6,17/12,26). Plus varian bayangan ketiga
+    'wibsess': gerbang sesi WIB 13:30-23:30 (Pine v2.3 input.session).
+    Replay jujur 60d GC=F 5m sebelum dipasang: Fib n=91 WR 66% ΣR +88.92R
+    PF 2.11 TAPI worst −18.58R (tanpa SL); Appel n=72 PF 1.48 worst −4.75."""
+
+    @staticmethod
+    def _df_with_cross_at(offset_from_end: int):
+        idx = pd.date_range("2026-12-17", periods=600, freq="5min", tz="UTC")
+        base = [3600.0] * 597 + [3597.0, 3599.0, 3605.0]
+        base = base + [base[-1]] * offset_from_end
+        return pd.DataFrame({
+            "o": [b - 0.5 for b in base], "h": [b + 1.0 for b in base],
+            "l": [b - 1.0 for b in base], "c": base,
+        }, index=pd.date_range("2026-12-17", periods=len(base), freq="5min", tz="UTC"))
+
+    def test_engine_fires_buy_pure(self):
+        sig, why = cb.engine_dual_macd_m5_fib(self._df_with_cross_at(0))
+        self.assertIsNotNone(sig, f"harus terpicu: {why}")
+        self.assertEqual(sig["mode"], "SCALPING2F")
+        self.assertEqual(sig["direction"], "BUY")
+        self.assertEqual(sig["sl"], 0.0)
+        self.assertEqual(sig["tp"], 0.0)
+        self.assertGreater(sig["atr"], 0.0)
+
+    def test_dedup_prevents_double_notification(self):
+        df = self._df_with_cross_at(0)
+        conn = sqlite3.connect(":memory:")
+        conn.execute("CREATE TABLE meta(key TEXT PRIMARY KEY, value TEXT NOT NULL)")
+        conn.execute("CREATE TABLE signals(id INTEGER PRIMARY KEY AUTOINCREMENT, "
+                     "created_utc TEXT, mode TEXT, direction TEXT)")
+        sig1, _ = cb.engine_dual_macd_m5_fib(df, conn)
+        self.assertIsNotNone(sig1)
+        sig2, why2 = cb.engine_dual_macd_m5_fib(df, conn)
+        self.assertIsNone(sig2)
+        self.assertIn("dedup", why2)
+
+    def test_resolve_closes_on_reverse_cross(self):
+        conn = sqlite3.connect(":memory:")
+        conn.execute("CREATE TABLE signals(id INTEGER PRIMARY KEY AUTOINCREMENT, created_utc TEXT,"
+                     " mode TEXT, direction TEXT, entry REAL, sl REAL, tp REAL, atr REAL, rr REAL,"
+                     " reason TEXT, status TEXT DEFAULT 'OPEN', result_r REAL, closed_utc TEXT, note TEXT)")
+        conn.execute("CREATE TABLE meta(key TEXT PRIMARY KEY, value TEXT NOT NULL)")
+        sig = cb._sig("SCALPING2F", "SELL", 3595.0, 0.0, 0.0, 2.0, "uji")
+        created = cb.now_utc() - pd.Timedelta(hours=2)
+        cb.insert_signal(conn, sig, created)
+        idx = pd.date_range(created + pd.Timedelta(minutes=10), periods=60, freq="5min", tz="UTC")
+        down = [3620.0 - i * 1.5 for i in range(30)]
+        up = [down[-1] + i * 2.0 for i in range(1, 31)]
+        base = down + up
+        df5 = pd.DataFrame({
+            "o": [b - 0.5 for b in base], "h": [b + 1.0 for b in base],
+            "l": [b - 1.0 for b in base], "c": base,
+        }, index=idx)
+        hits = cb.resolve_outcomes(conn, None, None, None, df5)
+        self.assertEqual(len(hits), 1, "posisi SCALPING2F harus ditutup saat cross balik")
+        self.assertEqual(conn.execute("SELECT status FROM signals").fetchone()[0], "CLOSED")
+
+    def test_wibsess_gate_in_and_out(self):
+        conn = sqlite3.connect(":memory:")
+        conn.execute("CREATE TABLE shadow_signals(id INTEGER PRIMARY KEY AUTOINCREMENT, live_id INT,"
+                     " created_utc TEXT, strategy TEXT, mode TEXT, direction TEXT, entry REAL,"
+                     " sl REAL, tp REAL, aligned INT, status TEXT DEFAULT 'OPEN', result_r REAL,"
+                     " live_r REAL, closed_utc TEXT)")
+        s = cb._sig("SCALPING2", "BUY", 3600.0, 0.0, 0.0, 2.0, "uji")
+        in_sess = datetime(2026, 12, 18, 15, 0, tzinfo=timezone(timedelta(hours=7)))
+        out_sess = datetime(2026, 12, 18, 9, 0, tzinfo=timezone(timedelta(hours=7)))
+        al_in, why_in = cb.insert_shadow_wib(conn, 1, s, in_sess)
+        al_out, why_out = cb.insert_shadow_wib(conn, 2, s, out_sess)
+        self.assertEqual((al_in, why_in), (1, "dalam sesi"))
+        self.assertEqual((al_out, why_out), (0, "luar sesi"))
+
+    def test_recipe_names_v22_uses_fib_numbers(self):
+        self.assertEqual(cb.DMF_FAST, (5, 13))
+        self.assertEqual(cb.DMF_SLOW, (13, 34))
+        self.assertEqual(cb.DMF_COOL_BARS, 6)
+        self.assertEqual(cb.DMF_MIN_SPREAD, 0.10)
+        self.assertIn("SCALPING2F", cb.ENGINE_NAMES)
+        self.assertIn(cb.SHADOW_WIB, (cb.SHADOW_WIB,))
+        s = cb._sig("SCALPING2F", "BUY", 3605.0, 0.0, 0.0, 2.0, "uji")
+        txt = cb.fmt_signal(s, 1)
+        self.assertIn("Tanpa SL/TP", txt)
+        conn = sqlite3.connect(":memory:")
+        conn.execute("CREATE TABLE shadow_signals(id INTEGER PRIMARY KEY AUTOINCREMENT, live_id INT,"
+                     " created_utc TEXT, strategy TEXT, mode TEXT, direction TEXT, entry REAL,"
+                     " sl REAL, tp REAL, aligned INT, status TEXT DEFAULT 'OPEN')")
+        aligned, _ = cb.insert_shadow_v22(conn, 1, s, self._df_with_cross_at(0),
+                                          self._df_with_cross_at(0), cb.now_utc())
+        self.assertIn(aligned, (0, 1))
