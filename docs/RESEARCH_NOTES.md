@@ -2252,3 +2252,42 @@ ifikasi bot pembanding yang tidak menyentuh uang nyata).
 HTF bear memveto BUY, tren bersih lolos dua gerbang, `_close_shadow` menutup
 ua varian sekaligus dgn R benar, shadow_stats memuat v22gates. Full suite:
 550 passed. Self-test: LULUS.
+
+## RN-066 (2026-12-18) — SCALPING2F (preset "Fibonacci Gold" Pine v2.3) + gerbang bayangan "wibsess"
+
+**Konteks:** pemilik membagikan Pine v2.3 "XAUUSD Tuned" (v2.2 + preset MACD
+Fibonacci, filter sesi WIB 13:30–23:30, tuning SL gold). Bagian SL/skor/
+divergence kembali ditolak (alasan RN-065). Dua hal baru diuji dgn replay
+nyata SEBELUM dipasang (GC=F 5m, 60 hari, 13.417 bar, aturan murni tanpa
+SL/TP, aturan identik antar preset):
+
+| Varian | n | WR | ΣR | PF | worst |
+|---|---|---|---|---|---|
+| Appel (6,17)/(12,26) — terpasang | 72 | 49% | +32.92R | 1.48 | −4.75R |
+| Appel + sesi WIB | 41 | 44% | +13.86R | 1.30 | −4.75R |
+| Fib (5,13)/(13,34) | 91 | 66% | +88.92R | 2.11 | −18.58R |
+| Fib + sesi WIB | 35 | 66% | +42.99R | 2.43 | −11.08R |
+
+**Bacaan jujur:** Fib menonjol (PF 2.11 vs 1.48) TAPI worst −18.58R — satu
+posisi tanpa-SL lawan tren panjang menghapus hasil berminggu-minggu; itu
+wajah asli strategi tanpa SL. Sesi WIB: efek campuran (Appel turun, Fib
+naik), n kecil — belum simpel bisa disimpulkan. Karena itu KEPUTUSAN:
+adu langsung LIVE, bukan memercayai replay.
+
+**Implementasi:**
+1. Mesin ke-7 `SCALPING2F` (`engine_dual_macd_m5_fib`): fast (5,13,5),
+   slow (13,34,8), M5 murni tanpa SL/TP, exit cross balik, 1R = ATR M5,
+   cooldown 6 bar, chop 0.10 ATR, re-entry searah diblok, dedup per-bar.
+   Aturan identik dgn SCALPING2 (Appel) — head-to-head Appel vs Fib pada
+   data & aturan sama; sampel live penentu (n≥20 masing-masing).
+2. Varian bayangan ketiga `wibsess` (`insert_shadow_wib`): gerbang sesi
+   WIB 13:30–23:30 (Asia/Jakarta, input.session v2.3) — aligned=1 hanya
+   bila sinyal lahir dalam sesi; posisi tetap dikelola 24 jam (sesuai
+   v2.3). Dipasang untuk semua sinyal dual-MACD (SCALPING2/INTRADAY2/
+   SCALPING2F) tanpa mengubah sinyal live.
+3. `insert_shadow_v22` mengenali SCALPING2F: chop gate pakai fast Fib
+   (5,13); HTF M5 pakai slow Fib (13,34) sesuai htfSlow Pine v2.3.
+
+**Kontrak:** 5 test baru (TestRN066FibM5WibSess): fire BUY murni, dedup,
+resolve tutup saat cross balik, gerbang WIB dalam/luar sesi, resep+nama+
+notif. Full suite: 555 passed. Self-test: LULUS.
