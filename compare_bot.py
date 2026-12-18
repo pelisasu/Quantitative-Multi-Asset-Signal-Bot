@@ -459,23 +459,29 @@ def shadow_stats(conn: sqlite3.Connection) -> List[Dict[str, Any]]:
 
 def resolve_outcomes(conn: sqlite3.Connection, df15: Optional[pd.DataFrame],
                      df1d: Optional[pd.DataFrame],
-                     df1h: Optional[pd.DataFrame] = None) -> List[Dict[str, Any]]:
+                     df1h: Optional[pd.DataFrame] = None,
+                     df5: Optional[pd.DataFrame] = None) -> List[Dict[str, Any]]:
     """Tutup sinyal OPEN yang SL/TP tersentuh. Aturan jujur-konservatif: bila
     satu bar menyentuh SL dan TP sekaligus, SL dihitung lebih dulu.
     RN-060/061: SWING2 (dual MACD murni) di-resolve pada bar H4 — TANPA SL,
     TANPA TP: keluar HANYA saat cross-balik MACD (klarifikasi pemilik); 1R =
-    1×ATR H4 saat entry (kolom atr)."""
+    1×ATR H4 saat entry (kolom atr). RN-064: SCALPING2 sama, pada bar M5."""
     closed: List[Dict[str, Any]] = []
     rows = conn.execute(
         "SELECT id, mode, entry, sl, tp, created_utc, direction, atr "
         "FROM signals WHERE status='OPEN'").fetchall()
     for sid, mode, entry, sl, tp, created, direction, atr_entry in rows:
-        if mode in ("SWING2", "INTRADAY2"):
+        if mode in ("SWING2", "INTRADAY2", "SCALPING2"):
             if mode == "SWING2":
                 if df1h is None:
                     continue
                 bars2 = _h4_frame(df1h)
                 mf2, ms2 = _macd_lines(bars2["c"])
+            elif mode == "SCALPING2":
+                if df5 is None:
+                    continue
+                bars2 = df5
+                mf2, ms2 = _macd_lines_dm3(bars2["c"])
             else:
                 if df15 is None:
                     continue
@@ -713,6 +719,72 @@ def engine_dual_macd_m15(df15: pd.DataFrame, conn: Optional[sqlite3.Connection] 
                 f"(keluar saat cross balik; 1R={av:.2f})"), "ok"
 
 
+# ==================== MESIN 6: DUAL MACD M5 SCALPING2 (RN-064) ====================
+# Preset pemilik (JSON "M5_balanced", mode scalping): MACD cepat (6,17,5),
+# MACD lambat (12,26,9), min_spread_ratio 0.10, cooldown 6 bar, re-entry
+# searah diblok (max_reentries=1). Versi MURNI: tanpa SL/TP, keluar HANYA
+# saat cross balik; 1R = 1×ATR M5 di entry. Catatan jujur replay 60d GC=F
+# 5m (13.407 bar, sebelum dipasang): n=72, WR 49%, ΣR +32.95R, PF 1.48,
+# worst −4.75R — positif tapi jauh di bawah SWING2 (PF 3.81); karena itu
+# status tetap EKSPERIMEN A/B, bukan rekomendasi uang nyata. Parameter
+# `signal` (5 vs 9) hanya tampilan histogram di MT5 — aturan silang
+# dual_macd_pure memakai garis utama kedua MACD, jadi tidak mengubah sinyal.
+DM3_FAST = (6, 17)
+DM3_SLOW = (12, 26)
+DM3_COOL_BARS = 6         # bar M5 (= 30 menit)
+DM3_MIN_SPREAD = 0.10     # |fast-slow|/ATR14
+
+
+def _macd_lines_dm3(c: pd.Series) -> Tuple[pd.Series, pd.Series]:
+    mf = c.ewm(span=DM3_FAST[0], adjust=False).mean() - c.ewm(span=DM3_FAST[1], adjust=False).mean()
+    ms = c.ewm(span=DM3_SLOW[0], adjust=False).mean() - c.ewm(span=DM3_SLOW[1], adjust=False).mean()
+    return mf, ms
+
+
+def engine_dual_macd_m5(df5: pd.DataFrame, conn: Optional[sqlite3.Connection] = None,
+                        now: Optional[datetime] = None) -> Tuple[Optional[Dict[str, Any]], str]:
+    """Dual MACD M5 versi murni (RN-064): cross garis (6,17) vs (12,26) di
+    close M5, tanpa SL/TP — keluar saat cross balik (resolve_outcomes).
+    Filter: cooldown 6 bar-M5, chop |f-s|/ATR<0.10, re-entry searah diblok."""
+    if df5 is None or len(df5) < 120:
+        return None, f"bar M5 kurang ({0 if df5 is None else len(df5)})"
+    mf, ms = _macd_lines_dm3(df5["c"])
+    a = atr_series(df5, 14)
+    i_last = len(df5) - 1
+    found = _scan_recent_cross(mf, ms, i_last - DM_CROSS_LOOKBACK + 1, i_last)
+    cf, cs = float(mf.iloc[i_last]), float(ms.iloc[i_last])
+    if not found:
+        return None, f"no crossover (f-s={cf - cs:+.3f})"
+    i, bull = found
+    direction = "BUY" if bull else "SELL"
+    av = float(a.iloc[i]) if not np.isnan(a.iloc[i]) else 0.0
+    if av <= 0:
+        return None, "atr tidak valid"
+    bar_ts = df5.index[i].isoformat()
+    if _bar_already_signaled(conn, "SCALPING2", bar_ts):
+        return None, f"sudah disinyal (dedup bar {bar_ts})"
+    if conn is not None and now is not None:
+        last = conn.execute(
+            "SELECT created_utc, direction FROM signals WHERE mode='SCALPING2' "
+            "ORDER BY id DESC LIMIT 1").fetchone()
+        if last:
+            lt = datetime.fromisoformat(last[0].replace("Z", "+00:00"))
+            bars_since = (now - lt).total_seconds() / (5 * 60.0)
+            if bars_since < DM3_COOL_BARS:
+                return None, f"cooldown ({bars_since:.1f} M5 bar)"
+            if last[1] == direction:
+                return None, "re-entry searah diblok (max_reentries=1)"
+    spread_now = abs(float(mf.iloc[i]) - float(ms.iloc[i]))
+    if spread_now / av < DM3_MIN_SPREAD:
+        return None, f"overlapping chop (ratio={spread_now / av:.3f})"
+    _mark_bar_signaled(conn, "SCALPING2", bar_ts)
+    close = float(df5["c"].iloc[i])
+    return _sig("SCALPING2", direction, close, 0.0, 0.0, av,
+                f"dual-macd M5 cross {'bull' if bull else 'bear'}, "
+                f"spread={abs(cf - cs) / av:.2f} ATR, tanpa SL/TP "
+                f"(keluar saat cross balik; 1R={av:.2f})"), "ok"
+
+
 DM_CROSS_LOOKBACK = 4     # bar tertutup terakhir yang discan (RN-063)
 
 
@@ -797,8 +869,8 @@ def engine_dual_macd(df1h: pd.DataFrame, conn: Optional[sqlite3.Connection] = No
 
 def fmt_signal(s: Dict[str, Any], sid: int) -> str:
     arrow = "🟢" if s["direction"] == "BUY" else "🔴"
-    if s["mode"] in ("SWING2", "INTRADAY2"):
-        tf = "H4" if s["mode"] == "SWING2" else "M15"
+    if s["mode"] in ("SWING2", "INTRADAY2", "SCALPING2"):
+        tf = {"SWING2": "H4", "INTRADAY2": "M15", "SCALPING2": "M5"}[s["mode"]]
         return (
             f"🔵 <b>[PEBANDING] XAUUSD {s['mode']} — {ENGINE_NAMES[s['mode']]}</b>\n"
             f"{arrow} Arah: <b>{s['direction']}</b> (sinyal #{sid})\n"
@@ -823,6 +895,7 @@ ENGINE_NAMES = {
     "SWING": "Turtle Donchian 55/20",
     "SWING2": "Dual MACD H4 (eksperimen RN-060)",
     "INTRADAY2": "Dual MACD M15 8,21/19,39 (eksperimen RN-062)",
+    "SCALPING2": "Dual MACD M5 6,17/12,26 (eksperimen RN-064)",
 }
 
 
@@ -868,27 +941,33 @@ def run_live() -> None:
     df15, src15 = get_bars("15min", 400, "15m", "10d")
     df1d, src1d = get_bars("1day", 200, "1d", "1y")
     df1h, src1h = get_bars("60min", 700, "1h", "60d")
+    df5, src5 = get_bars("5min", 800, "5m", "60d")
     if df15 is None or df1d is None:
         send_telegram(f"⚠️ <b>[PEBANDING] data gagal</b>\n15m={src15}; 1d={src1d} — cek run berikutnya.")
         logging.error(f"[data] 15m={src15} 1d={src1d}")
         return
-    logging.info(f"[data] 1h={src1h} ({'ok' if df1h is not None else 'kosong — SWING2 skip'})")
-    resolve_outcomes(conn, df15, df1d, df1h)
+    logging.info(f"[data] 1h={src1h} ({'ok' if df1h is not None else 'kosong — SWING2 skip'}); "
+                 f"5m={src5} ({'ok' if df5 is not None else 'kosong — SCALPING2 skip'})")
+    resolve_outcomes(conn, df15, df1d, df1h, df5)
     # v1.2: notif instan hasil sinyal yang baru saja tertutup; non-fatal.
     try:
         notify_closed_signals(conn)
     except Exception as exc:
         logging.warning(f"[notify] hasil gagal: {exc}")
     for engine, df in ((engine_meanrev, df15), (engine_session_breakout, df15), (engine_turtle, df1d),
-                       (engine_dual_macd, df1h), (engine_dual_macd_m15, df15)):
+                       (engine_dual_macd, df1h), (engine_dual_macd_m15, df15),
+                       (engine_dual_macd_m5, df5)):
         if engine is engine_session_breakout and not BREAKOUT_ENABLED:
             logging.info("[engine] breakout diparkir (RN-059: PF 0.50 replay 60d)")
             continue
         if engine is engine_dual_macd and df is None:
             logging.info("[engine] dual-macd skip: data 1h kosong")
             continue
+        if engine is engine_dual_macd_m5 and df is None:
+            logging.info("[engine] dual-macd-m5 skip: data 5m kosong")
+            continue
         try:
-            if engine in (engine_dual_macd, engine_dual_macd_m15):
+            if engine in (engine_dual_macd, engine_dual_macd_m15, engine_dual_macd_m5):
                 sig, why = engine(df, conn, now)
             else:
                 sig, why = engine(df)

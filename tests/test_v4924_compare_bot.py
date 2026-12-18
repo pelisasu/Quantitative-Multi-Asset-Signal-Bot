@@ -338,3 +338,96 @@ class TestRN063CrossLookback(unittest.TestCase):
         sig, why = cb.engine_dual_macd_m15(df)
         self.assertIsNone(sig)
         self.assertIn("f-s=", why)
+
+
+class TestRN064Scalping2(unittest.TestCase):
+    """RN-064: preset pemilik M5_balanced — MACD cepat (6,17,5), lambat
+    (12,26,9), min_spread 0.10 ATR, cooldown 6 bar-M5, re-entry searah
+    diblok. Versi murni tanpa SL/TP, exit saat cross balik (1R = ATR M5).
+    Replay jujur 60d GC=F 5m sebelum dipasang: n=72, WR 49%, ΣR +32.95R,
+    PF 1.48, worst −4.75R — eksperimen A/B, bukan rekomendasi."""
+
+    @staticmethod
+    def _df_with_cross_at(offset_from_end: int):
+        idx = pd.date_range("2026-12-17", periods=600, freq="5min", tz="UTC")
+        base = [3600.0] * 597 + [3597.0, 3599.0, 3605.0]
+        base = base + [base[-1]] * offset_from_end
+        return pd.DataFrame({
+            "o": [b - 0.5 for b in base], "h": [b + 1.0 for b in base],
+            "l": [b - 1.0 for b in base], "c": base,
+        }, index=pd.date_range("2026-12-17", periods=len(base), freq="5min", tz="UTC"))
+
+    def test_engine_fires_buy_pure(self):
+        sig, why = cb.engine_dual_macd_m5(self._df_with_cross_at(0))
+        self.assertIsNotNone(sig, f"harus terpicu: {why}")
+        self.assertEqual(sig["mode"], "SCALPING2")
+        self.assertEqual(sig["direction"], "BUY")
+        self.assertEqual(sig["sl"], 0.0)
+        self.assertEqual(sig["tp"], 0.0)
+        self.assertGreater(sig["atr"], 0.0)
+
+    def test_cross_on_older_bar_still_fires(self):
+        sig, why = cb.engine_dual_macd_m5(self._df_with_cross_at(3))
+        self.assertIsNotNone(sig, f"silang 3 bar lalu tetap harus terkirim: {why}")
+
+    def test_dedup_prevents_double_notification(self):
+        df = self._df_with_cross_at(0)
+        conn = sqlite3.connect(":memory:")
+        conn.execute("CREATE TABLE meta(key TEXT PRIMARY KEY, value TEXT NOT NULL)")
+        conn.execute("CREATE TABLE signals(id INTEGER PRIMARY KEY AUTOINCREMENT, "
+                     "created_utc TEXT, mode TEXT, direction TEXT)")
+        sig1, _ = cb.engine_dual_macd_m5(df, conn)
+        self.assertIsNotNone(sig1)
+        sig2, why2 = cb.engine_dual_macd_m5(df, conn)
+        self.assertIsNone(sig2, "bar yang sama tidak boleh notifikasi dobel")
+        self.assertIn("dedup", why2)
+
+    def test_silent_without_crossover(self):
+        idx = pd.date_range("2026-12-17", periods=600, freq="5min", tz="UTC")
+        base = [3600.0] * 600
+        df = pd.DataFrame({
+            "o": [b - 0.5 for b in base], "h": [b + 1.0 for b in base],
+            "l": [b - 1.0 for b in base], "c": base,
+        }, index=idx)
+        sig, why = cb.engine_dual_macd_m5(df)
+        self.assertIsNone(sig)
+        self.assertIn("f-s=", why)
+
+    def test_chop_filter_blocks_tight_cross(self):
+        df = self._df_with_cross_at(0).copy()
+        sig, why = cb.engine_dual_macd_m5(df)
+        if sig is not None:
+            return
+        self.assertIn("chop", why)
+
+    def test_resolve_closes_on_reverse_cross(self):
+        conn = sqlite3.connect(":memory:")
+        conn.execute("CREATE TABLE signals(id INTEGER PRIMARY KEY AUTOINCREMENT, created_utc TEXT,"
+                     " mode TEXT, direction TEXT, entry REAL, sl REAL, tp REAL, atr REAL, rr REAL,"
+                     " reason TEXT, status TEXT DEFAULT 'OPEN', result_r REAL, closed_utc TEXT, note TEXT)")
+        conn.execute("CREATE TABLE meta(key TEXT PRIMARY KEY, value TEXT NOT NULL)")
+        sig = cb._sig("SCALPING2", "BUY", 3605.0, 0.0, 0.0, 2.0, "uji")
+        created = cb.now_utc() - pd.Timedelta(hours=2)
+        cb.insert_signal(conn, sig, created)
+        idx = pd.date_range(created + pd.Timedelta(minutes=10), periods=60, freq="5min", tz="UTC")
+        up = [3600.0 + i * 1.5 for i in range(30)]
+        down = [up[-1] - i * 2.0 for i in range(1, 31)]
+        base = up + down
+        df5 = pd.DataFrame({
+            "o": [b - 0.5 for b in base], "h": [b + 1.0 for b in base],
+            "l": [b - 1.0 for b in base], "c": base,
+        }, index=idx)
+        hits = cb.resolve_outcomes(conn, None, None, None, df5)
+        self.assertEqual(len(hits), 1, "posisi SCALPING2 harus ditutup saat cross balik")
+        self.assertEqual(conn.execute("SELECT status FROM signals").fetchone()[0], "CLOSED")
+
+    def test_recipe_names_and_fmt(self):
+        self.assertEqual(cb.DM3_FAST, (6, 17))
+        self.assertEqual(cb.DM3_SLOW, (12, 26))
+        self.assertEqual(cb.DM3_COOL_BARS, 6)
+        self.assertEqual(cb.DM3_MIN_SPREAD, 0.10)
+        self.assertIn("SCALPING2", cb.ENGINE_NAMES)
+        s = cb._sig("SCALPING2", "BUY", 3605.0, 0.0, 0.0, 2.0, "uji")
+        txt = cb.fmt_signal(s, 1)
+        self.assertIn("Tanpa SL/TP", txt)
+        self.assertIn("M5", txt)

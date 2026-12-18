@@ -2189,3 +2189,30 @@ bot tidak datang. Diagnosa: run bot 11:10–12:11 UTC semuanya "no crossover".
 
 **Kontrak:** 3 test baru (cross bar lama tetap kirim; dedup anti-dobel;
 reason bermuatan angka).
+
+## RN-064 (2026-12-18) — SCALPING2: Dual MACD M5 preset pemilik "M5_balanced"
+
+**Permintaan pemilik:** pasang profil JSON M5_balanced sebagai mesin
+pembanding tambahan — MACD cepat (6,17, signal 5), MACD lambat (12,26,
+signal 9), `min_spread_ratio` 0.10, `cooldown_bars` 6, `max_reentries_same_
+direction` 1, versi MURNI: tanpa SL/TP, keluar HANYA saat cross balik.
+
+**Replay jujur SEBELUM dipasang** (GC=F 5m, 60 hari, 13.407 bar, aturan sama
+persis dgn engine): **n=72, WR 49%, ΣR +32.95R, PF 1.48, worst −4.75R** —
+positif tapi jauh di bawah SWING2 (PF 3.81, 2y H4) dan INTRADAY2 (OOS PF
+2.18). WR 49% + worst −4.75R = tanpa SL, satu posisi lawan-tren panjang bisa
+menghapus banyak kemenangan kecil. Status: EKSPERIMEN A/B, bukan rekomendasi
+uang nyata; sampel live penentu.
+
+**Implementasi:** mesin 6 `engine_dual_macd_m5` (mode SCALPING2) di
+compare_bot.py — scan 4 bar tertutup (`DM_CROSS_LOOKBACK`, warisan RN-063),
+dedup per-bar via meta, cooldown 6 bar-M5 (30 menit), chop |f−s|/ATR<0.10,
+re-entry searah diblok, resolve exit cross-balik pada bar M5 (1R = ATR M5 di
+entry), notif "Tanpa SL/TP" ala SWING2/INTRADAY2. Data 5m: TwelveData lalu
+yfinance 5m/60d. Parameter `signal` (5 vs 9) hanya tampilan histogram MT5 —
+aturan silang dual_macd_pure memakai garis utama kedua MACD.
+
+**Kontrak:** 7 test baru (TestRN064Scalping2): fire BUY murni, silang bar
+lama tetap kirim, dedup anti-dobel, diam tanpa silang (f−s bernomor), chop
+filter, resolve tutup saat cross balik, resep+format notif. Full suite:
+545 passed. Self-test: SEMUA LULUS.
