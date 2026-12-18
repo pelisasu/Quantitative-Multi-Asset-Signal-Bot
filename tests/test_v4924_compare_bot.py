@@ -217,3 +217,39 @@ class TestRN059EngineOverhaul(unittest.TestCase):
         if sig is not None:
             self.assertEqual(cb.trend_aligns(sig["direction"], "up"), 1,
                              "sinyal pada tren naik yang lolos harus searah (BUY)")
+
+
+class TestRN060DualMacd(unittest.TestCase):
+    """RN-060: dual MACD (preset pemilik) masuk sebagai mesin SWING2.
+    Replay 2y: scalping M5 PF 0.72 & intraday PF 0.61 GAGAL (tidak dipasang);
+    swing H4 n=15 PF 1.86 → eksperimen live, dinilai ulang n>=20."""
+
+    def test_engine_fires_buy_on_synthetic_cross(self):
+        idx = pd.date_range("2026-10-01", periods=600, freq="1h", tz="UTC")
+        base = [3600.0] * 597 + [3598.0, 3599.0, 3603.0]
+        df = pd.DataFrame({
+            "o": [b - 0.5 for b in base], "h": [b + 1.0 for b in base],
+            "l": [b - 1.0 for b in base], "c": base,
+        }, index=idx)
+        sig, why = cb.engine_dual_macd(df)
+        self.assertIsNotNone(sig, f"harus terpicu: {why}")
+        self.assertEqual(sig["mode"], "SWING2")
+        self.assertEqual(sig["direction"], "BUY")
+        self.assertLess(sig["sl"], sig["entry"])
+        self.assertGreater(sig["tp"], sig["entry"])
+
+    def test_engine_silent_without_crossover(self):
+        idx = pd.date_range("2026-10-01", periods=600, freq="1h", tz="UTC")
+        base = [3600.0] * 600
+        df = pd.DataFrame({
+            "o": [b - 0.5 for b in base], "h": [b + 1.0 for b in base],
+            "l": [b - 1.0 for b in base], "c": base,
+        }, index=idx)
+        sig, why = cb.engine_dual_macd(df)
+        self.assertIsNone(sig)
+        self.assertIn("crossover", why)
+
+    def test_engine_names_and_resolve_signature(self):
+        self.assertIn("SWING2", cb.ENGINE_NAMES)
+        import inspect
+        self.assertIn("df1h", str(inspect.signature(cb.resolve_outcomes)))

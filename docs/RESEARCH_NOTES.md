@@ -2084,3 +2084,33 @@ shadow n≥20 + arsip panjang RN-057. Bot utama SCALPING 60d ini ΣR +1.10R
 (n=17, PRELIMINER — belum memenuhi gate n≥30).
 
 **Kontrak:** 3 test baru (TestRN059EngineOverhaul) + item self-test.
+
+## RN-060 (2026-12-18) — dual MACD (preset pemilik): direplay dulu, hanya mode SWING H4 yang lolos masuk
+
+**Permintaan pemilik:** tambahkan `dual_macd_pure` (2 MACD murni) sebagai
+mesin pembanding. Diputuskan sesuai disiplin: REPLAY DULU, baru pasang.
+
+**Replay (GC=F riil; biaya $0.35/sisi; SL=swing 12-bar ±0.15 ATR; exit =
+SL keras atau cross-balik MACD):**
+| Mode | Data | n | WR | ΣR | PF | Vonis |
+|---|---|---|---|---|---|---|
+| scalping M5 | 60d | 96 | 40% | −13.05R | 0.72 | GAGAL |
+| intraday M15 | 60d | 35 | 46% | −5.54R | 0.61 | GAGAL |
+| **swing H4** | **2y (730d 1h)** | 15 | **60%** | **+4.89R** | **1.86** | dipasang |
+
+**Yang dipasang (mode SWING2, terpisah dari Turtle):**
+- `engine_dual_macd(df1h)`: cross garis MACD(8,21) vs (12,26) di H4 close,
+  cooldown 6 bar-H4 (via DB), re-entry searah diblok, chop |f−s|/ATR<0.06,
+  SL swing H4 ±0.15 ATR, tolak SL>4 ATR (aturan SL_TOO_WIDE strategi).
+- `resolve_outcomes` mendapat jalur SWING2: resolve pada bar H4, keluar
+  SUNGGUHAN saat cross-balik MACD (soft exit milik strategi) — SL tetap
+  dicek intrabar lebih dulu; TP 3R hanya backstop arsitektur.
+- Data 1h baru di-fetch (`get_bars("60min",700,"1h","60d")`); kosong →
+  engine skip non-fatal.
+
+**Asumsi jujur yang dicatat:** `spread_ratio` di file preset tidak
+didefinisikan → dipakai |fast−slow|/ATR14. Data M1 (butuh scalping asli)
+tak tersedia via yfinance → mode scalping direplay proxy M5.
+
+**Caveat:** swing H4 n=15 pada 2 tahun — belum memenuhi n≥30 gate; mesin
+berlabel eksplisit "eksperimen", dinilai ulang saat n≥20 sinyal live.
