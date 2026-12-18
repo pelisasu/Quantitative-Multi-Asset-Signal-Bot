@@ -2046,3 +2046,41 @@ jadi cron normal selalu menang dan piggyback hanya menambal slot yang molor.
 **Kontrak:** test workflow (test_v4924_compare_bot.py) memverifikasi entri
 `bot_audit.yml:18000` di loop keep-alive + trigger workflow_dispatch di
 bot_audit.yml.
+
+## RN-059 (2026-12-18) — overhaul mesin pembanding dari replay 60d + jawaban data utk aturan "SL seminim mungkin"
+
+**Metode.** Replay ketiga mesin compare_bot (fungsi live asli, diimpor apa
+adayanya) pada GC=F 15m 60 hari (4.469 bar, 2026-10-09 → 12-18), entry di
+open bar berikut, biaya $0.35/sisi, resolusi SL-first — semantik sama
+dengan resolusi live.
+
+**Hasil replay (live vs varian):**
+| Konfigurasi | n | WR | ΣR | PF |
+|---|---|---|---|---|
+| Live apa adanya (3 mesin) | 117 | 48% | −23.05R | 0.70 |
+| — meanrev | 74 | 45% | −4.33R | 0.88 |
+| — breakout | 43 | 53% | **−18.72R** | **0.54** |
+| Meanrev + gate tslope | 41 | 49% | **+0.63R** | 1.03 |
+| Gap-guard 0.5×SL (uji) | 116 | 47% | −24.87R | 0.68 |
+
+**Keputusan (berbasis bukti, bukan selera):**
+1. **Breakout DIPARKIR dari live** (`BREAKOUT_ENABLED=False`): PF 0.50,
+   avg −0.49R/trade pada n=42 — satu-satunya penyumbang kerugian dominan.
+   Kode & self-test tetap utk riset.
+2. **Meanrev wajib melewati gate tslope** (`MEANREV_TSLOPE_GATE=True`):
+   fade melawan slope SMA48 diblok. Konsisten dgn forensik 5 OP live
+   (#3/#4 fade vs rally +$79–85, #5 pisau jatuh).
+3. **SL tidak disentuh.** Uji pemilik "SL seminim mungkin" pada bot utama
+   SCALPING (adapter paritas penuh, 17 sinyal 60d): SL 1.0x ΣR +1.10R
+   (PF 1.11) → 0.75x −1.65R → 0.5x −5.13R. MAE median ~1.0–1.2R di semua
+   varian: trade bernafas ~1R melawan posisi sebelum jalan — menyempitkan
+   SL mengubah winner jadi loser (WR 41%→18%). SL live = pas-menempel.
+4. Gap-guard DITOLAK oleh data: hanya memblok 1 entry yang justru +1.82R.
+5. Turtle: 0 trade replay (data harian < 55 bar) — dibiarkan apa adanya.
+
+**Caveat jujur:** meanrev+tslope +0.63R pada 60 hari = margin tipis
+(PF 1.03), BUKAN klaim strategi terbukti; adopsi penuh tetap diukur via
+shadow n≥20 + arsip panjang RN-057. Bot utama SCALPING 60d ini ΣR +1.10R
+(n=17, PRELIMINER — belum memenuhi gate n≥30).
+
+**Kontrak:** 3 test baru (TestRN059EngineOverhaul) + item self-test.

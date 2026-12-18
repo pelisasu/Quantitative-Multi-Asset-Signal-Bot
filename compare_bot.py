@@ -49,6 +49,14 @@ SLOPE_T_BLOCK = 2.5
 SL_ATR_MULT_MR = 1.6
 TP_ATR_MULT_MR = 1.3
 
+# RN-059: bukti replay 60d GC=F 15m (4.469 bar, 2026-10-09 → 12-18, biaya
+# $0.35/sisi, SL-first): breakout PF 0.50, ΣR −20.5R (42 trade, avg −0.49R)
+# → diparkir dari live (kode + self-test tetap). Meanrev + gate tslope:
+# ΣR −4.33R → +0.63R (41 trade, PF 1.03). SL tidak disentuh: MAE median ~1R
+# di semua varian — menyempitkan SL 0.75x/0.5x justru ΣR −1.65R/−5.13R.
+BREAKOUT_ENABLED = False
+MEANREV_TSLOPE_GATE = True
+
 LDN_START, LDN_END = 7, 10
 NY_START, NY_END = 12, 17
 RANGE_MIN_ATR = 0.5
@@ -649,6 +657,9 @@ def run_live() -> None:
     except Exception as exc:
         logging.warning(f"[notify] hasil gagal: {exc}")
     for engine, df in ((engine_meanrev, df15), (engine_session_breakout, df15), (engine_turtle, df1d)):
+        if engine is engine_session_breakout and not BREAKOUT_ENABLED:
+            logging.info("[engine] breakout diparkir (RN-059: PF 0.50 replay 60d)")
+            continue
         try:
             sig, why = engine(df)
         except Exception as exc:
@@ -657,6 +668,11 @@ def run_live() -> None:
         if sig is None:
             logging.info(f"[engine] {engine.__name__}: tidak ada sinyal ({why})")
             continue
+        if engine is engine_meanrev and MEANREV_TSLOPE_GATE:
+            trend = trend_slope_dir(df)
+            if trend_aligns(sig["direction"], trend) == 0:
+                logging.info(f"[tslope] {sig['direction']} melawan tren {trend} diblok (RN-059)")
+                continue
         ok, why2 = dedup_ok(conn, sig["mode"], sig["direction"], now)
         if not ok:
             logging.info(f"[dedup] {sig['mode']}: {why2}")
@@ -745,6 +761,9 @@ def run_selftest() -> int:
     }, index=idx1d)
     sig4, why4 = engine_turtle(df1d)
     results.append(("turtle breakout 55d terpicu", sig4 is not None and sig4["direction"] == "BUY"))
+
+    results.append(("RN-059: breakout diparkir + meanrev ter-gate tslope",
+                    (not BREAKOUT_ENABLED) and MEANREV_TSLOPE_GATE))
 
     conn = sqlite3.connect(":memory:")
     conn.execute("CREATE TABLE signals(id INTEGER PRIMARY KEY AUTOINCREMENT, created_utc TEXT,"
