@@ -511,6 +511,80 @@ def insert_shadow_wib(conn: sqlite3.Connection, live_id: int, s: Dict[str, Any],
     return aligned, ("dalam sesi" if in_sess else "luar sesi")
 
 
+# ==================== SHADOW 4: V40GATES (RN-068) ====================
+# Port 2 ide terbaik dari dual_macd_mtf_v4_0_clean.py pemilik (setelah bedah
+# forensik: v4.0 gagal 2/7 unit test sendiri — bias arah mf-vs-ms terbalik di
+# tren stabil karena MACD pasangan span panjang bernilai LEBIH BESAR di tren
+# linear, dan replay WFO data nyata M5 rugi IS -152.75 / OOS -59.15). Yang
+# diambil hanya ide yang tidak tercemar bug: (1) veto EXTENDED_CROSSOVER —
+# silang dgn |mf-ms| terlalu ekstrem ditiadakan (ratio v4.0: penyebut = range
+# macd_slow 20 bar); (2) veto SLOW_SLOPE_MISALIGNED — slope macd_slow wajib
+# searah sinyal. EMA seed-SMA v4.0 TIDAK dipindah (mengubah angka engine
+# terdokumentasi RN-060..064). Tidak mengubah sinyal live.
+SHADOW_V40 = "v40gates"
+V40_MAX_SPREAD = {"M5": 2.80, "M15": 3.00}
+
+
+def _v40_ratio(mf: pd.Series, ms: pd.Series, i: int, close: float) -> float:
+    win = ms.iloc[max(0, i - 19):i + 1]
+    ms_range = float(win.max() - win.min())
+    denom = max(ms_range, abs(float(close)) * 2e-4, 1e-9)
+    return abs(float(mf.iloc[i]) - float(ms.iloc[i])) / denom
+
+
+def _v40_gate(mf: pd.Series, ms: pd.Series, i: int, close: float,
+              direction: str, max_spread: float) -> List[str]:
+    """2 veto v4.0 pada bar silang: EXTENDED (ratio terlalu ekstrem) +
+    SLOW_SLOPE_MISALIGNED (slope ms wajib searah sinyal). Murni, tanpa efek."""
+    reasons: List[str] = []
+    ratio = _v40_ratio(mf, ms, i, close)
+    if ratio > max_spread:
+        reasons.append(f"extended({ratio:.2f}>{max_spread})")
+    if direction == "BUY" and not (float(ms.iloc[i]) > float(ms.iloc[i - 1])):
+        reasons.append("slope-slow-turun")
+    if direction == "SELL" and not (float(ms.iloc[i]) < float(ms.iloc[i - 1])):
+        reasons.append("slope-slow-naik")
+    return reasons
+
+
+def insert_shadow_v40(conn: sqlite3.Connection, live_id: int, s: Dict[str, Any],
+                      df_own: Optional[pd.DataFrame], now: datetime) -> Tuple[int, str]:
+    """Varian bayangan 'v40gates' (RN-068): menilai 2 veto v4.0 pada bar
+    silang sinyal live TANPA mengubah sinyal. aligned=1 = varian mengikuti."""
+    mode = s["mode"]
+    lines = {"SCALPING2": _macd_lines_dm3, "SCALPING2F": _macd_lines_fib,
+             "INTRADAY2": _macd_lines_dm2}.get(mode)
+    if df_own is None or len(df_own) < 120 or lines is None:
+        aligned = 1
+        why = "data kurang (lolos)"
+    else:
+        c = df_own["c"]
+        mf, ms = lines(c)
+        i_last = len(c) - 1
+        found = _scan_recent_cross(mf, ms, i_last - DM_CROSS_LOOKBACK + 1, i_last)
+        if found is None:
+            aligned, why = 1, "bar silang tak ditemukan (lolos)"
+        else:
+            i, bull = found
+            direction = "BUY" if bull else "SELL"
+            max_spread = V40_MAX_SPREAD.get("M5" if mode != "INTRADAY2" else "M15", 3.0)
+            reasons = _v40_gate(mf, ms, i, float(c.iloc[i]), direction, max_spread)
+            aligned = 0 if reasons else 1
+            why = "; ".join(reasons) if reasons else "lolos"
+    conn.execute(
+        "INSERT OR IGNORE INTO shadow_signals(live_id, created_utc, strategy,"
+        " mode, direction, entry, sl, tp, aligned) VALUES(?,?,?,?,?,?,?,?,?)",
+        (
+            live_id, now.strftime("%Y-%m-%dT%H:%M:%SZ"), SHADOW_V40,
+            mode, s["direction"], s["entry"], s["sl"], s["tp"], aligned,
+        ),
+    )
+    conn.commit()
+    logging.info(f"[shadow] {SHADOW_V40} live=#{live_id} {mode} "
+                 f"{s['direction']} aligned={aligned} ({why})")
+    return aligned, why
+
+
 def _close_shadow(conn: sqlite3.Connection, live_id: int, r: float, ts) -> None:
     """Tutup baris bayangan bersama sinyal live-nya. Varian aligned menerima
     hasil yang sama dengan live; varian counter-trend dianggap skip -> 0.0R.
@@ -1166,6 +1240,12 @@ def run_live() -> None:
                 insert_shadow_wib(conn, sid, sig, now)
             except Exception as exc:
                 logging.warning(f"[shadow-wib] gagal catat varian (non-fatal): {exc}")
+            if sig["mode"] in ("SCALPING2", "INTRADAY2", "SCALPING2F"):
+                try:
+                    own = df5 if sig["mode"] in ("SCALPING2", "SCALPING2F") else df15
+                    insert_shadow_v40(conn, sid, sig, own, now)
+                except Exception as exc:
+                    logging.warning(f"[shadow-v40] gagal catat varian (non-fatal): {exc}")
         send_telegram(fmt_signal(sig, sid))
         logging.info(f"[signal] #{sid} {sig['mode']} {sig['direction']} ({why2})")
     if now.hour == DIGEST_UTC_HOUR and now.minute < 15:
