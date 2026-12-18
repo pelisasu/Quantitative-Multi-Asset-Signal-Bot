@@ -2019,3 +2019,30 @@ hari, Dukascopy 503, Stooq JS-blocked).
 **Bukti jalan:** smoke lokal 370 bar terarsip (2026-12-14 → 12-18, sha256
 fdb1b129…); pytest 526 lulus (19 test kontrak: merge idempoten, prune,
 kontrak workflow).
+
+## RN-058 (2026-12-18) — cron audit ikut dijaga keep-alive (arsip RN-057 terlambat 4,7 jam)
+
+**Kejadian.** 2026-12-18 08:04 UTC: verifikasi arsip 15m (RN-057) menunjukkan
+`data/xauusd_15m_history.csv` belum ada di state-data — padahal PR #46 sudah
+merge 07:56. Akar: cron audit 00:05 baru dieksekusi GitHub 04:50 (molor
+4,7 jam), dan slot berikutnya (08:05) belum muncul setelah 12 menit polling.
+Scheduler GitHub kembali mem-bintangi jadwal low-frequency — pola yang sama
+yang menyelenakan SIRINE (RN-044). Dispatch manual oleh sesi Vibe ditolak
+403 (batas izin permanen, bukan masalah kredensial).
+
+**Solusi (satu baris + komentar).** Entri `"bot_audit.yml:18000"` ditambahkan
+ke loop keep-alive piggyback RN-044 di signal_bot.yml: tick bot utama (tiap
+5 menit, scheduler eksternal — tidak pernah drop) men-dispatch audit bila run
+audit terakhir > 5 jam. Ambang 5 jam < gap terpanjang jadwal audit (8,5 jam),
+jadi cron normal selalu menang dan piggyback hanya menambal slot yang molor.
+
+**Kenapa aman dari dispatch ganda:**
+1. `bot_audit.yml` sudah punya `workflow_dispatch` (sejak v4.9.17).
+2. Concurrency group `bot-pipeline` mengantrekan run, tidak pernah paralel
+   (proteksi non-fast-forward persist state yang sudah terbukti).
+3. Setelah dispatch, `created_at` run baru menyegarkan umur → tick berikutnya
+   tidak men-dispatch lagi.
+
+**Kontrak:** test workflow (test_v4924_compare_bot.py) memverifikasi entri
+`bot_audit.yml:18000` di loop keep-alive + trigger workflow_dispatch di
+bot_audit.yml.

@@ -197,6 +197,11 @@ jobs:
         # wajar: compare 12 menit (interval 15m), sirine 60 menit (interval 1j),
         # revo analyst 40 menit (interval 30m). Cron masing-masing tetap ada;
         # piggyback hanya menambal slot yang di-drop.
+        # v4.9.26 (RN-058): audit ikut dijaga — 2026-12-18 cron 00:05 baru jalan
+        # 04:50 (molor 4,7 jam; arsip 15m RN-057 terlambat ikut). Ambang 5 jam
+        # < gap terpanjang jadwal audit (8,5 jam). Dispatch aman dari ganda:
+        # bot_audit.yml punya concurrency queue bot-pipeline (mengantre, bukan
+        # paralel) dan workflow_dispatch sudah terdaftar.
         if: github.event_name != 'pull_request' && (github.event.inputs.mode || 'live') == 'live'
         continue-on-error: true
         env:
@@ -204,7 +209,7 @@ jobs:
           REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
-          for spec in "compare_bot.yml:720" "sirine_bot.yml:3600" "revo_analyst.yml:2400"; do
+          for spec in "compare_bot.yml:720" "sirine_bot.yml:3600" "revo_analyst.yml:2400" "bot_audit.yml:18000"; do
             WF="${spec%%:*}"; MAX_AGE="${spec##*:}"
             LAST=$(gh api "repos/${REPO}/actions/workflows/${WF}/runs?per_page=1" \
               --jq '.workflow_runs[0].created_at' 2>/dev/null || echo "")
