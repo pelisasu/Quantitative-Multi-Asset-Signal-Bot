@@ -170,6 +170,9 @@ class TestSelfTestAndWorkflow(unittest.TestCase):
         for wf_file in ("compare_bot.yml", "sirine_bot.yml", "revo_analyst.yml"):
             self.assertIn(wf_file, main_wf)
         self.assertIn('"compare_bot.yml:720" "sirine_bot.yml:3600" "revo_analyst.yml:2400"', main_wf)
+        self.assertIn('"bot_audit.yml:18000"', main_wf, "RN-058: audit dijaga keep-alive (cron GitHub molor 4,7 jam)")
+        audit_wf = (ROOT / ".github" / "workflows" / "bot_audit.yml").read_text(encoding="utf-8")
+        self.assertIn("workflow_dispatch:", audit_wf, "RN-058: syarat dispatch keep-alive")
         sirine = (ROOT / ".github" / "workflows" / "sirine_bot.yml").read_text(encoding="utf-8")
         self.assertGreaterEqual(sirine.count("- cron:"), 2, "RN-044: sirine butuh slot cadangan")
         revo = (ROOT / ".github" / "workflows" / "revo_analyst.yml").read_text(encoding="utf-8")
