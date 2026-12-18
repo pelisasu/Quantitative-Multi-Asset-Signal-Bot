@@ -2424,3 +2424,50 @@ from file`.
 **Kontrak:** 3 test baru (file kosong, file korup, contract restore-step).
 Full suite **569 passed, 0 failed**. Smoke end-to-end file-kosong-nyata +
 fetch jaringan: arsip segar tertulis.
+
+## RN-071 — Riset berbasis literatur: filter tren H1 → varian bayangan `h1trend` (2026-12-19)
+
+Mandat pemilik: jadikan bot semakin andal, bersumber ilmu yang valid.
+**Fondasi ilmu (terverifikasi lewat pencarian web):**
+- Moskowitz, Ooi & Pedersen (2012), *Journal of Financial Economics* 104:228-250
+  — time-series momentum signifikan di 58 futures; arah = tanda momentum
+  masa lalu (URL: sciencedirect.com/science/article/pii/S0304405X11002613).
+- Hurst, Ooi & Pedersen (2017), *Journal of Portfolio Management* 44(1) —
+  bukti trend-following 1880-2016 (67 pasar), Sharpe rata-rata ~0.4;
+  posisi di-skalakan volatilitas.
+Implikasi: arah sinyal dual-MACD kami selaras dengan bukti akademis
+(momentum); peningkatan yang didukung bukti = **filter arah tren lebih
+tinggi** + **kesabaran terhadap drawdown** (Sharpe 0.4 = rentetan rugi adalah
+BAGIAN NORMAL sistem ini, bukan kerusakan).
+
+**Eksperimen (GC=F 5m 60d, 13.523 bar, aturan exit benar pasca-RN-069):**
+Grid filter sengaja kecil; uji paired per-fold (6×10 hari) + 4 definisi tren
+untuk kekokohan + sensitivitas biaya:
+
+| Varian | Appel ΣR/PF/maxDD | Fib ΣR/PF/maxDD | Paired fold |
+|---|---|---|---|
+| Dasar | +29.2 / 1.40 / −22.6 | +95.0 / 2.22 / −23.2 | — |
+| F1 tren-H1 (ema8>21) | +28.6 / 2.06 / −10.5 | +75.3 / 3.43 / −11.7 | Appel +9.9R (3/6), **Fib −20.5R (1/6)** |
+| F2 vol<=2x median | +22.0 / 1.31 | +86.1 / 2.11 | melemahkan Appel |
+| F3 sesi 7-20UTC | +18.0 / 1.37 | +33.7 / 1.58 | memangkas pemenang |
+
+Temuan kunci:
+1. F1 (tren-H1) memperbaiki profil risiko Appel drastis (maxDD setengahnya,
+   streak rugi 9→4) dan makin tahan biaya (biaya 0.30R/trade: dasar ΣR +7.6
+   vs tren +18.7) — TAPI justru memangkas ΣR Fib (menang 1-2/6 fold paired):
+   **bukti campuran → TIDAK boleh menyentuh sinyal live.**
+2. WFO adaptif (pilih filter per-fold dari IS) TIDAK mengungguli dasar —
+   seleksi dari sampel kecil miskin; konsisten dengan literatur multiple-testing.
+3. Ekspektasi jujur full-sample: Appel E[R]=+0.41R/trade (CI95 ΣR bootstrap
+   [−20.6, +80.6], P(ΣR<0)=13%); Fib E[R]=+1.03R ([+22.0, +163.9], P=1%).
+   P(≥5 rugi beruntun) ≈ 100% (Appel) / 32% (Fib) — rentetan rugi adalah
+   statistik wajar, bukan tanda bot rusak.
+
+**Yang diterapkan: varian bayangan ke-5 `h1trend`** (definisi ema8>21 H1
+dipatok a-priori SEBELUM melihat hasil per-definisi — anti data-snooping):
+- aligned=1 hanya bila sinyal M5 searah tren H1; tren dari bar H1 TERTUTUP
+  (bar H1 berjalan dibuang); data kurang = ikut live (netral).
+- Hanya menilai SCALPING2/SCALPING2F (tempat buktinya ada); SWING2/INTRADAY2
+  ikut live. Keputusan adopsi: n>=20 per kontrak RN-052.
+
+**Kontrak:** 5 test baru. Full suite **574 passed, 0 failed**; self-test LULUS.

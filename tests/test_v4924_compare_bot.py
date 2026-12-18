@@ -774,3 +774,77 @@ class TestRN069ResolveEntryAnchor(unittest.TestCase):
                                   last.to_pydatetime() + timedelta(minutes=5))
         self.assertEqual(len(closed), len(df), "bar sudah tutup (close == now) tetap dipakai")
         self.assertIsNone(cb._drop_forming(None, 300, last.to_pydatetime()))
+
+
+class TestRN071H1TrendShadow(unittest.TestCase):
+    """RN-071: varian bayangan ke-5 'h1trend' — filter arah tren H1 (EMA8 vs
+    EMA21, dipatok a-priori) utk mesin M5 saja. Riset replay 60d + literatur
+    (MOP 2012, HOP 2017): Appel membaik (PF 1.40→2.06, maxDD −22.6→−10.5R)
+    tapi Fib memburuk (menang 1-2/6 fold paired) → bukti campuran, tidak
+    boleh menyentuh sinyal live; dinilai sebagai A/B bayangan, adopsi di
+    n>=20. Tren dihitung dari bar H1 TERTUTUP (bar H1 berjalan dibuang)."""
+
+    @staticmethod
+    def _conn():
+        conn = sqlite3.connect(":memory:")
+        conn.execute("CREATE TABLE shadow_signals(id INTEGER PRIMARY KEY AUTOINCREMENT,"
+                     " live_id INTEGER NOT NULL UNIQUE, created_utc TEXT, strategy TEXT,"
+                     " mode TEXT, direction TEXT, entry REAL, sl REAL, tp REAL,"
+                     " aligned INTEGER NOT NULL, status TEXT DEFAULT 'OPEN',"
+                     " result_r REAL, live_r REAL, closed_utc TEXT)")
+        return conn
+
+    @staticmethod
+    def _df5(hours_of_trend, last_bar_crash=None):
+        """M5 df dengan 'hours_of_trend' jam pertama naik konsisten; opsional
+        satu bar M5 ekstrem di ujung (simulasi bar H1 berjalan)."""
+        seq = [3600.0 + i * 0.5 for i in range(hours_of_trend * 12)]
+        idx = pd.date_range("2026-12-16 00:00", periods=len(seq), freq="5min", tz="UTC")
+        if last_bar_crash is not None:
+            seq = seq + [seq[-1] + last_bar_crash]
+            idx = pd.date_range("2026-12-16 00:00", periods=len(seq), freq="5min", tz="UTC")
+        return pd.DataFrame({
+            "o": [b - 0.5 for b in seq], "h": [b + 1.0 for b in seq],
+            "l": [b - 1.0 for b in seq], "c": seq,
+        }, index=idx)
+
+    def test_buy_in_uptrend_aligned(self):
+        conn = self._conn()
+        s = cb._sig("SCALPING2", "BUY", 3610.0, 0.0, 0.0, 2.0, "uji")
+        now = cb.now_utc()
+        aligned, why = cb.insert_shadow_h1(conn, 1, s, self._df5(30), now)
+        self.assertEqual(aligned, 1, why)
+        row = conn.execute("SELECT strategy, aligned FROM shadow_signals").fetchone()
+        self.assertEqual(row[0], cb.SHADOW_H1)
+        self.assertEqual(row[1], 1)
+
+    def test_sell_in_uptrend_vetoed(self):
+        conn = self._conn()
+        s = cb._sig("SCALPING2F", "SELL", 3610.0, 0.0, 0.0, 2.0, "uji")
+        aligned, why = cb.insert_shadow_h1(conn, 1, s, self._df5(30), cb.now_utc())
+        self.assertEqual(aligned, 0, why)
+        self.assertIn("tren H1 naik", why)
+
+    def test_forming_h1_bar_ignored(self):
+        """Bar H1 berjalan (jam terakhir belum penuh) wajib diabaikan —
+        crash ekstrem di bar terakhir tidak boleh membalik penilaian tren."""
+        s_buy = cb._sig("SCALPING2", "BUY", 3610.0, 0.0, 0.0, 2.0, "uji")
+        base = self._df5(30)
+        now = base.index[-1].to_pydatetime()  # jam terakhir sedang berjalan
+        a1, w1 = cb.insert_shadow_h1(self._conn(), 1, s_buy, base, now)
+        crash = self._df5(30, last_bar_crash=-300.0)  # satu bar M5 anjlok
+        a2, w2 = cb.insert_shadow_h1(self._conn(), 2, s_buy, crash, now)
+        self.assertEqual((a1, a2), (1, 1), f"bar H1 berjalan tidak boleh dinilai: {w1} vs {w2}")
+
+    def test_non_m5_engine_follows_live(self):
+        conn = self._conn()
+        s = cb._sig("SWING2", "BUY", 3610.0, 0.0, 0.0, 2.0, "uji")
+        aligned, why = cb.insert_shadow_h1(conn, 1, s, None, cb.now_utc())
+        self.assertEqual(aligned, 1, why)
+
+    def test_short_data_follows_live(self):
+        conn = self._conn()
+        s = cb._sig("SCALPING2", "SELL", 3610.0, 0.0, 0.0, 2.0, "uji")
+        aligned, why = cb.insert_shadow_h1(conn, 1, s, self._df5(10), cb.now_utc())
+        self.assertEqual(aligned, 1, why)
+        self.assertIn("kurang", why)
