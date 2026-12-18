@@ -72,9 +72,15 @@ jobs:
             git checkout origin/state-data -- analyst_journal.jsonl 2>/dev/null \
               || echo "analyst_journal.jsonl belum ada (normal di awal)"
             # RN-057: bawa arsip 15m utk dilanjutkan (dataset panjang zero-click)
+            # RN-070: redirect `>` membuat file kosong BAHKAN saat git show
+            # gagal — file kosong itu membuat data_archiver gagal (EmptyDataError)
+            # di setiap run berikutnya. Cek keberadaan dulu, baru redirect.
             mkdir -p data
-            git show "origin/state-data:data/xauusd_15m_history.csv" > data/xauusd_15m_history.csv 2>/dev/null \
-              || echo "arsip 15m belum ada (normal di run pertama)"
+            if git cat-file -e "origin/state-data:data/xauusd_15m_history.csv" 2>/dev/null; then
+              git show "origin/state-data:data/xauusd_15m_history.csv" > data/xauusd_15m_history.csv
+            else
+              echo "arsip 15m belum ada (normal di run pertama)"
+            fi
           else
             echo "state-data branch not present yet (first run)"
           fi
