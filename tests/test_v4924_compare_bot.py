@@ -190,3 +190,30 @@ class TestSelfTestAndWorkflow(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestRN059EngineOverhaul(unittest.TestCase):
+    """RN-059: replay 60d GC=F 15m — breakout diparkir (PF 0.50), meanrev
+    ter-gate tslope (−4.33R → +0.63R), SL tidak diubah (MAE median ~1R)."""
+
+    def test_breakout_parked_and_meanrev_gated(self):
+        self.assertFalse(cb.BREAKOUT_ENABLED, "RN-059: breakout diparkir dari live")
+        self.assertTrue(cb.MEANREV_TSLOPE_GATE, "RN-059: meanrev wajib ter-gate tslope")
+
+    def test_breakout_function_still_present_for_research(self):
+        self.assertTrue(callable(cb.engine_session_breakout))
+
+    def test_tslope_gate_blocks_counter_trend_meanrev(self):
+        base = 3600.0
+        n = 120
+        idx = pd.date_range("2026-12-14 00:00", periods=n, freq="15min", tz="UTC")
+        drift = [base + i * 3.0 for i in range(n)]
+        df = pd.DataFrame({
+            "o": [d - 1.0 for d in drift], "h": [d + 1.5 for d in drift],
+            "l": [d - 1.5 for d in drift], "c": drift,
+        }, index=idx)
+        self.assertEqual(cb.trend_slope_dir(df), "up")
+        sig, _ = cb.engine_meanrev(df)
+        if sig is not None:
+            self.assertEqual(cb.trend_aligns(sig["direction"], "up"), 1,
+                             "sinyal pada tren naik yang lolos harus searah (BUY)")
