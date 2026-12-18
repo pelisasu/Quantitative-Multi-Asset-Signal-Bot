@@ -2216,3 +2216,39 @@ aturan silang dual_macd_pure memakai garis utama kedua MACD.
 lama tetap kirim, dedup anti-dobel, diam tanpa silang (f−s bernomor), chop
 filter, resolve tutup saat cross balik, resep+format notif. Full suite:
 545 passed. Self-test: SEMUA LULUS.
+
+## RN-065 (2026-12-18) — varian bayangan "v22gates": 2 gerbang terbaik Pine v2.2
+
+**Konteks:** pemilik membagikan strategy Pine "Dual MACD Pure v2.2 [Bot-Ready
+Forensic]". Bedah forensik: engineering bagus (bar-close only, HTF non-repaint
+idiom `lookahead_on`+[1] benar, pivot divergence non-repaint), TETAPI bertentangan
+dgn aturan terbukti pemilik sendiri — memasang kembali SL+TP1+TP2+BE+soft-exit
+(padahal data: SL memotong momen, H4 PF 3.81→1.86; M5 dgn SL PF 0.72 gagal),
+melanggar `extra_indicators_allowed:false`, dan memuat 30+ angka ajaib tanpa
+bukti backtest (risiko overfit). Keputusan pemilik: JANGAN pasang utuh; uji 2
+gerbang terbaiknya sebagai varian bayangan.
+
+**Dua gerbang yang diuji (port jujur):**
+1. **Chop veto** (Pine `crossCount12>=3`): silang garis-MACD-cepat vs
+   signal-EMA(5)-nya >= 3 kali dalam 12 bar tertutup -> veto.
+2. **HTF bias** (Pine `f_htfSlowHealth`, idiom non-repaint): kesehatan
+   slow-MACD pada bar HTF TERTUTUP sebelumnya (bar -2) — SCALPING2 -> M15
+   slow (12,26,9); INTRADAY2 -> H1 slow (19,39,9); BUY wajib bull, SELL
+   wajib bear, netral = lolos. SWING2 tidak dinilai (Pine: H4 standalone).
+
+**Implementasi:** `insert_shadow_v22` (strategy `v22gates`) — menilai setiap
+sinyal SCALPING2/INTRADAY2 live TANPA mengubahnya; `aligned=1` = varian akan
+mengikuti, `aligned=0` = varian akan skip (0.0R, `live_r` tetap dicatat).
+`_close_shadow` digeneralisasi: menutup SEMUA baris varian untuk satu sinyal
+live (tslope + v22gates) dgn aturan sama. Digest otomatis menampilkan baris
+"🧪 Bayangan v22gates". Aturan adopsi tetap: n>=20 DAN ΣR varian > ΣR live.
+
+**Yang TIDAK diambil dari v2.2 (dan alasannya):** SL/TP/BE/soft-exit ( SL
+memotong momen — data RN-060/061), skor 5 gerbang & divergence (indikator
+tambahan + 30+ angka ajaib tanpa bukti), risk sizing 10x leverage (di luar
+ifikasi bot pembanding yang tidak menyentuh uang nyata).
+
+**Kontrak:** 5 test baru (TestRN065V22Gates): chop veto menangkap whipsaw,
+HTF bear memveto BUY, tren bersih lolos dua gerbang, `_close_shadow` menutup
+ua varian sekaligus dgn R benar, shadow_stats memuat v22gates. Full suite:
+550 passed. Self-test: LULUS.

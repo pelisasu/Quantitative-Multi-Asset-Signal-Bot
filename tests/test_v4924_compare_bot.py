@@ -431,3 +431,101 @@ class TestRN064Scalping2(unittest.TestCase):
         txt = cb.fmt_signal(s, 1)
         self.assertIn("Tanpa SL/TP", txt)
         self.assertIn("M5", txt)
+
+
+class TestRN065V22Gates(unittest.TestCase):
+    """RN-065: 2 gerbang terbaik Pine v2.2 pemilik sebagai varian bayangan
+    'v22gates' — chop veto (>=3 silang fast-vs-signal / 12 bar) + HTF bias
+    (SCALPING2->M15 slow 12,26,9; INTRADAY2->H1 slow 19,39,9). Tidak
+    mengubah sinyal live; aligned=1 berarti varian mengikuti sinyal."""
+
+    def _shadow_conn(self):
+        conn = sqlite3.connect(":memory:")
+        conn.execute("CREATE TABLE signals(id INTEGER PRIMARY KEY AUTOINCREMENT, created_utc TEXT,"
+                     " mode TEXT, direction TEXT, entry REAL, sl REAL, tp REAL, atr REAL, rr REAL,"
+                     " reason TEXT, status TEXT DEFAULT 'OPEN', result_r REAL, closed_utc TEXT, note TEXT)")
+        conn.execute("CREATE TABLE shadow_signals(id INTEGER PRIMARY KEY AUTOINCREMENT, live_id INT,"
+                     " created_utc TEXT, strategy TEXT, mode TEXT, direction TEXT, entry REAL,"
+                     " sl REAL, tp REAL, aligned INT, status TEXT DEFAULT 'OPEN', result_r REAL,"
+                     " live_r REAL, closed_utc TEXT)")
+        conn.execute("CREATE TABLE meta(key TEXT PRIMARY KEY, value TEXT NOT NULL)")
+        return conn
+
+    @staticmethod
+    def _trending(periods=600, step=1.0, freq="5min"):
+        idx = pd.date_range("2026-12-17", periods=periods, freq=freq, tz="UTC")
+        base = [3600.0 + i * step for i in range(periods)]
+        return pd.DataFrame({
+            "o": [b - 0.5 for b in base], "h": [b + 1.0 for b in base],
+            "l": [b - 1.0 for b in base], "c": base,
+        }, index=idx)
+
+    @staticmethod
+    def _whipsaw(periods=600, freq="5min"):
+        import math
+        idx = pd.date_range("2026-12-17", periods=periods, freq=freq, tz="UTC")
+        base = [3600.0 + 4.0 * math.sin(i * 2 * math.pi / 8) for i in range(periods)]
+        return pd.DataFrame({
+            "o": [b - 0.5 for b in base], "h": [b + 1.0 for b in base],
+            "l": [b - 1.0 for b in base], "c": base,
+        }, index=idx)
+
+    def test_chop_veto_blocks_whipsaw(self):
+        n = cb._v22_chop_count(self._whipsaw()["c"], (6, 17))
+        self.assertGreaterEqual(n, 3, f"whipsaw harus terdeteksi >=3 silang, dapat {n}")
+        conn = self._shadow_conn()
+        s = cb._sig("SCALPING2", "BUY", 3600.0, 0.0, 0.0, 2.0, "uji")
+        aligned, why = cb.insert_shadow_v22(conn, 1, s, self._whipsaw(), self._trending(freq="15min"),
+                                            cb.now_utc())
+        self.assertEqual(aligned, 0)
+        self.assertIn("chop", why)
+
+    def test_htf_bias_blocks_buy_in_bear_htf(self):
+        conn = self._shadow_conn()
+        s = cb._sig("SCALPING2", "BUY", 3600.0, 0.0, 0.0, 2.0, "uji")
+        own = self._trending(freq="5min")
+        idx = pd.date_range("2026-12-17", periods=600, freq="15min", tz="UTC")
+        base = [3690.0 - 0.004 * i * i for i in range(600)]
+        htf = pd.DataFrame({
+            "o": [b - 0.5 for b in base], "h": [b + 1.0 for b in base],
+            "l": [b - 1.0 for b in base], "c": base,
+        }, index=idx)
+        self.assertEqual(cb._v22_htf_health(htf, (12, 26)), -1, "HTF harus terbaca bear")
+        aligned, why = cb.insert_shadow_v22(conn, 1, s, own, htf, cb.now_utc())
+        self.assertEqual(aligned, 0, f"BUY di HTF bear harus di-veto: {why}")
+        self.assertIn("htf", why)
+
+    def test_clean_trend_passes_both_gates(self):
+        conn = self._shadow_conn()
+        s = cb._sig("SCALPING2", "BUY", 3660.0, 0.0, 0.0, 2.0, "uji")
+        aligned, why = cb.insert_shadow_v22(conn, 1, s, self._trending(freq="5min"),
+                                            self._trending(freq="15min"), cb.now_utc())
+        self.assertEqual(aligned, 1, f"trend bersih harus lolos: {why}")
+        self.assertEqual(why, "lolos")
+
+    def test_close_closes_all_variants(self):
+        conn = self._shadow_conn()
+        s = cb._sig("SCALPING2", "BUY", 3600.0, 0.0, 0.0, 2.0, "uji")
+        cb.insert_shadow_v22(conn, 1, s, self._trending(freq="5min"),
+                             self._trending(freq="15min"), cb.now_utc())
+        trend = cb.trend_slope_dir(self._trending(freq="5min"))
+        conn.execute("INSERT OR IGNORE INTO shadow_signals(live_id, created_utc, strategy,"
+                     " mode, direction, entry, sl, tp, aligned) VALUES(1,'x','tslope',"
+                     "'SCALPING2','BUY',3600,0,0,?)", (cb.trend_aligns("BUY", trend),))
+        cb._close_shadow(conn, 1, 1.5, pd.Timestamp("2026-12-17T12:00:00Z"))
+        rows = conn.execute("SELECT strategy, aligned, result_r, live_r FROM shadow_signals"
+                            " ORDER BY strategy").fetchall()
+        self.assertEqual(len(rows), 2, "dua varian harus tertutup bersama")
+        for strat, aligned, r, live_r in rows:
+            self.assertEqual(live_r, 1.5)
+            self.assertEqual(r, 1.5 if aligned else 0.0)
+
+    def test_stats_list_v22gates(self):
+        conn = self._shadow_conn()
+        s = cb._sig("SCALPING2", "BUY", 3600.0, 0.0, 0.0, 2.0, "uji")
+        cb.insert_shadow_v22(conn, 1, s, self._trending(freq="5min"),
+                             self._trending(freq="15min"), cb.now_utc())
+        cb._close_shadow(conn, 1, 2.0, pd.Timestamp("2026-12-17T12:00:00Z"))
+        stats = {st["strategy"]: st for st in cb.shadow_stats(conn)}
+        self.assertIn(cb.SHADOW_V22, stats)
+        self.assertEqual(stats[cb.SHADOW_V22]["n"], 1)

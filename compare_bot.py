@@ -79,6 +79,7 @@ DIGEST_UTC_HOUR = 21
 #   aligned=0 -> hasil varian = 0.0R  (varian akan skip fade melawan tren)
 # Adopsi hanya bila n>=20 DAN ΣR varian > ΣR live pada set sinyal yang sama.
 SHADOW_STRATEGY = "tslope"
+SHADOW_V22 = "v22gates"   # RN-065: 2 gerbang terbaik Pine v2.2 pemilik
 SHADOW_SMA_WIN = 48
 SHADOW_SLOPE_LOOKBACK = 8
 SHADOW_SLOPE_MIN_ATR = 0.10
@@ -417,6 +418,73 @@ def insert_shadow(conn: sqlite3.Connection, live_id: int, s: Dict[str, Any],
     return aligned
 
 
+def _v22_chop_count(c: pd.Series, fast: Tuple[int, int], sig_span: int = 5,
+                    window: int = 12) -> int:
+    """Jumlah silang garis-MACD-cepat vs signal-EMA-nya dalam `window` bar
+    tertutup terakhir (port jujur gerbang chopHardVeto Pine v2.2)."""
+    line = c.ewm(span=fast[0], adjust=False).mean() - c.ewm(span=fast[1], adjust=False).mean()
+    sig = line.ewm(span=sig_span, adjust=False).mean()
+    up = (line <= sig) & (line.shift() > sig.shift()) | (line > sig) & (line.shift() <= sig.shift())
+    return int(up.tail(window).sum())
+
+
+def _v22_htf_health(df_htf: pd.DataFrame, slow: Tuple[int, int], sig_span: int = 9) -> int:
+    """Kesehatan slow-MACD HTF pada bar TERTUTUP sebelumnya (bar -2, mirror
+    idiom non-repaint [1] Pine v2.2). Return +1 bull, -1 bear, 0 netral."""
+    c = df_htf["c"]
+    line = c.ewm(span=slow[0], adjust=False).mean() - c.ewm(span=slow[1], adjust=False).mean()
+    sig = line.ewm(span=sig_span, adjust=False).mean()
+    hist = line - sig
+    i = len(c) - 2
+    if i < 3:
+        return 0
+    bull = (line.iloc[i] > sig.iloc[i] and line.iloc[i] >= line.iloc[i - 1]
+            and not (hist.iloc[i] < hist.iloc[i - 1] and hist.iloc[i - 1] < hist.iloc[i - 2]))
+    bear = (line.iloc[i] < sig.iloc[i] and line.iloc[i] <= line.iloc[i - 1]
+            and not (hist.iloc[i] > hist.iloc[i - 1] and hist.iloc[i - 1] > hist.iloc[i - 2]))
+    return 1 if bull else (-1 if bear else 0)
+
+
+def insert_shadow_v22(conn: sqlite3.Connection, live_id: int, s: Dict[str, Any],
+                      df_own: Optional[pd.DataFrame], df_htf: Optional[pd.DataFrame],
+                      now: datetime) -> Tuple[int, str]:
+    """RN-065: varian bayangan 'v22gates' — menilai 2 gerbang terbaik Pine
+    v2.2 pemilik TANPA menyentuh sinyal live:
+    1. Chop veto: >=3 silang fast-vs-signal dalam 12 bar -> veto.
+    2. HTF bias: SCALPING2 -> M15 slow (12,26,9); INTRADAY2 -> H1 slow
+       (19,39,9); BUY wajib bull, SELL wajib bear (netral = lolos).
+    aligned=1 berarti varian akan MENGIKUTI sinyal ini. SWING2 tidak dinilai
+    (Pine v2.2: H4 standalone). Non-fatal dari sisi pemanggil."""
+    mode = s["mode"]
+    reasons: List[str] = []
+    fast = DM3_FAST if mode == "SCALPING2" else DM2_FAST
+    if df_own is not None and len(df_own) >= 30:
+        n_chop = _v22_chop_count(df_own["c"], fast)
+        if n_chop >= 3:
+            reasons.append(f"chop({n_chop}x/12bar)")
+    else:
+        reasons.append("data-own-kurang")
+    if df_htf is not None and len(df_htf) >= 40:
+        slow = (12, 26) if mode == "SCALPING2" else (19, 39)
+        health = _v22_htf_health(df_htf, slow)
+        want = 1 if s["direction"] == "BUY" else -1
+        if health != 0 and health != want:
+            reasons.append(f"htf-{'bear' if health < 0 else 'bull'}-vs-{s['direction']}")
+    aligned = 0 if reasons else 1
+    conn.execute(
+        "INSERT OR IGNORE INTO shadow_signals(live_id, created_utc, strategy,"
+        " mode, direction, entry, sl, tp, aligned) VALUES(?,?,?,?,?,?,?,?,?)",
+        (
+            live_id, now.strftime("%Y-%m-%dT%H:%M:%SZ"), SHADOW_V22,
+            mode, s["direction"], s["entry"], s["sl"], s["tp"], aligned,
+        ),
+    )
+    conn.commit()
+    logging.info(f"[shadow] {SHADOW_V22} live=#{live_id} {mode} {s['direction']} "
+                 f"aligned={aligned} ({'; '.join(reasons) if reasons else 'lolos'})")
+    return aligned, ("; ".join(reasons) if reasons else "lolos")
+
+
 def _close_shadow(conn: sqlite3.Connection, live_id: int, r: float, ts) -> None:
     """Tutup baris bayangan bersama sinyal live-nya. Varian aligned menerima
     hasil yang sama dengan live; varian counter-trend dianggap skip -> 0.0R.
@@ -424,17 +492,19 @@ def _close_shadow(conn: sqlite3.Connection, live_id: int, r: float, ts) -> None:
     Non-fatal: kegagalan apa pun (termasuk DB tanpa tabel bayangan) tidak boleh
     mengganggu resolusi sinyal live."""
     try:
-        row = conn.execute(
+        rows = conn.execute(
             "SELECT aligned, status FROM shadow_signals WHERE live_id=?", (live_id,)
-        ).fetchone()
-        if not row or row[1] != "OPEN":
-            return
-        variant_r = float(r) if row[0] else 0.0
-        conn.execute(
-            "UPDATE shadow_signals SET status='CLOSED', result_r=?, live_r=?,"
-            " closed_utc=? WHERE live_id=?",
-            (variant_r, float(r), pd.Timestamp(ts).strftime("%Y-%m-%dT%H:%M:%SZ"), live_id),
-        )
+        ).fetchall()
+        closed_ts = pd.Timestamp(ts).strftime("%Y-%m-%dT%H:%M:%SZ")
+        for row in rows:
+            if not row or row[1] != "OPEN":
+                continue
+            variant_r = float(r) if row[0] else 0.0
+            conn.execute(
+                "UPDATE shadow_signals SET status='CLOSED', result_r=?, live_r=?,"
+                " closed_utc=? WHERE live_id=? AND aligned=?",
+                (variant_r, float(r), closed_ts, live_id, row[0]),
+            )
         conn.commit()
     except sqlite3.OperationalError as exc:
         logging.warning(f"[shadow] tutup bayangan dilewati (non-fatal): {exc}")
@@ -991,6 +1061,13 @@ def run_live() -> None:
             insert_shadow(conn, sid, sig, df, now)
         except Exception as exc:
             logging.warning(f"[shadow] gagal catat varian (non-fatal): {exc}")
+        if sig["mode"] in ("SCALPING2", "INTRADAY2"):
+            try:
+                own = df5 if sig["mode"] == "SCALPING2" else df15
+                htf = df15 if sig["mode"] == "SCALPING2" else df1h
+                insert_shadow_v22(conn, sid, sig, own, htf, now)
+            except Exception as exc:
+                logging.warning(f"[shadow-v22] gagal catat varian (non-fatal): {exc}")
         send_telegram(fmt_signal(sig, sid))
         logging.info(f"[signal] #{sid} {sig['mode']} {sig['direction']} ({why2})")
     if now.hour == DIGEST_UTC_HOUR and now.minute < 15:
