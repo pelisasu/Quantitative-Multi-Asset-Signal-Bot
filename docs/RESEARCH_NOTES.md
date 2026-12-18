@@ -1997,3 +1997,25 @@ seiring waktu (6-12 bulan → audit SCALPING adil).
 **Test:** 1 test paritas posisi baru → pytest 523 lulus. Sisa gap paritas:
 filter news (kalender historis tak tersedia), 5-layer XAU live-only, spread
 dinamis.
+
+## RN-057 (2026-12-18) — Arsip data 15m zero-click: dataset panjang mengumpulkan dirinya sendiri
+
+**Masalah (warisan RN-056):** audit SCALPING adil butuh riwayat 15m >= 1-2
+tahun; tidak ada sumber gratis yang terjangkau dari CI (yfinance 15m max 60
+hari, Dukascopy 503, Stooq JS-blocked).
+
+**Solusi:** `data_archiver.py` + step baru di `bot_audit.yml` (4x/hari):
+- Fetch 15m GC=F (keyless), buang bar berjalan, merge idempoten ke
+  `data/xauusd_15m_history.csv` (dup ts: nilai lama menang — bar close final),
+  urut, retensi 800 hari.
+- File dipersist ke branch state-data bersama DB (satu commit, retry race
+  yang sudah terbukti); di-restore di run berikutnya.
+- Backfill 5d per run → run yang terlewat menyembuhkan diri sendiri.
+- Non-fatal: gagal fetch tidak menjatuhkan run audit.
+- Proyeksi: ±96 bar/hari → ±35 ribu bar/tahun (±2 MB). Dalam 6-12 bulan,
+  audit SCALPING dengan sampel memadai menjadi mungkin — tanpa sentuhan
+  pemilik.
+
+**Bukti jalan:** smoke lokal 370 bar terarsip (2026-12-14 → 12-18, sha256
+fdb1b129…); pytest 526 lulus (19 test kontrak: merge idempoten, prune,
+kontrak workflow).

@@ -71,6 +71,10 @@ jobs:
             # v4.9.1: bawa jurnal OP Pribadi (analyst) utk laporan untung/rugi gabungan
             git checkout origin/state-data -- analyst_journal.jsonl 2>/dev/null \
               || echo "analyst_journal.jsonl belum ada (normal di awal)"
+            # RN-057: bawa arsip 15m utk dilanjutkan (dataset panjang zero-click)
+            mkdir -p data
+            git show "origin/state-data:data/xauusd_15m_history.csv" > data/xauusd_15m_history.csv 2>/dev/null \
+              || echo "arsip 15m belum ada (normal di run pertama)"
           else
             echo "state-data branch not present yet (first run)"
           fi
@@ -193,6 +197,13 @@ jobs:
             calibrated_params_v4_2.json
           key: bot-state-${{ github.ref_name }}-${{ github.run_id }}
 
+      - name: Archive 15m market data (RN-057, zero-click dataset panjang)
+        if: always()
+        run: |
+          set -euo pipefail
+          # Non-fatal: gagal fetch tidak boleh menjatuhkan run audit.
+          python data_archiver.py || echo "::warning::arsip 15m gagal (tidak fatal)"
+
       - name: Persist durable state (state-data branch)
         if: always()
         run: |
@@ -200,7 +211,8 @@ jobs:
           # v4.6.11b: latest_signals.json wajib ikut FILES — file ini dihasilkan run live
           # di job ini; kalau tidak di-`rm` sebelum checkout state-data, git menolak
           # ("untracked working tree files would be overwritten") dan persist gagal diam-diam.
-          FILES="trading_signals_v4_2.db calibrated_params_v4_2.json latest_signals.json analyst_journal.jsonl"
+          # RN-057: arsip 15m ikut dipersist (dataset panjang utk audit SCALPING).
+          FILES="trading_signals_v4_2.db calibrated_params_v4_2.json latest_signals.json analyst_journal.jsonl data/xauusd_15m_history.csv"
           FOUND=0
           for f in $FILES; do [ -f "$f" ] && FOUND=1; done
           if [ "$FOUND" = "0" ]; then echo "no state files to persist"; exit 0; fi

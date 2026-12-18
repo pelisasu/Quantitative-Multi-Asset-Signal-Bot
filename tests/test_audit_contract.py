@@ -268,3 +268,41 @@ def test_position_parity_enforces_open_and_cooldown():
     tf = b.TIMEFRAMES["SCALPING"]
     for a, c in zip(kept, kept[1:]):
         assert c - a >= tf["max_hold_bars"]  # tak ada sinyal saat posisi masih open
+
+
+def test_archiver_merge_dedupe_sort_idempotent():
+    import pandas as pd
+    from data_archiver import COLUMNS, merge_history, prune_history
+    old = pd.DataFrame([
+        {"ts": "2026-12-17T00:00:00Z", "o": 1.0, "h": 2.0, "l": 0.5, "c": 1.5, "source": "yf_gc15m"},
+        {"ts": "2026-12-17T00:15:00Z", "o": 1.5, "h": 2.5, "l": 1.0, "c": 2.0, "source": "yf_gc15m"},
+    ])
+    new = pd.DataFrame([
+        {"ts": "2026-12-17T00:15:00Z", "o": 9.9, "h": 9.9, "l": 9.9, "c": 9.9, "source": "yf_gc15m"},  # dup: nilai lama menang
+        {"ts": "2026-12-17T00:30:00Z", "o": 2.0, "h": 3.0, "l": 1.5, "c": 2.5, "source": "yf_gc15m"},
+    ])
+    m = merge_history(old, new)
+    assert list(m["ts"]) == ["2026-12-17T00:00:00Z", "2026-12-17T00:15:00Z", "2026-12-17T00:30:00Z"]
+    assert float(m.loc[m["ts"] == "2026-12-17T00:15:00Z", "c"].iloc[0]) == 2.0  # bukan 9.9
+    assert list(m.columns) == COLUMNS
+    m2 = merge_history(m, new)  # idempoten
+    assert len(m2) == len(m)
+
+
+def test_archiver_prune_old_rows():
+    import pandas as pd
+    from data_archiver import prune_history
+    df = pd.DataFrame({"ts": ["2020-01-01T00:00:00Z", "2026-12-18T00:00:00Z"],
+                       "o": [1.0, 1.0], "h": [1.0, 1.0], "l": [1.0, 1.0], "c": [1.0, 1.0],
+                       "source": ["yf_gc15m"] * 2})
+    pr = prune_history(df, days=800)
+    assert list(pr["ts"]) == ["2026-12-18T00:00:00Z"]
+
+
+def test_workflow_has_archiver_steps():
+    import yaml
+    src = (ROOT / ".github" / "workflows" / "bot_audit.yml").read_text(encoding="utf-8")
+    assert "data_archiver.py" in src
+    assert "data/xauusd_15m_history.csv" in src
+    y = yaml.safe_load(src)
+    assert "contents: write" in str(y) or y["permissions"]["contents"] == "write"
