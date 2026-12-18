@@ -223,3 +223,24 @@ def test_bot_adapter_reads_htf_from_timeframes_not_hardcoded():
     df = pd.DataFrame({"open": 100.0, "high": 101.0, "low": 99.0, "close": 100.0}, index=idx)
     make_bot_signal_fn(b, mode="SWING")(df)
     assert len(seen) == 2 and min(seen) < len(df)  # 15m -> 4h resample memperkecil bar HTF
+
+
+def test_wf_trades_ignores_empty_folds_and_counts_chronology():
+    import pandas as pd
+    from vibe_github_xauusd_architect import XAUUSDConfig, run_walk_forward_trades
+    cfg = XAUUSDConfig()
+    # 6 win + 2 loss tersebar kronologis -> 4 fold @2 trade
+    rows = [{"pnl_usd": 100.0, "r_multiple": 1.0}] * 6 + [{"pnl_usd": -50.0, "r_multiple": -0.5}] * 2
+    res = run_walk_forward_trades(pd.DataFrame(rows), cfg, n_folds=4)
+    assert res["folds_count"] == 4 and res["folds_with_trades"] == 4
+    assert res["summary"]["positive_folds_ratio"] == 0.75  # 3 fold all-win, 1 fold mixed
+    assert res["summary"]["min_fold_expectancy_r"] < 0
+
+
+def test_wf_trades_empty_and_single():
+    import pandas as pd
+    from vibe_github_xauusd_architect import XAUUSDConfig, run_walk_forward_trades
+    cfg = XAUUSDConfig()
+    assert run_walk_forward_trades(pd.DataFrame(), cfg)["folds_count"] == 0
+    one = run_walk_forward_trades(pd.DataFrame([{"pnl_usd": 10.0, "r_multiple": 0.1}]), cfg, n_folds=4)
+    assert one["folds_with_trades"] == 1 and one["summary"]["positive_folds_ratio"] == 1.0

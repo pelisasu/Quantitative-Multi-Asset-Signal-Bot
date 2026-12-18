@@ -1943,3 +1943,23 @@ Dukascopy tick = opsi berat berikutnya. SCALPING (entry 15m) tetap terbatas
 2. Settings → Environments → New: `live` → ✅ Required reviewers = pelisasu.
 3. CODEOWNERS otomatis efektif setelah branch protection aktif.
 4. Settings → Code security → ✅ Secret scanning + ✅ Push protection.
+
+## RN-055 (2026-12-18) — Walk-forward berbasis trade: catatan WF RN-054 tertutup dengan jujur
+
+**Masalah.** WF bar-based (240/80) pada sinyal SWING yang jarang (~1 trade/92
+bar) menghasilkan mayoritas fold uji KOSONG → 16% "positif" adalah artefak,
+bukan penilaian sebenarnya.
+
+**Solusi.** `run_walk_forward_trades(trades, cfg, n_folds=8)`: trade dibagi
+kronologis rata per fold (±19 trade/fold pada dataset 2 tahun); fold tanpa
+trade tidak dihitung gagal. Sinyal bot fix (tanpa re-optimisasi) — WF = uji
+stabilitas kronologis. Tersedia di payload `walk_forward_trades`.
+
+**Hasil pada data yang sama (SWING 2 th GC=F 1h, adapter bot.py, stress 2x):**
+- Gate keseluruhan: **PASSED** (tetap).
+- WF-trade: **6/8 fold positif (75%)**, avg +0.235R, min fold −0.383R (fold 2:
+  26% WR — periode reversal pasar; fold 8 terkuat +0.746R).
+- Makna: keuntungan TIDAK terkonsentrasi di satu periode; penurunan di fold
+  2 & 7 dilaporkan terbuka sebagai karakter strategi, bukan disembunyikan.
+
+**Test:** 2 test baru (kronologi fold, fold kosong/single) → pytest 522 lulus.

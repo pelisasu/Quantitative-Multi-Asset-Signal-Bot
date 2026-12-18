@@ -90,6 +90,16 @@
       "output_sha256": "396f456e2c6ab7682ec6d35273d7e60fc2df34ab26a12fec08c22a445d5de026",
       "gate_status": "PASSED",
       "exit_code": 0
+    },
+    {
+      "timestamp_utc": "2026-12-18T07:39:18.122902+00:00",
+      "timeframe": "1h",
+      "cost_stress_mult": 2.0,
+      "data_source": "HISTORICAL_CSV:gc_1h_2y_lc.csv (bot_adapter SWING, RN-055 wf-trades)",
+      "output_file": "reports/audit_real_1h_2y_swing.json",
+      "output_sha256": "b48fc4f5ca7a1dcec3b5695f144b4d5314802afc9e2cb0e26b32a53cb0a96dee",
+      "gate_status": "PASSED",
+      "exit_code": 0
     }
   ]
 }

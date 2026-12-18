@@ -365,6 +365,42 @@ def run_walk_forward(df: pd.DataFrame, cfg: XAUUSDConfig) -> dict:
     return {"folds_count": len(folds), "summary": {"positive_folds_ratio": round(sum(1 for x in exps if x > 0) / len(folds), 2), "avg_test_expectancy_r": round(float(np.mean(exps)), 3)}}
 
 
+def run_walk_forward_trades(trades: pd.DataFrame, cfg: XAUUSDConfig, n_folds: int = 8) -> dict:
+    """WF berbasis TRADE (RN-055): sinyal bot fix (tanpa re-optimisasi), jadi
+    WF di sini = uji STABILITAS kronologis. Trade dibagi rata per fold waktu;
+    fold tanpa trade tidak dihitung sebagai 'gagal' (beda dengan WF berbasis
+    bar yang menghukum sinyal jarang dengan fold kosong)."""
+    if trades.empty:
+        return {"folds_count": 0, "folds_with_trades": 0, "folds": [], "summary": {}}
+    t = trades.reset_index(drop=True)
+    size = max(1, int(np.ceil(len(t) / n_folds)))
+    folds = []
+    for i in range(0, len(t), size):
+        chunk = t.iloc[i:i + size]
+        if chunk.empty:
+            continue
+        m = compute_metrics(chunk, cfg.initial_equity_usd)
+        folds.append({
+            "fold": len(folds) + 1,
+            "trades": m["trades"],
+            "expectancy_r": m["expectancy_r"],
+            "profit_factor": m["profit_factor"],
+            "win_rate": m["win_rate"],
+        })
+    with_trades = [f for f in folds if f["trades"] > 0]
+    exps = [f["expectancy_r"] for f in with_trades]
+    return {
+        "folds_count": len(folds),
+        "folds_with_trades": len(with_trades),
+        "folds": folds,
+        "summary": {
+            "positive_folds_ratio": round(sum(1 for e in exps if e > 0) / len(exps), 2) if exps else 0.0,
+            "avg_expectancy_r": round(float(np.mean(exps)), 3) if exps else 0.0,
+            "min_fold_expectancy_r": round(float(np.min(exps)), 3) if exps else 0.0,
+        },
+    }
+
+
 def run_monte_carlo(trades: pd.DataFrame, cfg: XAUUSDConfig) -> dict:
     if trades.empty:
         return {"max_dd_median_pct": 0.0, "max_dd_p95_pct": 0.0, "max_dd_p99_pct": 0.0, "ruin_probability_pct": 0.0}
@@ -453,6 +489,7 @@ def run_architect_audit(df: pd.DataFrame, cfg: XAUUSDConfig, data_source: str, a
     stress_oos_m = compute_metrics(stress_oos_tr, cfg.initial_equity_usd)
     all_m = compute_metrics(all_tr, cfg.initial_equity_usd)
     wf = run_walk_forward(signaled, cfg)
+    wf_trades = run_walk_forward_trades(all_tr, cfg)
     mc = run_monte_carlo(all_tr, cfg)
     gate = evaluate_gate(oos_m, mc, causality, static_findings, cfg, data_source, allow_synthetic_gate)
     sample_flag = "PRELIMINER" if oos_m["trades"] < 30 else "SUFFICIENT_SAMPLE"
@@ -471,6 +508,7 @@ def run_architect_audit(df: pd.DataFrame, cfg: XAUUSDConfig, data_source: str, a
         "out_of_sample": oos_m,
         "stress_2x_out_of_sample": stress_oos_m,
         "walk_forward": wf,
+        "walk_forward_trades": wf_trades,
         "monte_carlo": mc,
         "quality_gate": gate,
     }
