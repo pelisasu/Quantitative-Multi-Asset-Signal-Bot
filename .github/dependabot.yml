@@ -1,0 +1,14 @@
+# Dependabot — alarm & PR otomatis pembaruan dependensi Python.
+# Mingguan agar pipeline trading tidak dikejutkan patch mendadak.
+version: 2
+updates:
+  - package-ecosystem: "pip"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+      day: "saturday"
+    open-pull-requests-limit: 3
+    labels:
+      - "dependencies"
+    commit-message:
+      prefix: "deps"

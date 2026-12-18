@@ -1,0 +1,78 @@
+name: Weekly Digest (Rekap Mingguan ke Telegram)
+
+# RN-049: rekap otomatis mingguan — hasil trade 7 hari, status varian riset
+# (shadow), dan kesehatan sistem. READ-ONLY: workflow ini TIDAK push state
+# apa pun; writer state-data tetap live+audit+side-bots (disiplin RN-047).
+# RN-047 pattern: DB SELALU diambil dari state-data; cache hanya fallback.
+
+on:
+  schedule:
+    - cron: "5 12 * * 0"   # Minggu 12:05 UTC = 19:05 WIB
+  workflow_dispatch:
+
+concurrency:
+  group: bot-pipeline-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  weekly-digest:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install Python dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install requests
+
+      - name: Restore durable state (state-data, READ-ONLY)
+        run: |
+          set -euo pipefail
+          STATE_REF=$(git ls-remote --heads origin refs/heads/state-data)
+          if [ -n "$STATE_REF" ]; then
+            git fetch --depth=1 origin state-data:refs/remotes/origin/state-data
+            # RN-047 pattern: state-data SELALU menang atas cache Actions.
+            if git cat-file -e "origin/state-data:trading_signals_v4_2.db" 2>/dev/null; then
+              git show "origin/state-data:trading_signals_v4_2.db" > trading_signals_v4_2.db
+            fi
+          else
+            echo "state-data branch not present yet (first run)"
+          fi
+          # Pebanding (opsional — bila branch-nya ada)
+          CMP_REF=$(git ls-remote --heads origin refs/heads/compare-state)
+          if [ -n "$CMP_REF" ]; then
+            git fetch --depth=1 origin compare-state:refs/remotes/origin/compare-state || true
+            if git cat-file -e "origin/compare-state:compare_state.db" 2>/dev/null; then
+              git show "origin/compare-state:compare_state.db" > compare_state.db
+            fi
+          fi
+
+      - name: Build & send weekly digest
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+        run: |
+          set -euo pipefail
+          python weekly_digest.py --mode weekly
+
+      - name: Alarm produksi (digest gagal)
+        if: failure() && github.event_name == 'schedule'
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+        run: |
+          if [ -n "${TELEGRAM_BOT_TOKEN:-}" ] && [ -n "${TELEGRAM_CHAT_ID:-}" ]; then
+            curl -s -X POST "https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendMessage" \
+              -d parse_mode=HTML \
+              --data-urlencode text="⚠️ <b>Digest Mingguan GAGAL</b> pada $(date -u +%FT%TZ). Rekap mingguan tidak terkirim — cek tab Actions."
+          fi
