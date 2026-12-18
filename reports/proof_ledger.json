@@ -1,0 +1,32 @@
+{
+  "generated_utc": "2026-12-18T06:42:12Z",
+  "data_source": "SYNTHETIC",
+  "notes": "Bagian 3/4/5 handoff NOT_PROVIDED \u2014 modul ditulis oleh Vibe sesuai kontrak Bagian 0.",
+  "steps": [
+    {
+      "step": "import bot.py",
+      "command": "/usr/local/bin/python -c import bot; print(bot.BOT_VERSION)",
+      "exit_code": 0,
+      "stdout_tail": "v4.9.24-XAU-NAS\n",
+      "stderr_tail": ""
+    },
+    {
+      "step": "write_ledger",
+      "exit_code": 0
+    }
+  ],
+  "gate_metrics": {
+    "data_source": "SYNTHETIC",
+    "n_signals": 4,
+    "n_invalid": 0,
+    "smoke_only": true,
+    "live_ready_claim": "DILARANG \u2014 data SYNTHETIC & tanpa WF/MC penuh",
+    "gate": "SMOKE_PASS",
+    "reasons": []
+  },
+  "artifacts": {
+    "signals_sample.json": "7c57bcf72c074255cba2e974172f3183704253860d3b9a8d5f5c26790ec5594b",
+    "SKILL.md": "9d435dd7fe24d1de819cd78c23ccc32cfc60c866703802e35dece15e0f16ca75",
+    "vibe_github_xauusd_architect.py": "3ca741561b4196cbc93e9ca8aa14ebdbe6dd00f0327797d328a22d64705e0df3"
+  }
+}
