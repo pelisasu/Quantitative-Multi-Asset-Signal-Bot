@@ -342,3 +342,50 @@ grep -q db a.db
     r = subprocess.run(["bash", "-c", script], capture_output=True, text=True,
                        cwd=str(tmp_path))  # RN-068: cwd tmp agar repo tak tercemar file uji
     assert r.returncode == 0, f"loop persist gagal: {r.stderr}"
+
+
+def test_archiver_tolerates_empty_existing_file(tmp_path):
+    """RN-070: restore step dengan redirect `>` meninggalkan file KOSONG saat
+    arsip belum ada di state-data -> read_csv EmptyDataError -> arsip gagal
+    di SETIAP run (terbukti di run 50409499255). File kosong/korup wajib
+    diperlakukan sebagai 'belum ada riwayat' dan arsip mulai segar."""
+    import pandas as pd
+    from unittest import mock
+    from data_archiver import COLUMNS, update_history_file
+
+    p = tmp_path / "xauusd_15m_history.csv"
+    p.write_text("", encoding="utf-8")
+    new = pd.DataFrame([
+        {"ts": "2026-12-18T23:00:00Z", "o": 1.0, "h": 2.0, "l": 0.5, "c": 1.5,
+         "source": "yf_gc15m"},
+    ])
+    with mock.patch("data_archiver.fetch_recent_15m", return_value=new):
+        stats = update_history_file(path=p)
+    assert stats["rows_before"] == 0 and stats["rows_after"] == 1
+    got = pd.read_csv(p, dtype={"ts": str, "source": str})
+    assert list(got.columns) == COLUMNS and len(got) == 1
+
+
+def test_archiver_tolerates_corrupt_existing_file(tmp_path):
+    import pandas as pd
+    from unittest import mock
+    from data_archiver import update_history_file
+
+    p = tmp_path / "xauusd_15m_history.csv"
+    p.write_text("kacau,bukan,kolom\n1,2\n", encoding="utf-8")
+    new = pd.DataFrame([
+        {"ts": "2026-12-18T23:00:00Z", "o": 1.0, "h": 2.0, "l": 0.5, "c": 1.5,
+         "source": "yf_gc15m"},
+    ])
+    with mock.patch("data_archiver.fetch_recent_15m", return_value=new):
+        stats = update_history_file(path=p)
+    assert stats["rows_after"] == 1
+
+
+def test_workflow_restore_does_not_redirect_before_existence_check():
+    """RN-070: langkah restore arsip wajib cek keberadaan file di state-data
+    (git cat-file -e) SEBELUM redirect — redirect `>` selalu membuat file
+    (kosong) walau git show gagal."""
+    src = (ROOT / ".github" / "workflows" / "bot_audit.yml").read_text(encoding="utf-8")
+    assert 'git cat-file -e "origin/state-data:data/xauusd_15m_history.csv"' in src
+    assert 'git show "origin/state-data:data/xauusd_15m_history.csv" > data/xauusd_15m_history.csv 2>/dev/null' not in src

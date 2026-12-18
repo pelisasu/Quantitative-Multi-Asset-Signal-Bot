@@ -2399,3 +2399,28 @@ diperbaiki; dua kandidat perbaikan lain DITOLAK karena buktinya tidak cukup.
 - Efek samping yang disengaja: sinyal lama yang tergantung OPEN karena bug #1
   akan tertutup pada run pertama setelah merge (bisa muncul notif hasil
   retroaktif — memang itu R yang sebenarnya menurut aturan).
+
+## RN-070 — Arsip 15m gagal selamanya: redirect `>` membuat file kosong (2026-12-19)
+
+Bukti run 50409499255 (23:21 UTC, pasca-fix #56): audit SUKSES tapi anotasi
+"arsip 15m gagal (tidak fatal)" + log `EmptyDataError: No columns to parse
+from file`.
+
+**Rantai akar:**
+1. Langkah restore bot_audit.yml: `git show "origin/state-data:...csv" >
+   data/xauusd_15m_history.csv || echo` — shell redirect `>` MEMBUAT file
+   kosong DULU, baru `git show` gagal (arsip memang belum pernah ada di
+   state-data), lalu `|| echo` menenangkan. File KOSONG tertinggal.
+2. `data_archiver.update_history_file`: `path.exists()` True → `read_csv`
+   file kosong → EmptyDataError → exit 3 non-fatal, SETIAP run.
+3. Arsip 15m tidak pernah tumbuh — dataset panjang audit SCALPING adil
+   (RN-057) tertunda tanpa batas.
+
+**Fix dua lapis:**
+- bot_audit.yml: cek `git cat-file -e` dulu, redirect hanya bila file ada.
+- data_archiver.py: file kosong/korup/kolom-tidak-lengkap → dianggap "belum
+  ada riwayat", arsip mulai segar (tahan trik apapun dari sisi workflow).
+
+**Kontrak:** 3 test baru (file kosong, file korup, contract restore-step).
+Full suite **569 passed, 0 failed**. Smoke end-to-end file-kosong-nyata +
+fetch jaringan: arsip segar tertulis.

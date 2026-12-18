@@ -75,7 +75,15 @@ def prune_history(df: pd.DataFrame, days: int = RETENTION_DAYS) -> pd.DataFrame:
 def update_history_file(path: Path = HISTORY_PATH, period: str = "5d") -> dict:
     old = None
     if path.exists():
-        old = pd.read_csv(path, dtype={"ts": str, "source": str})
+        try:
+            old = pd.read_csv(path, dtype={"ts": str, "source": str})
+        except (pd.errors.EmptyDataError, pd.errors.ParserError):
+            # RN-070: file kosong/korup (sisa redirect restore saat arsip
+            # belum ada di state-data) diperlakukan sebagai "belum ada
+            # riwayat" — arsip mulai segar, bukan gagal selamanya.
+            old = None
+        if old is not None and not set(COLUMNS).issubset(old.columns):
+            old = None
     new = fetch_recent_15m(period)
     before = 0 if old is None else len(old)
     merged = prune_history(merge_history(old, new))
