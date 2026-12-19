@@ -28,8 +28,12 @@
   lagi"). Commit kecil bergaya `RN-0NNN: <deskripsi Indonesia>`.
 - Isi: bot sinyal XAUUSD multi-mesin + workflows GitHub Actions yang jalan
   otomatis 24/7 (audit 4×/hari, musyawarah AI 1×/hari, Telegram alerts).
-- Status terakhir: **582 test pytest hijau**, semua workflow sehat,
-  commit terakhir RN-083.
+<!-- DINAMIS:STATUS -->
+- Pembaruan otomatis: **2026-12-19 06:31 UTC** | commit terakhir: `1054b675 RN-084: berkas induk proyek — satu file salin-tempel untuk membangkitka`
+- Champion mesin: **dual_macd_m5_fib (5,13)/(13,34) — +96.8R PF 2.61 (RN-082)** (angka replay, bukan jaminan live).
+- Gate audit `audit_real_1h_2y_swing.json`: **PASSED**
+- Gate audit `audit_real_15m_bot.json`: **INSUFFICIENT_SAMPLE**
+<!-- DINAMIS:STATUS:SELESAI -->
 
 ## 3. ARSITEKTUR SINGKAT
 
@@ -78,29 +82,30 @@
 
 ## 6. SEJARAH RINGKAS (baca detail di commit RN-051..RN-083)
 
-- RN-051..059: audit forensik bot.py, gate anti-halusinasi, fail-closed.
-- RN-062..071: mesin dual-MACD murni (M15, M5 Appel, M5 Fibonacci).
-- RN-072: harness riset permanen; breakout+EMA200 & meanrev TP 3.0 ATR hidup.
-- RN-073/074: Gemini gemini-4-hydrogen (tanpa parameter terlarang), .env
-  aman, notify.py mendeplikasi 6 bot kecil, log senyap dinyalakan.
-- RN-075..078: musyawarah AI harian + otak kedua (OpenRouter) + ketiga (Groq).
-- RN-079: otak keempat NVIDIA; rantai darurat 3 lapis.
-- RN-080: pintu uji musyawarah via dispatch input (buat pemilik).
-- RN-081: gate audit jujur — sampel OOS tipis = INSUFFICIENT_SAMPLE,
-  bukan tuduhan edge negatif (min_oos_trades 1→10).
-- RN-082: harness ketahanan + komite 4 otak MENOLAK 2 kandidat M15
-  (overfit); champion dual_macd_m5_fib terkonfirmasi.
-- RN-083: PROMPT_LANJUTAN.md (handoff ringkas).
+<!-- DINAMIS:SEJARAH -->
+- 1054b675 RN-084: berkas induk proyek — satu file salin-tempel untuk membangkitkan insinyur di sesi/akun baru
+- 007837a5 RN-083: prompt handoff untuk sesi Vibe baru (tinggal salin-tempel)
+- 88a7d483 RN-082: harness ketahanan mesin + komite 4 otak menolak 2 kandidat M15 (plateau 0/8, overfit) — champion dual_macd_m5_fib terkonfirmasi
+- a0b3d7e6 RN-081: gate audit jujur secara statistik — sampel OOS tipis = INSUFFICIENT_SAMPLE, bukan tuduhan edge negatif (min_oos_trades 1->10)
+- 450b0d5f RN-080: pintu uji musyawarah via workflow_dispatch (force_musyawarah)
+- 1f141194 RN-079: otak keempat NVIDIA NIM + rantai darurat 3 lapis (Groq->NVIDIA->OpenRouter)
+- aa86db9b RN-078: otak ketiga Groq (gpt-oss-120b) — reviewer bila OpenRouter absen + otak cadangan bila rantai Gemini gagal total; User-Agent eksplisit (Groq menolak UA urllib default)
+- 81193b51 RN-077b: default otak kedua -> openrouter/free (gratis) + header atribusi + tahan content:null dari model reasoning
+- 9bac31a7 RN-077a: jalur secret OPENROUTER_API_KEY di step musyawarah (aktif otomatis saat secret dipasang pemilik)
+- 3081b14e RN-077: otak kedua musyawarah AI via OpenRouter (env OPENROUTER_API_KEY/OPENROUTER_MODEL, non-fatal, review independen atas usulan Gemini; key tidak pernah hardcode)
+- 5bdfd0e0 RN-076: kolaborasi AI Studio berputar (usulan Gemini tersimpan ke reports/ + artifact, kontrak dijaga test) + uji stabilitas 6 fold — Fib 5/6 positif +95.6R, Appel 3/6 +22.5R; tanpa perubahan live (adopsi tetap n>=20)
+- 68a1cae8 RN-075: musyawarah AI — Gemini gemini-4-hydrogen mengusulkan perbaikan bot (1x/hari di audit 13:xx UTC, key header, tanpa param terlarang, non-fatal; AI hanya konsultan, tidak pernah menyentuh sinyal/kode)
+<!-- DINAMIS:SEJARAH:SELESAI -->
 
 ## 7. PANTAUAN & RENCANA
 
-- Watch: dual_macd_m15 Appel (8,21) rugi −5.1R — peran pembanding saja;
-  jangan diadopsi jadi sinyal live tanpa bukti baru.
-- Watch: meanrev margin tipis (hilang di biaya 0.30R).
-- Live samples masih sedikit (5 sinyal meanrev-era, −1.38R) — kumpulkan
-  terus; angka replay bukan jaminan live.
-- Arah riset berikutnya: data lebih panjang (multi-tahun) utk walk-forward
-  M15, korelasi drawdown antar-mesin, regime filter sebelum dipikirkan.
+<!-- DINAMIS:PANTAUAN -->
+- dual_macd_m15 Appel (8,21) rugi -5.1R — pembanding saja, jangan jadi sinyal live.
+- meanrev margin tipis (hilang di biaya 0.30R).
+- Live samples masih sedikit — kumpulkan terus; replay bukan jaminan live.
+- Riset berikutnya: data multi-tahun utk walk-forward M15, korelasi drawdown antar-mesin.
+- Gate `audit_real_15m_bot.json` status INSUFFICIENT_SAMPLE — cek penyebabnya bila berubah.
+<!-- DINAMIS:PANTAUAN:SELESAI -->
 
 ## 8. CARA MEMBUKA SESI BARU
 

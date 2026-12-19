@@ -234,6 +234,28 @@ jobs:
           # Non-fatal: gagal fetch tidak boleh menjatuhkan run audit.
           python data_archiver.py || echo "::warning::arsip 15m gagal (tidak fatal)"
 
+      - name: Perbarui berkas induk proyek (auto) — RN-085
+        if: always()
+        run: |
+          set -euo pipefail
+          # Blok DINAMIS di BERKAS_INDUK_PROYEK.md disegarkan dari git log +
+          # gate audit. Commit hanya bila isi berubah (hindari commit kosong).
+          python update_master_file.py || echo "::warning::update berkas induk gagal (tidak fatal)"
+          if git diff --quiet -- BERKAS_INDUK_PROYEK.md; then
+            echo "berkas induk tidak berubah — skip commit"
+            exit 0
+          fi
+          git config user.email "actions@users.noreply.github.com"
+          git config user.name "bot-state-sync"
+          git -c commit.gpgsign=false add -- BERKAS_INDUK_PROYEK.md
+          git -c commit.gpgsign=false commit -m "RN-AUTO: berkas induk diperbarui otomatis $(date -u +%FT%TZ)"
+          for attempt in 1 2 3; do
+            if git push origin HEAD:main; then exit 0; fi
+            echo "push attempt $attempt gagal, coba lagi..."; sleep 15
+          done
+          echo "::warning::push berkas induk gagal 3x (tidak fatal — isi tetap ada di artifact run)"
+          exit 0
+
       - name: Persist durable state (state-data branch)
         if: always()
         run: |
