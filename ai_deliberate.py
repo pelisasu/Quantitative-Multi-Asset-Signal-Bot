@@ -124,6 +124,12 @@ def main() -> int:
         return 0
     msg = f"🧠 <b>MUSYAWARAH AI</b> (usulan perbaikan bot — bukan sinyal)\n\n{advice}"
     ok = send_telegram(msg)
+    try:
+        with open("reports/ai_deliberation_last.md", "w", encoding="utf-8") as f:
+            f.write(f"# Musyawarah AI ({MODEL})\n\n{advice}\n")
+        logging.info("[%s] usulan disimpan ke reports/ai_deliberation_last.md", BOT_NAME)
+    except OSError as e:
+        logging.warning("[%s] simpan berkas gagal (non-fatal): %s", BOT_NAME, e)
     print(advice)
     logging.info("[%s] usulan AI terkirim (%s).", BOT_NAME, "Telegram OK" if ok else "dry mode")
     return 0

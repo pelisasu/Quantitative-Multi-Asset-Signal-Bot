@@ -2512,3 +2512,27 @@ sampel live yang memutuskan.
 
 **Kontrak:** self-test 9/9 LULUS (label RN-072); full suite **574 passed,
 0 failed**. Commit langsung ke main tanpa PR (permintaan pemilik).
+
+## RN-076 — Kolaborasi AI Studio + uji stabilitas 6 fold (2026-12-19)
+
+**Musyawarah AI (RN-075 berjalan):** `ai_deliberate.py` — Gemini
+gemini-4-hydrogen menerima ringkasan status (≤6.000 char) dan mengembalikan
+USULAN perbaikan (bukan sinyal) 1×/hari di audit 13:xx UTC (20:35 WIB) →
+Telegram + `reports/ai_deliberation_last.md` (artifact). Kontrak dijaga test
+(`tests/test_ai_deliberate.py`): prompt melarang sinyal, tanpa parameter
+terlarang, key via header, non-fatal. AI = konsultan; diterapkan hanya setelah
+review + test suite.
+
+**Uji stabilitas 6 fold waktu (GC=F 5m 60d, ~10 hari/fold, biaya 0.15R):**
+- dual_macd_m5_fib: **5/6 fold positif** (+15.3, +13.4, −4.3, +25.3, +25.4,
+  +20.5) total +95.6R — satu fold negatif akibat SATU trade worst −19.4R
+  (posisi lawan tren panjang tanpa SL, sifat mesin murni).
+- dual_macd_m5 (Appel): 3/6 positif (−2.4, +10.8, +19.3, −8.2, −4.0, +7.1)
+  total +22.5R — labil antar fold.
+
+**Implikasi:** Fib tampil sebagai mesin terkuat & terkonsisten; Appel
+median-nya tetap positif tapi butuh filter (eksperimen bayangan h1trend
+RN-071 sedang mengukurnya). TIDAK ada perubahan live: keputusan adopsi tetap
+menunggu n≥20 sampel live per kontrak RN-052. Risiko terbesar Fib = satu
+trade tanpa-SL lawan tren (worst −19.4R); proteksi tingkat akun (heat limit,
+weekly lock) adalah pembatasnya.
