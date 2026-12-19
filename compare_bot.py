@@ -827,14 +827,22 @@ def notify_closed_signals(conn: sqlite3.Connection) -> int:
     sent = 0
     for sid, mode, direction, entry, sl, tp, r, closed_utc in rows:
         arrow = "🟢" if direction == "BUY" else "🔴"
-        if (r or 0) > 0:
+        pure = mode in ("SWING2", "INTRADAY2", "SCALPING2", "SCALPING2F")
+        if pure:
+            head = ("🎯 PROFIT — EXIT CROSS BALIK" if (r or 0) > 0
+                    else "❌ RUGI — EXIT CROSS BALIK")
+            price_line = (f"Entry: {entry:.2f} | Tanpa SL/TP — keluar saat "
+                          f"cross balik MACD (1R = ATR entry)")
+        elif (r or 0) > 0:
             head = "🎯 TP TERCAPAI"
+            price_line = f"Entry: {entry:.2f} | SL: {sl:.2f} | TP: {tp:.2f}"
         else:
             head = "❌ SL TERSENTUH"
+            price_line = f"Entry: {entry:.2f} | SL: {sl:.2f} | TP: {tp:.2f}"
         msg = (
             f"{head} <b>[PEBANDING] HASIL SINYAL</b> — XAUUSD {mode} {direction} #{sid}\n"
             f"{arrow} Hasil: <b>{r:+.2f}R</b> | Tutup: {closed_utc}\n"
-            f"Entry: {entry:.2f} | SL: {sl:.2f} | TP: {tp:.2f}\n"
+            f"{price_line}\n"
             f"⚡ Hasil mesin pembanding (A/B) — bukan statistik bot utama."
         )
         if send_telegram(msg):
