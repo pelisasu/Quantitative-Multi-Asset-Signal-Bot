@@ -14,3 +14,6 @@ calibrated_params_v4.json
 backtest_performance_v2.png
 backtest_performance_v3.png
 backtest_performance_v4.png
+
+# secrets lokal — jangan pernah di-commit (RN-073)
+.env

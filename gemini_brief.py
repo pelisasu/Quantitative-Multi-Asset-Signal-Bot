@@ -16,7 +16,10 @@ import urllib.error
 import urllib.request
 
 BOT_NAME = "GEMINI-BRIEF"
-MODEL = "gemini-flash-latest"
+# RN-073: migrasi ke gemini-4-hydrogen (stable, konteks 1M) — panduan
+# aistudio.google.com/docs/models/gemini-4-hydrogen.md. Fallback tetap
+# flash-latest. AI tetap HANYA penerjemah briefing, bukan pembuat sinyal.
+MODEL = "gemini-4-hydrogen"
 IN_FILE = "xau_brief_last.txt"
 LABEL = "🤖 PENJELASAN AI (bukan sinyal trading)"
 API_URL = f"https://generativelanguage.googleapis.com/v1beta/models/{MODEL}:generateContent"
@@ -47,19 +50,29 @@ def build_prompt(brief: str) -> str:
     return PROMPT_TMPL.format(brief=brief)
 
 
-FALLBACK_MODELS = ["gemini-2.0-flash"]
+FALLBACK_MODELS = ["gemini-flash-latest"]
+
+
+def _generation_config(model: str) -> dict:
+    """Konfigurasi thinking per model: Hydrogen pakai thinkingLevel
+    (low/medium/high/xhigh); model 2.5/3.x lama pakai thinkingBudget=0."""
+    if model.startswith("gemini-4"):
+        return {
+            "temperature": 0.4,
+            "maxOutputTokens": 900,
+            "thinkingConfig": {"thinkingLevel": "low"},
+        }
+    return {
+        "temperature": 0.4,
+        "maxOutputTokens": 900,
+        "thinkingConfig": {"thinkingBudget": 0},
+    }
 
 
 def _gemini_once(model: str, api_key: str, prompt: str, timeout: int) -> str:
     body = json.dumps({
         "contents": [{"parts": [{"text": prompt}]}],
-        # v4.9.18a: thinkingBudget=0 — penerjemah tidak butuh "berpikir";
-        # tanpa ini model 2.5-flash bisa melewati timeout step workflow.
-        "generationConfig": {
-            "temperature": 0.4,
-            "maxOutputTokens": 900,
-            "thinkingConfig": {"thinkingBudget": 0},
-        },
+        "generationConfig": _generation_config(model),
     }).encode("utf-8")
     req = urllib.request.Request(
         f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={api_key}",
