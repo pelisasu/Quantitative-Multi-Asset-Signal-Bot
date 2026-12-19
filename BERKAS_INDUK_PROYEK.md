@@ -29,7 +29,7 @@
 - Isi: bot sinyal XAUUSD multi-mesin + workflows GitHub Actions yang jalan
   otomatis 24/7 (audit 4×/hari, musyawarah AI 1×/hari, Telegram alerts).
 <!-- DINAMIS:STATUS -->
-- Pembaruan otomatis: **2026-12-19 14:03 UTC** | commit terakhir: `eb2888f RN-AUTO: berkas induk diperbarui otomatis 2026-12-19T09:49:23Z`
+- Pembaruan otomatis: **2026-12-19 17:52 UTC** | commit terakhir: `a600bd6 RN-AUTO: berkas induk diperbarui otomatis 2026-12-19T14:03:55Z`
 - Champion mesin: **dual_macd_m5_fib (5,13)/(13,34) — +96.8R PF 2.61 (RN-082)** (angka replay, bukan jaminan live).
 - Gate audit `audit_real_1h_2y_swing.json`: **PASSED**
 - Gate audit `audit_real_15m_bot.json`: **INSUFFICIENT_SAMPLE**
@@ -83,7 +83,7 @@
 ## 6. SEJARAH RINGKAS (baca detail di commit RN-051..RN-083)
 
 <!-- DINAMIS:SEJARAH -->
-- eb2888f RN-AUTO: berkas induk diperbarui otomatis 2026-12-19T09:49:23Z
+- a600bd6 RN-AUTO: berkas induk diperbarui otomatis 2026-12-19T14:03:55Z
 <!-- DINAMIS:SEJARAH:SELESAI -->
 
 ## 7. PANTAUAN & RENCANA
