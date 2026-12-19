@@ -43,11 +43,14 @@ MAX_PAYLOAD_CHARS = 6000
 MAX_OUTPUT_CHARS = 2200
 
 ENGINE_SNAPSHOT = (
-    "Snapshot replay RN-072 (GC=F 60d, biaya 0.15R/trade): "
-    "dual_macd_m5 n=71 SR +18.9R PF 1.28; dual_macd_m5_fib n=83 SR +96.8R PF 2.61 "
-    "(worst -19.4R); meanrev(TP3.0) n=47 SR +6.33R PF 1.21; breakout(EMA200) n=32 "
-    "SR +8.20R PF 1.42; turtle(2y) n=13 SR +3.05R PF 1.38. Live pebanding: 5 sinyal "
-    "meanrev-era SR -1.38R. Sampel live masih kecil — angka replay bukan jaminan."
+    "Snapshot replay RN-082 (GC=F 60d, biaya 0.15R/trade, uji ketahanan penuh): "
+    "dual_macd_m5_fib n=83 SR +96.8R PF 2.61 — positif semua biaya 0.10-0.30R & semua "
+    "potongan OOS 30/40/50%, plateau 11/25 (CHAMPION). breakout(EMA200) n=32 SR +8.2R "
+    "positif semua biaya & OOS. dual_macd_m5 Appel n=71 +18.9R tapi OOS 50% negatif, "
+    "tetangga 4/25 (rapuh). dual_macd_m15 Appel n=24 RUGI -5.1R; 2 kandidat ganti "
+    "(7,20)/(6,23) positif IS+OOS tapi GUGUR uji plateau 0/8 tetangga (overfit) — "
+    "ditolak komite 4 otak, angka tidak diubah. meanrev n=47 +6.3R, hilang di biaya "
+    "0.30R. turtle(2y) n=13 +3.05R. Live pebanding: 5 sinyal meanrev-era SR -1.38R."
 )
 
 PROMPT_TMPL = (
