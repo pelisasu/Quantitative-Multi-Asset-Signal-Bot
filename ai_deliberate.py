@@ -35,6 +35,10 @@ OR_TITLE = "Quantitative-Multi-Asset-Signal-Bot"
 # OpenRouter tidak dikonfigurasi. Model bebas diubah lewat GROQ_MODEL.
 GROQ_URL = "https://api.groq.com/openai/v1/chat/completions"
 GROQ_MODEL_DEFAULT = "openai/gpt-oss-120b"
+# RN-079: otak keempat via NVIDIA NIM (env NVIDIA_API_KEY) — reviewer
+# tambahan & fallback terakhir; model bebas diubah lewat NVIDIA_MODEL.
+NV_URL = "https://integrate.api.nvidia.com/v1/chat/completions"
+NV_MODEL_DEFAULT = "nvidia/nemotron-3-ultra-550b-a55b"
 MAX_PAYLOAD_CHARS = 6000
 MAX_OUTPUT_CHARS = 2200
 
@@ -172,9 +176,55 @@ def _groq_key_and_model() -> tuple[str, str] | None:
     return key, os.environ.get("GROQ_MODEL", GROQ_MODEL_DEFAULT)
 
 
+def _call_nvidia(model: str, key: str, prompt: str, timeout: int = 120) -> str:
+    body = json.dumps({
+        "model": model,
+        "messages": [{"role": "user", "content": prompt}],
+        "max_tokens": 1200,
+    }).encode("utf-8")
+    req = urllib.request.Request(
+        NV_URL, data=body, method="POST",
+        headers={"Content-Type": "application/json",
+                 "Authorization": f"Bearer {key}",
+                 "User-Agent": BOT_NAME},
+    )
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        data = json.load(r)
+    txt = ((data.get("choices") or [{}])[0].get("message", {}).get("content") or "").strip()
+    if not txt:
+        raise ValueError("respons NVIDIA kosong")
+    return txt[:MAX_OUTPUT_CHARS]
+
+
+def _emergency_brain(prompt: str) -> tuple[str | None, str]:
+    """Rantai cadangan otak utama: Groq -> NVIDIA -> OpenRouter.
+    Kembalikan (None, "") bila tidak ada key / semuanya gagal (non-fatal)."""
+    g = _groq_key_and_model()
+    if g:
+        try:
+            return _call_groq(g[1], g[0], prompt), f"groq:{g[1]}"
+        except (urllib.error.HTTPError, urllib.error.URLError, OSError, ValueError) as e:
+            logging.warning("[%s] Groq %s gagal (non-fatal): %s", BOT_NAME, g[1], e)
+    nv = os.environ.get("NVIDIA_API_KEY")
+    if nv:
+        model = os.environ.get("NVIDIA_MODEL", NV_MODEL_DEFAULT)
+        try:
+            return _call_nvidia(model, nv, prompt), f"nvidia:{model}"
+        except (urllib.error.HTTPError, urllib.error.URLError, OSError, ValueError) as e:
+            logging.warning("[%s] NVIDIA %s gagal (non-fatal): %s", BOT_NAME, model, e)
+    orkey = os.environ.get("OPENROUTER_API_KEY")
+    if orkey:
+        model = os.environ.get("OPENROUTER_MODEL", OR_MODEL_DEFAULT)
+        try:
+            return _call_openrouter(model, orkey, prompt), f"openrouter:{model}"
+        except (urllib.error.HTTPError, urllib.error.URLError, OSError, ValueError) as e:
+            logging.warning("[%s] OpenRouter %s gagal (non-fatal): %s", BOT_NAME, model, e)
+    return None, ""
+
+
 def second_opinion(advice: str) -> str | None:
-    """Review independen dari otak kedua (OpenRouter); bila tidak dikonfig,
-    pakai Groq sebagai reviewer. None bila tidak ada yang tersedia."""
+    """Review independen: OpenRouter -> Groq -> NVIDIA. None bila tak ada yang
+    tersedia / semua gagal (non-fatal)."""
     key = os.environ.get("OPENROUTER_API_KEY")
     if key:
         model = os.environ.get("OPENROUTER_MODEL", OR_MODEL_DEFAULT)
@@ -188,6 +238,13 @@ def second_opinion(advice: str) -> str | None:
             return _call_groq(g[1], g[0], CRITIC_PROMPT.format(advice=advice))
         except (urllib.error.HTTPError, urllib.error.URLError, OSError, ValueError) as e:
             logging.warning("[%s] Groq %s gagal (non-fatal): %s", BOT_NAME, g[1], e)
+    nv_key = os.environ.get("NVIDIA_API_KEY")
+    if nv_key:
+        model = os.environ.get("NVIDIA_MODEL", NV_MODEL_DEFAULT)
+        try:
+            return _call_nvidia(model, nv_key, CRITIC_PROMPT.format(advice=advice))
+        except (urllib.error.HTTPError, urllib.error.URLError, OSError, ValueError) as e:
+            logging.warning("[%s] NVIDIA %s gagal (non-fatal): %s", BOT_NAME, model, e)
     return None
 
 
@@ -209,22 +266,16 @@ def main() -> int:
         advice = call_gemini(api_key, PROMPT_TMPL.format(status=status))
         brain = "gemini-4-hydrogen"
     except Exception as e:  # noqa: BLE001 — non-fatal by contract
-        logging.warning("[%s] rantai Gemini gagal: %s — coba otak cadangan Groq", BOT_NAME, e)
-        g = _groq_key_and_model()
-        if not g:
-            return 0
-        try:
-            advice = _call_groq(g[1], g[0], PROMPT_TMPL.format(status=status))
-            brain = f"groq:{g[1]}"
-        except (urllib.error.HTTPError, urllib.error.URLError, OSError, ValueError) as e2:
-            logging.warning("[%s] Groq juga gagal (tidak fatal): %s", BOT_NAME, e2)
+        logging.warning("[%s] rantai Gemini gagal: %s — coba otak cadangan", BOT_NAME, e)
+        advice, brain = _emergency_brain(PROMPT_TMPL.format(status=status))
+        if advice is None:
             return 0
     msg = f"🧠 <b>MUSYAWARAH AI</b> [{brain}] (usulan perbaikan bot — bukan sinyal)\n\n{advice}"
     ok = send_telegram(msg)
     review = second_opinion(advice)
     if review:
-        ok2 = send_telegram(f"🔍 <b>REVIEW AI KEDUA</b> (OpenRouter — bukan sinyal)\n\n{review}")
-        advice = advice + "\n\n---\n\nREVIEW AI KEDUA (OpenRouter):\n" + review
+        ok2 = send_telegram(f"🔍 <b>REVIEW AI KEDUA</b> (reviewer independen — bukan sinyal)\n\n{review}")
+        advice = advice + "\n\n---\n\nREVIEW AI KEDUA:\n" + review
         logging.info("[%s] review kedua terkirim (%s).", BOT_NAME, "OK" if ok2 else "dry")
     try:
         with open("reports/ai_deliberation_last.md", "w", encoding="utf-8") as f:
