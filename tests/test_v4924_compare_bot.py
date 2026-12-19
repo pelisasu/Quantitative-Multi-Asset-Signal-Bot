@@ -194,13 +194,16 @@ if __name__ == "__main__":
     unittest.main()
 
 
-class TestRN059EngineOverhaul(unittest.TestCase):
-    """RN-059: replay 60d GC=F 15m — breakout diparkir (PF 0.50), meanrev
-    ter-gate tslope (−4.33R → +0.63R), SL tidak diubah (MAE median ~1R)."""
+class TestRN072EngineRevival(unittest.TestCase):
+    """RN-072: breakout dihidupkan kembali dgn filter EMA200 (IS/OOS positif),
+    meanrev TP 1.3→3.0 xATR (grid IS/OOS), SL & entry tidak disentuh."""
 
-    def test_breakout_parked_and_meanrev_gated(self):
-        self.assertFalse(cb.BREAKOUT_ENABLED, "RN-059: breakout diparkir dari live")
+    def test_breakout_enabled_with_ema_filter_and_meanrev_gated(self):
+        self.assertTrue(cb.BREAKOUT_ENABLED, "RN-072: breakout aktif (filter EMA200)")
         self.assertTrue(cb.MEANREV_TSLOPE_GATE, "RN-059: meanrev wajib ter-gate tslope")
+        self.assertEqual(cb.TP_ATR_MULT_MR, 3.0, "RN-072: meanrev TP 3.0xATR")
+        self.assertEqual(cb.SL_ATR_MULT_MR, 1.6, "SL meanrev tidak diubah")
+        self.assertEqual(cb.SL_ATR_MULT_BO, 1.2, "SL breakout tidak diubah")
 
     def test_breakout_function_still_present_for_research(self):
         self.assertTrue(callable(cb.engine_session_breakout))

@@ -48,14 +48,20 @@ Z_ENTRY = 2.2
 RSI2_BUY_MAX = 15.0
 SLOPE_T_BLOCK = 2.5
 SL_ATR_MULT_MR = 1.6
-TP_ATR_MULT_MR = 1.3
+# RN-072: grid IS/OOS 162 kombinasi (research/tune_weak.py, GC=F 15m 4.557 bar,
+# biaya 0.15R) — akar kelemahan meanrev adalah TP 1.3xATR memotong winner
+# (RR 0.81 lawan SL 1.6xATR). TP 3.0xATR: IS +0.58R & OOS +5.75R (positif
+# dua-duanya); full sample n=47 ΣR +6.33R PF 1.21 (dari −1.31R PF 0.94).
+# Entry/SL/gate tslope TIDAK disentuh.
+TP_ATR_MULT_MR = 3.0
 
-# RN-059: bukti replay 60d GC=F 15m (4.469 bar, 2026-10-09 → 12-18, biaya
-# $0.35/sisi, SL-first): breakout PF 0.50, ΣR −20.5R (42 trade, avg −0.49R)
-# → diparkir dari live (kode + self-test tetap). Meanrev + gate tslope:
-# ΣR −4.33R → +0.63R (41 trade, PF 1.03). SL tidak disentuh: MAE median ~1R
-# di semua varian — menyempitkan SL 0.75x/0.5x justru ΣR −1.65R/−5.13R.
-BREAKOUT_ENABLED = False
+# RN-059: breakout diparkir (replay 60d PF 0.50). RN-072: hidupkan kembali
+# dgn filter tren EMA200 (entry hanya searah EMA200). Grid IS/OOS 54 kombinasi:
+# EMA200 + TP 2.0R + SL 1.2xATR → IS +2.15R & OOS +6.05R (PF 1.88 OOS);
+# full sample n=32 ΣR +8.20R PF 1.42 (dari +3.4R PF 1.11 tanpa filter).
+# Tanpa filter EMA200 IS tetap −2.6R — filter inilah perbaikannya, bukan SL
+# (SL 1.0 justru lebih buruk: IS −0.5R).
+BREAKOUT_ENABLED = True
 MEANREV_TSLOPE_GATE = True
 
 LDN_START, LDN_END = 7, 10
@@ -264,17 +270,20 @@ def engine_session_breakout(df: pd.DataFrame) -> Tuple[Optional[Dict[str, Any]],
     if (hi - lo) < RANGE_MIN_ATR * atr:
         return None, f"range London sempit ({hi - lo:.2f} < {RANGE_MIN_ATR}xATR)"
     close = float(df["c"].iloc[-1])
+    # RN-072: filter tren EMA200 — breakout hanya searah tren besar (IS/OOS
+    # positif dua-duanya; tanpa ini IS tetap negatif, lihat konstanta di atas).
+    ema200 = float(df["c"].ewm(span=200, adjust=False).mean().iloc[-1])
     today_rows = df[df.index >= pd.Timestamp(f"{day} 00:00", tz="UTC")]
     if today_rows.empty:
         return None, "bar hari ini belum ada"
     day_open = float(today_rows["o"].iloc[0])
     prev = df.iloc[:-1]
-    if close > hi and float(prev["c"].iloc[-1]) <= hi and close > day_open:
+    if close > hi and float(prev["c"].iloc[-1]) <= hi and close > day_open and close > ema200:
         sl = close - SL_ATR_MULT_BO * atr
         tp = close + TP_R_MULT_BO * (close - sl)
         return _sig("INTRADAY", "BUY", close, sl, tp, atr,
                     f"breakup London hi={hi:.2f}, open hari={day_open:.2f}, range={hi - lo:.2f}"), "ok"
-    if close < lo and float(prev["c"].iloc[-1]) >= lo and close < day_open:
+    if close < lo and float(prev["c"].iloc[-1]) >= lo and close < day_open and close < ema200:
         sl = close + SL_ATR_MULT_BO * atr
         tp = close - TP_R_MULT_BO * (sl - close)
         return _sig("INTRADAY", "SELL", close, sl, tp, atr,
@@ -1454,8 +1463,8 @@ def run_selftest() -> int:
     sig4, why4 = engine_turtle(df1d)
     results.append(("turtle breakout 55d terpicu", sig4 is not None and sig4["direction"] == "BUY"))
 
-    results.append(("RN-059: breakout diparkir + meanrev ter-gate tslope",
-                    (not BREAKOUT_ENABLED) and MEANREV_TSLOPE_GATE))
+    results.append(("RN-072: breakout aktif dgn EMA200 + meanrev TP 3.0 ter-gate tslope",
+                    BREAKOUT_ENABLED and MEANREV_TSLOPE_GATE))
 
     idx_h = pd.date_range("2026-10-01", periods=600, freq="1h", tz="UTC")
     base_h = [3600.0] * 597 + [3598.0, 3599.0, 3603.0]

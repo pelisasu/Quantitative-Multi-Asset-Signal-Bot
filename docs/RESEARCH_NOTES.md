@@ -2471,3 +2471,44 @@ dipatok a-priori SEBELUM melihat hasil per-definisi — anti data-snooping):
   ikut live. Keputusan adopsi: n>=20 per kontrak RN-052.
 
 **Kontrak:** 5 test baru. Full suite **574 passed, 0 failed**; self-test LULUS.
+
+## RN-072 — Perbaikan mesin lemah berbasis harness riset permanen (2026-12-19)
+
+**Masalah:** keputusan replay RN-059..071 memakai skrip ad-hoc di /tmp yang hilang
+tiap sandbox berganti; mesin meanrev (ΣR −1.38R live) dan breakout (diparkir
+RN-059, PF 0.50) belum ada jalan perbaikan yang bisa diaudit.
+
+**Yang dibangun (permanen di repo):**
+- `research/replay_engines.py` — replay semua engine compare-bot pada CSV nyata
+  dgn aturan live persis (SL-first, biaya 0.15R/trade, exit cross-balik utk
+  mesin murni). Dipakai: `python research/replay_engines.py --csv <f> --engine all`.
+- `research/tune_weak.py` — grid tuning IS/OOS (60/40): parameter dipilih di IS,
+  divalidasi di OOS; kombinasi overfit langsung terlihat.
+
+**Snapshot semua engine (GC=F 60d, biaya 0.15R/trade):**
+| engine | n | ΣR | PF |
+|---|---|---|---|
+| dual_macd_m5 (Appel) | 71 | +18.9R | 1.28 |
+| dual_macd_m5_fib | 83 | +96.8R | 2.61 |
+| meanrev | 50 | −1.3R | 0.94 |
+| breakout | 44 | +3.4R | 1.11 |
+| turtle (2y, harian) | 13 | +3.1R | 1.38 |
+
+**Dua perbaikan diterapkan (IS/OOS positif dua-duanya, SL tidak disentuh):**
+1. Meanrev: TP 1.3→3.0 ×ATR. Akar masalah = TP rapat memotong winner (RR 0.81
+   lawan SL 1.6). Grid 162 kombinasi: TP 3.0 → IS +0.58R & OOS +5.75R; full
+   n=47 ΣR +6.33R PF 1.21 (dari −1.31R). Entry (z 2.2, rsi2 15, gate tslope
+   2.5) & SL 1.6 tidak diubah.
+2. Breakout: dihidupkan kembali dgn filter tren EMA200 (entry hanya searah).
+   Grid 54 kombinasi: EMA200 + TP 2.0R + SL 1.2 → IS +2.15R & OOS +6.05R
+   (PF 1.88 OOS); full n=32 ΣR +8.20R PF 1.42. Tanpa filter IS tetap −2.6R;
+   SL 1.0 lebih buruk (IS −0.5R) — filter tren, bukan SL, adalah perbaikannya.
+
+**Catatan jujur:** bug replay sendiri ditemukan & diperbaiki saat sesi ini
+(harga exit `0.0` saat posisi tak pernah tertutup → Fib sempat terbaca
+−1286R; setelah fix +96.8R). Semua angka di atas adalah REPLAY, bukan jaminan
+live; biaya 0.15R mungkin berbeda dgn eksekusi nyata; n kecil (13-83) —
+sampel live yang memutuskan.
+
+**Kontrak:** self-test 9/9 LULUS (label RN-072); full suite **574 passed,
+0 failed**. Commit langsung ke main tanpa PR (permintaan pemilik).
