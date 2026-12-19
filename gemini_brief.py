@@ -54,11 +54,11 @@ FALLBACK_MODELS = ["gemini-flash-latest"]
 
 
 def _generation_config(model: str) -> dict:
-    """Konfigurasi thinking per model: Hydrogen pakai thinkingLevel
-    (low/medium/high/xhigh); model 2.5/3.x lama pakai thinkingBudget=0."""
+    """Konfigurasi per model: gemini-4-hydrogen tanpa temperature/top_p/top_k/
+    cached_content, thinking pakai thinkingLevel (low/medium/high/xhigh);
+    model 2.5/3.x lama tetap boleh temperature + thinkingBudget=0."""
     if model.startswith("gemini-4"):
         return {
-            "temperature": 0.4,
             "maxOutputTokens": 900,
             "thinkingConfig": {"thinkingLevel": "low"},
         }
