@@ -10,6 +10,11 @@ on:
     - cron: "35 13 * * *"
     - cron: "5 22 * * *"
   workflow_dispatch:
+    inputs:
+      force_musyawarah:
+        description: "Paksa Musyawarah AI jalan walau di luar jam 13 UTC (uji end-to-end)"
+        type: boolean
+        default: false
   # v4.9.17 (keluhan pemilik 2026-12-15): pemicu push DIHAPUS — setiap push ke main
   # dulunya menyalakan audit penuh + kirim Telegram (spam saat fase riset aktif).
   # Dead-man's switch tetap terjaga oleh 3 slot schedule di atas.
@@ -143,7 +148,8 @@ jobs:
         run: |
           set -euo pipefail
           # 1x/hari saja (audit 13:xx UTC = 20:35 WIB) — hemat kuota, tidak spam.
-          if [ "$(date -u +%H)" != "13" ]; then
+          # Pintu uji: workflow_dispatch dengan force_musyawarah=true melewati jam.
+          if [ "${{ inputs.force_musyawarah }}" != "true" ] && [ "$(date -u +%H)" != "13" ]; then
             echo "bukan slot musyawarah (hanya 13:xx UTC) — lewati"
             exit 0
           fi
