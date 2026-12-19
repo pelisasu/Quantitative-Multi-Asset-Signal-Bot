@@ -30,6 +30,11 @@ OR_URL = "https://openrouter.ai/api/v1/chat/completions"
 OR_MODEL_DEFAULT = "openrouter/free"
 OR_REFERER = "https://github.com/pelisasu/Quantitative-Multi-Asset-Signal-Bot"
 OR_TITLE = "Quantitative-Multi-Asset-Signal-Bot"
+# RN-078: otak ketiga via Groq (opsional, env GROQ_API_KEY) — dua peran:
+# (1) otak cadangan bila rantai Gemini gagal total, (2) reviewer bila
+# OpenRouter tidak dikonfigurasi. Model bebas diubah lewat GROQ_MODEL.
+GROQ_URL = "https://api.groq.com/openai/v1/chat/completions"
+GROQ_MODEL_DEFAULT = "openai/gpt-oss-120b"
 MAX_PAYLOAD_CHARS = 6000
 MAX_OUTPUT_CHARS = 2200
 
@@ -140,17 +145,50 @@ def _call_openrouter(model: str, key: str, prompt: str, timeout: int = 90) -> st
     return txt[:MAX_OUTPUT_CHARS]
 
 
-def second_opinion(advice: str) -> str | None:
-    """Review independen dari otak kedua (OpenRouter); None bila tidak dikonfig."""
-    key = os.environ.get("OPENROUTER_API_KEY")
+def _call_groq(model: str, key: str, prompt: str, timeout: int = 90) -> str:
+    body = json.dumps({
+        "model": model,
+        "messages": [{"role": "user", "content": prompt}],
+        "max_tokens": 1200,
+    }).encode("utf-8")
+    req = urllib.request.Request(
+        GROQ_URL, data=body, method="POST",
+        headers={"Content-Type": "application/json",
+                 "Authorization": f"Bearer {key}",
+                 "User-Agent": BOT_NAME},
+    )
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        data = json.load(r)
+    txt = ((data.get("choices") or [{}])[0].get("message", {}).get("content") or "").strip()
+    if not txt:
+        raise ValueError("respons Groq kosong")
+    return txt[:MAX_OUTPUT_CHARS]
+
+
+def _groq_key_and_model() -> tuple[str, str] | None:
+    key = os.environ.get("GROQ_API_KEY")
     if not key:
         return None
-    model = os.environ.get("OPENROUTER_MODEL", OR_MODEL_DEFAULT)
-    try:
-        return _call_openrouter(model, key, CRITIC_PROMPT.format(advice=advice))
-    except (urllib.error.HTTPError, urllib.error.URLError, OSError, ValueError) as e:
-        logging.warning("[%s] OpenRouter %s gagal (non-fatal): %s", BOT_NAME, model, e)
-        return None
+    return key, os.environ.get("GROQ_MODEL", GROQ_MODEL_DEFAULT)
+
+
+def second_opinion(advice: str) -> str | None:
+    """Review independen dari otak kedua (OpenRouter); bila tidak dikonfig,
+    pakai Groq sebagai reviewer. None bila tidak ada yang tersedia."""
+    key = os.environ.get("OPENROUTER_API_KEY")
+    if key:
+        model = os.environ.get("OPENROUTER_MODEL", OR_MODEL_DEFAULT)
+        try:
+            return _call_openrouter(model, key, CRITIC_PROMPT.format(advice=advice))
+        except (urllib.error.HTTPError, urllib.error.URLError, OSError, ValueError) as e:
+            logging.warning("[%s] OpenRouter %s gagal (non-fatal): %s", BOT_NAME, model, e)
+    g = _groq_key_and_model()
+    if g:
+        try:
+            return _call_groq(g[1], g[0], CRITIC_PROMPT.format(advice=advice))
+        except (urllib.error.HTTPError, urllib.error.URLError, OSError, ValueError) as e:
+            logging.warning("[%s] Groq %s gagal (non-fatal): %s", BOT_NAME, g[1], e)
+    return None
 
 
 def send_telegram(text: str) -> bool:
@@ -169,10 +207,19 @@ def main() -> int:
         return 0
     try:
         advice = call_gemini(api_key, PROMPT_TMPL.format(status=status))
+        brain = "gemini-4-hydrogen"
     except Exception as e:  # noqa: BLE001 — non-fatal by contract
-        logging.warning("[%s] panggilan Gemini gagal (tidak fatal): %s", BOT_NAME, e)
-        return 0
-    msg = f"🧠 <b>MUSYAWARAH AI</b> (usulan perbaikan bot — bukan sinyal)\n\n{advice}"
+        logging.warning("[%s] rantai Gemini gagal: %s — coba otak cadangan Groq", BOT_NAME, e)
+        g = _groq_key_and_model()
+        if not g:
+            return 0
+        try:
+            advice = _call_groq(g[1], g[0], PROMPT_TMPL.format(status=status))
+            brain = f"groq:{g[1]}"
+        except (urllib.error.HTTPError, urllib.error.URLError, OSError, ValueError) as e2:
+            logging.warning("[%s] Groq juga gagal (tidak fatal): %s", BOT_NAME, e2)
+            return 0
+    msg = f"🧠 <b>MUSYAWARAH AI</b> [{brain}] (usulan perbaikan bot — bukan sinyal)\n\n{advice}"
     ok = send_telegram(msg)
     review = second_opinion(advice)
     if review:
