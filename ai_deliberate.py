@@ -23,6 +23,10 @@ import urllib.request
 BOT_NAME = "AI-MUSYAWARAH"
 MODEL = "gemini-4-hydrogen"
 FALLBACK_MODELS = ["gemini-flash-latest"]
+# RN-077: otak kedua via OpenRouter (opsional). Key dari env
+# OPENROUTER_API_KEY; model bebas diubah lewat OPENROUTER_MODEL.
+OR_URL = "https://openrouter.ai/api/v1/chat/completions"
+OR_MODEL_DEFAULT = "google/gemini-2.5-flash-lite"
 MAX_PAYLOAD_CHARS = 6000
 MAX_OUTPUT_CHARS = 2200
 
@@ -103,6 +107,46 @@ def call_gemini(api_key: str, prompt: str) -> str:
     raise last_err if last_err else RuntimeError("semua model gagal")
 
 
+CRITIC_PROMPT = (
+    "Kamu reviewer kuantitatif independen. Berikut usulan perbaikan bot trading "
+    "dari konsultan AI lain. NILAI KRITIS: tandai usulan yang berisiko "
+    "(mengubah parameter ter-audit, menambah overfitting, atau menjanjikan "
+    "profit), setujui yang aman, maksimal 900 karakter, bahasa Indonesia.\n\n"
+    "USULAN:\n{advice}"
+)
+
+
+def _call_openrouter(model: str, key: str, prompt: str, timeout: int = 90) -> str:
+    body = json.dumps({
+        "model": model,
+        "messages": [{"role": "user", "content": prompt}],
+        "max_tokens": 1000,
+    }).encode("utf-8")
+    req = urllib.request.Request(
+        OR_URL, data=body, method="POST",
+        headers={"Content-Type": "application/json", "Authorization": f"Bearer {key}"},
+    )
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        data = json.load(r)
+    txt = (data.get("choices") or [{}])[0].get("message", {}).get("content", "").strip()
+    if not txt:
+        raise ValueError("respons OpenRouter kosong")
+    return txt[:MAX_OUTPUT_CHARS]
+
+
+def second_opinion(advice: str) -> str | None:
+    """Review independen dari otak kedua (OpenRouter); None bila tidak dikonfig."""
+    key = os.environ.get("OPENROUTER_API_KEY")
+    if not key:
+        return None
+    model = os.environ.get("OPENROUTER_MODEL", OR_MODEL_DEFAULT)
+    try:
+        return _call_openrouter(model, key, CRITIC_PROMPT.format(advice=advice))
+    except (urllib.error.HTTPError, urllib.error.URLError, OSError, ValueError) as e:
+        logging.warning("[%s] OpenRouter %s gagal (non-fatal): %s", BOT_NAME, model, e)
+        return None
+
+
 def send_telegram(text: str) -> bool:
     from notify import send_telegram as _send
     return _send(text)
@@ -124,6 +168,11 @@ def main() -> int:
         return 0
     msg = f"🧠 <b>MUSYAWARAH AI</b> (usulan perbaikan bot — bukan sinyal)\n\n{advice}"
     ok = send_telegram(msg)
+    review = second_opinion(advice)
+    if review:
+        ok2 = send_telegram(f"🔍 <b>REVIEW AI KEDUA</b> (OpenRouter — bukan sinyal)\n\n{review}")
+        advice = advice + "\n\n---\n\nREVIEW AI KEDUA (OpenRouter):\n" + review
+        logging.info("[%s] review kedua terkirim (%s).", BOT_NAME, "OK" if ok2 else "dry")
     try:
         with open("reports/ai_deliberation_last.md", "w", encoding="utf-8") as f:
             f.write(f"# Musyawarah AI ({MODEL})\n\n{advice}\n")
