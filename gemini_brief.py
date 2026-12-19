@@ -15,6 +15,8 @@ import sys
 import urllib.error
 import urllib.request
 
+from notify import send_telegram, strip_html  # RN-074: modul notifikasi bersama
+
 BOT_NAME = "GEMINI-BRIEF"
 # RN-073: migrasi ke gemini-4-hydrogen (stable, konteks 1M) — panduan
 # aistudio.google.com/docs/models/gemini-4-hydrogen.md. Fallback tetap
@@ -41,9 +43,6 @@ PROMPT_TMPL = (
 )
 
 
-def strip_html(text: str) -> str:
-    """Buang tag HTML sisa formatting Telegram."""
-    return re.sub(r"<[^>]+>", "", text or "").strip()
 
 
 def build_prompt(brief: str) -> str:
@@ -75,10 +74,13 @@ def _gemini_once(model: str, api_key: str, prompt: str, timeout: int) -> str:
         "generationConfig": _generation_config(model),
     }).encode("utf-8")
     req = urllib.request.Request(
-        f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={api_key}",
+        f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",
         data=body,
         method="POST",
-        headers={"Content-Type": "application/json", "User-Agent": BOT_NAME},
+        # RN-074: key lewat header (bukan ?key= di URL) agar tidak berisiko
+        # terekam di log eksepsi/trace runner.
+        headers={"Content-Type": "application/json", "User-Agent": BOT_NAME,
+                 "x-goog-api-key": api_key},
     )
     with urllib.request.urlopen(req, timeout=timeout) as r:
         data = json.load(r)
@@ -106,24 +108,6 @@ def call_gemini(api_key: str, prompt: str, timeout: int = 110) -> str:
     raise last_err if last_err else RuntimeError("semua model Gemini gagal")
 
 
-def send_telegram(text: str) -> bool:
-    token = os.environ.get("TELEGRAM_BOT_TOKEN")
-    chat = os.environ.get("TELEGRAM_CHAT_ID")
-    if not token or not chat:
-        logging.info("[%s] TELEGRAM_* tidak diset — mode kering (cetak saja).", BOT_NAME)
-        print(text)
-        return False
-    url = f"https://api.telegram.org/bot{token}/sendMessage"
-    body = json.dumps({"chat_id": chat, "text": text}).encode("utf-8")
-    req = urllib.request.Request(url, data=body, method="POST",
-                                 headers={"Content-Type": "application/json"})
-    try:
-        with urllib.request.urlopen(req, timeout=30) as r:
-            ok = json.load(r).get("ok", False)
-        return bool(ok)
-    except (urllib.error.URLError, OSError, ValueError) as e:
-        logging.warning("[%s] kirim Telegram gagal: %s", BOT_NAME, e)
-        return False
 
 
 def main() -> int:
@@ -138,6 +122,8 @@ def main() -> int:
     if not brief:
         logging.info("[%s] briefing kosong — lewati.", BOT_NAME)
         return 0
+    # RN-074: batasi payload API (rem token); briefing asli tetap utuh di file.
+    brief = brief[:8000]
     try:
         explanation = call_gemini(api_key, build_prompt(brief))
     except Exception as e:  # noqa: BLE001 — non-fatal by contract

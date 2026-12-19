@@ -14,6 +14,8 @@ import sys
 import urllib.error
 import urllib.request
 
+from notify import send_telegram  # RN-074: modul notifikasi bersama
+
 BOT_NAME = "METAAPI-MONITOR"
 LABEL = "🔌 METAAPI MONITOR (baca-saja)"
 ACCOUNTS_URL = "https://api.metaapi.cloud/accounts-api/2.0/accounts"
@@ -48,23 +50,6 @@ def build_message(accounts) -> str:
     return "\n".join(lines)
 
 
-def send_telegram(text: str) -> bool:
-    token = os.environ.get("TELEGRAM_BOT_TOKEN")
-    chat = os.environ.get("TELEGRAM_CHAT_ID")
-    if not token or not chat:
-        logging.info("[%s] TELEGRAM_* tidak diset — mode kering (cetak saja).", BOT_NAME)
-        print(text)
-        return False
-    url = f"https://api.telegram.org/bot{token}/sendMessage"
-    body = json.dumps({"chat_id": chat, "text": text}).encode("utf-8")
-    req = urllib.request.Request(url, data=body, method="POST",
-                                 headers={"Content-Type": "application/json"})
-    try:
-        with urllib.request.urlopen(req, timeout=30) as r:
-            return bool(json.load(r).get("ok", False))
-    except (urllib.error.URLError, OSError, ValueError) as e:
-        logging.warning("[%s] kirim Telegram gagal: %s", BOT_NAME, e)
-        return False
 
 
 def main() -> int:

@@ -26,6 +26,8 @@ import urllib.request
 
 import pandas as pd
 
+from notify import send_telegram  # RN-074: modul notifikasi bersama
+
 BOT_NAME = "FUND-1"
 VERSION = "FUND-1 v1.1 (modifier VIX informasional)"
 LABEL = "🧭 FUND-1 · REZIM FUNDAMENTAL (bukan sinyal trading)"
@@ -155,23 +157,6 @@ def build_message(score, bucket, usd_z, auag_z, flipped, confirmed, vix_note=Non
     return "\n".join(lines)
 
 
-def send_telegram(text: str) -> bool:
-    token = os.environ.get("TELEGRAM_BOT_TOKEN")
-    chat = os.environ.get("TELEGRAM_CHAT_ID")
-    if not token or not chat:
-        logging.info("[%s] TELEGRAM_* tidak diset — mode kering (cetak saja).", BOT_NAME)
-        print(text)
-        return False
-    body = json.dumps({"chat_id": chat, "text": text}).encode("utf-8")
-    req = urllib.request.Request(
-        f"https://api.telegram.org/bot{token}/sendMessage", data=body, method="POST",
-        headers={"Content-Type": "application/json"})
-    try:
-        with urllib.request.urlopen(req, timeout=30) as r:
-            return bool(json.load(r).get("ok", False))
-    except OSError as e:
-        logging.warning("[%s] kirim Telegram gagal: %s", BOT_NAME, e)
-        return False
 
 
 def main() -> int:

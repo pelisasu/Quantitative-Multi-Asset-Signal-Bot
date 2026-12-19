@@ -332,7 +332,8 @@ def require_core_dependencies() -> None:
 def setup_logging() -> None:
     try:
         sys.stdout.reconfigure(line_buffering=True)
-    except Exception:
+    except Exception as e:
+        logging.debug("[bot] fallback non-fatal: %s", e)
         pass
     logging.basicConfig(
         level=logging.INFO,
@@ -386,7 +387,8 @@ def _sig_mid_reference(sig: Dict[str, Any], instrument: str) -> float:
     if me is not None:
         try:
             return float(me)
-        except Exception:
+        except Exception as e:
+            logging.debug("[bot] fallback non-fatal: %s", e)
             pass
     sp = float(sig.get("spread_used") or GLOBAL["spread_pts"].get(instrument, 0.0))
     slip = float(GLOBAL["slippage_pts"].get(instrument, 0.0))
@@ -796,7 +798,8 @@ def _swissquote_parse(payload: Any) -> Optional[Dict[str, float]]:
                         "spread": round(ask - bid, 3),
                         "source": "swissquote_bbo",
                     }
-    except Exception:
+    except Exception as e:
+        logging.debug("[bot] fallback non-fatal: %s", e)
         pass
     return None
 
@@ -806,7 +809,8 @@ def _goldapi_parse(data: Any) -> Optional[Dict[str, float]]:
         px = float((data or {}).get("price", 0) or 0)
         if px > 0:
             return {"bid": px, "ask": px, "mid": round(px, 2), "spread": 0.0, "source": "gold_api"}
-    except Exception:
+    except Exception as e:
+        logging.debug("[bot] fallback non-fatal: %s", e)
         pass
     return None
 
@@ -831,7 +835,8 @@ def _fetch_spot_xau(timeout: int = 8) -> Optional[Dict[str, float]]:
             if q:
                 _SPOT_XAU_CACHE["data"], _SPOT_XAU_CACHE["ts"] = q, now_s
                 return dict(q)
-    except Exception:
+    except Exception as e:
+        logging.debug("[bot] fallback non-fatal: %s", e)
         pass
     try:
         r = _http_get(
@@ -843,7 +848,8 @@ def _fetch_spot_xau(timeout: int = 8) -> Optional[Dict[str, float]]:
             if q:
                 _SPOT_XAU_CACHE["data"], _SPOT_XAU_CACHE["ts"] = q, now_s
                 return dict(q)
-    except Exception:
+    except Exception as e:
+        logging.debug("[bot] fallback non-fatal: %s", e)
         pass
     return None
 
@@ -885,7 +891,8 @@ def fetch_live_microstructure(inst: str, use_cache: bool = True) -> Dict[str, An
                         out["cross_venue"] = other["source"]
                         out["div_bps"] = round(abs(spot["mid"] - other["mid"]) / other["mid"] * 10000.0, 2)
                         out["cross_ok"] = True
-                except Exception:
+                except Exception as e:
+                    logging.debug("[bot] fallback non-fatal: %s", e)
                     pass
             else:
                 if HAS_YF:
@@ -895,7 +902,8 @@ def fetch_live_microstructure(inst: str, use_cache: bool = True) -> Dict[str, An
                         if px > 0:
                             out["price"] = px
                             out["source"] = "yfinance:GC=F"
-                    except Exception:
+                    except Exception as e:
+                        logging.debug("[bot] fallback non-fatal: %s", e)
                         pass
                 if out["price"] is None:
                     r = _http_get(
@@ -917,7 +925,8 @@ def fetch_live_microstructure(inst: str, use_cache: bool = True) -> Dict[str, An
                     if px > 0:
                         out["price"] = px
                         out["source"] = f"yfinance:{yf_sym}"
-                except Exception:
+                except Exception as e:
+                    logging.debug("[bot] fallback non-fatal: %s", e)
                     pass
             if out["price"] is None:
                 r = _http_get(
@@ -1319,7 +1328,8 @@ def _finalize_xau_entry_df(
                 if _q is not None:
                     _raw_last_close = float(_q[0])
                     logging.info(f"[spot-cal] {instrument} {src['name']}: basis dari live ticker (forming bar belum tersedia)")
-            except Exception:
+            except Exception as e:
+                logging.debug("[bot] fallback non-fatal: %s", e)
                 pass
         spot = _fetch_spot_xau()
         if spot and spot.get("mid") and _raw_last_close is None:
@@ -2154,7 +2164,8 @@ def load_calibrated_params() -> Dict[str, Any]:
                         if (":" not in k) or (k.split(":", 1)[0] in INSTRUMENTS)
                     }
                 return {}
-        except Exception:
+        except Exception as e:
+            logging.debug("[bot] fallback non-fatal: %s", e)
             pass
     return {}
 
@@ -2249,7 +2260,8 @@ def fetch_news_events() -> List[Tuple[str, str]]:
                     "ts": now_s,
                     "events": [{"ts": ts_s, "title": t} for ts_s, t in events],
                 }))
-            except Exception:
+            except Exception as e:
+                logging.debug("[bot] fallback non-fatal: %s", e)
                 pass
         return events
 
@@ -2758,7 +2770,8 @@ def evaluate_signal(
                 _pt = thermo_parse_diag(_d)
                 if _pt:
                     thermo_record(instrument, mode, _pt[0], _pt[1])
-            except Exception:
+            except Exception as e:
+                logging.debug("[bot] fallback non-fatal: %s", e)
                 pass
         else:
             _cat = "gate"
@@ -2803,7 +2816,8 @@ def evaluate_signal(
                         logging.info(
                             f"[eval] {instrument} {mode} | info: berlawanan DXY 1h ({dxy_macro['trend']} z={dxy_macro['z']:+.2f} rsi={dxy_macro['rsi']}) — informasional (R-17/RN-019), tidak memblokir"
                         )
-        except Exception:
+        except Exception as e:
+            logging.debug("[bot] fallback non-fatal: %s", e)
             pass
         try:
             ry = _fred_last("DFII10", obs_lookback=6)
@@ -2824,7 +2838,8 @@ def evaluate_signal(
                         logging.info(
                             f"[eval] {instrument} {mode} | info: macro DFII10 delta={ry_delta:+.2f} melawan {direction} (score {score}<{macro_req}) — informasional (R-17/RN-019), tidak memblokir"
                         )
-        except Exception:
+        except Exception as e:
+            logging.debug("[bot] fallback non-fatal: %s", e)
             pass
         try:
             xau_5layer = analyze_xau_5layer_df(df_htf, df_ent, mode, spread_pts=sp_eff, news_active=False)
@@ -2863,7 +2878,8 @@ def evaluate_signal(
             # dihitung & ditampilkan di Telegram sbg informasi struktur, tapi TIDAK
             # lagi mengubah geometri risiko sinyal — paritas 100% dgn backtest.
             pass
-        except Exception:
+        except Exception as e:
+            logging.debug("[bot] fallback non-fatal: %s", e)
             pass
 
     tier = "A+" if (score >= 82 and regime == "TREND" and (xau_5layer is None or xau_5layer.get("verdict") == "EKSEKUSI")) else "A"
@@ -4956,7 +4972,8 @@ def _tg_note_result(ok: bool) -> None:
         else:
             streak = int(state_get(conn, "tg_fail_streak") or 0) + 1
             state_set(conn, "tg_fail_streak", str(streak))
-    except Exception:
+    except Exception as e:
+        logging.debug("[bot] fallback non-fatal: %s", e)
         pass
 
 
@@ -5008,7 +5025,8 @@ def run_internal_doctor(conn: sqlite3.Connection) -> List[str]:
             if age_h > 48.0:
                 _find("WARN", f"cache kalender berita usang ({age_h:.0f}j — fetch kemungkinan gagal beruntun)",
                       "cache DIPERTAHANKAN (masih memuat jadwal sisa minggu); fetch live dicoba ulang tiap 15 menit", True)
-    except Exception:
+    except Exception as e:
+        logging.debug("[bot] fallback non-fatal: %s", e)
         pass
 
     # 3. Evaluasi shadow macet
@@ -5035,7 +5053,8 @@ def run_internal_doctor(conn: sqlite3.Connection) -> List[str]:
         if streak >= 3:
             _find("CRIT", f"Telegram gagal kirim {streak}× beruntun — risiko prof TIDAK menerima sinyal",
                   "cek secret TELEGRAM_BOT_TOKEN/TELEGRAM_CHAT_ID di GitHub & kuota bot", False)
-    except Exception:
+    except Exception as e:
+        logging.debug("[bot] fallback non-fatal: %s", e)
         pass
 
     # 6. Posisi manual zombie (jurnal eksekusi manual tak pernah ditutup)
@@ -5048,7 +5067,8 @@ def run_internal_doctor(conn: sqlite3.Connection) -> List[str]:
         if int(zomb or 0) > 0:
             _find("INFO", f"{zomb} posisi manual berstatus OPEN >7 hari (kemungkinan lupa dicatat tutup)",
                   "perbarui jurnal eksekusi manual agar statistik akun akurat", False)
-    except Exception:
+    except Exception as e:
+        logging.debug("[bot] fallback non-fatal: %s", e)
         pass
 
     if not findings:
@@ -5211,7 +5231,8 @@ def run_audit(conn: sqlite3.Connection) -> None:
         elif ng["mode"] == "none":
             _flag = " ⚠️ gate nonaktif"
         lines.append(f"📰 News gate USD: {_mode_txt}{_flag} | blackout={'AKTIF' if ng['blackout'] else 'tidak'}")
-    except Exception:
+    except Exception as e:
+        logging.debug("[bot] fallback non-fatal: %s", e)
         pass
     # v4.9.23 (RN-042): termometer sinyal — seberapa dekat kandidat terbaik
     # hari ini ke ambang kalibrasi. Laporan jujur jarak, BUKAN alarm.
@@ -5227,7 +5248,8 @@ def run_audit(conn: sqlite3.Connection) -> None:
             lines.append("🌡️ Termometer sinyal: " + " | ".join(_parts))
         else:
             lines.append("🌡️ Termometer sinyal: belum ada kandidat terevaluasi hari ini")
-    except Exception:
+    except Exception as e:
+        logging.debug("[bot] fallback non-fatal: %s", e)
         pass
     if hibernating:
         lines.append("⚠️ Status: SAFE MODE (hibernasi aktif)")
@@ -5508,7 +5530,8 @@ def main() -> None:
         )
         logging.info(f"[startup] saldo dasar: {ACCOUNT['balance']:.2f} USD | {_risk_note} | SL lebih lebar dari anggaran min-lot akan ditolak jujur (overshoot)")
         logging.info(f"[startup] spesifikasi kontrak (cocokkan dgn broker MT5 Anda!): {_specs}")
-    except Exception:
+    except Exception as e:
+        logging.debug("[bot] fallback non-fatal: %s", e)
         pass
 
     logging.info(f"[run] {BOT_VERSION} mode={args.mode} exit_style={EXIT_STYLE} start={now_utc_iso()}")
@@ -5564,7 +5587,8 @@ def main() -> None:
                 for k, v in _REJECTS_DETAIL.items():
                     cur_d[k] = int(cur_d.get(k, 0)) + int(v)
                 state_set(conn, "reject_counts_detail", json.dumps(cur_d))
-        except Exception:
+        except Exception as e:
+            logging.debug("[bot] fallback non-fatal: %s", e)
             pass
         # v4.9.23 (RN-042): flush termometer sinyal harian ke state (digabung
         # harian agar max lintas run tetap tersimpan di DB durable).

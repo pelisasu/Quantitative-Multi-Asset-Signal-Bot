@@ -19,6 +19,8 @@ from typing import Any, Dict, List, Optional, Tuple
 
 import requests
 
+from notify import send_telegram  # RN-074: modul notifikasi bersama
+
 DB_PATH = os.getenv("BOT_STATE_DB", "trading_signals_v4_2.db")
 TD_BASE = "https://api.telegram.org"
 NOW_UTC = timezone.utc
@@ -42,22 +44,6 @@ def _age_hours(val: Optional[str], now: datetime) -> Optional[float]:
     return (now - ts).total_seconds() / 3600.0
 
 
-def send_telegram(text: str) -> bool:
-    token = os.getenv("TELEGRAM_BOT_TOKEN", "")
-    chat_id = os.getenv("TELEGRAM_CHAT_ID", "")
-    if not token or not chat_id:
-        logging.warning("[tg] token/chat kosong — laporan tidak terkirim")
-        return False
-    try:
-        r = requests.post(
-            f"{TD_BASE}/bot{token}/sendMessage",
-            data={"chat_id": chat_id, "parse_mode": "HTML", "text": text[:4000]},
-            timeout=18,
-        )
-        return r.ok
-    except Exception as exc:
-        logging.warning(f"[tg] gagal: {exc}")
-        return False
 
 
 def build_digest(conn: sqlite3.Connection, now: Optional[datetime] = None) -> Tuple[str, Dict[str, Any]]:
@@ -129,7 +115,7 @@ def build_digest(conn: sqlite3.Connection, now: Optional[datetime] = None) -> Tu
     cmp_path = os.getenv("COMPARE_STATE_DB", "compare_state.db")
     if os.path.exists(cmp_path):
         try:
-            c2 = sqlite3.connect(cmp_path)
+            c2 = sqlite3.connect(cmp_path, timeout=30.0)
             crow = c2.execute(
                 "SELECT COUNT(*), COALESCE(SUM(CASE WHEN status='CLOSED' AND result_r>0 THEN 1 ELSE 0 END),0), "
                 "COALESCE(SUM(CASE WHEN status='CLOSED' THEN result_r ELSE 0 END),0.0) "
@@ -139,8 +125,8 @@ def build_digest(conn: sqlite3.Connection, now: Optional[datetime] = None) -> Tu
             if crow and int(crow[0]):
                 wr = 100.0 * int(crow[1]) / int(crow[0])
                 lines += ["", f"🔵 <b>Pebanding</b> 7 hari: {int(crow[0])} sinyal | menang {int(crow[1])} (WR {wr:.0f}%) | ΣR {float(crow[2]):+.2f}"]
-        except sqlite3.Error:
-            pass
+        except sqlite3.Error as e:
+            logging.warning("[weekly-digest] DB pebanding tidak terbaca (lewati): %s", e)
 
     lines += ["", "⚡ Laporan otomatis mingguan — tanpa perlu bertanya."]
     return "\n".join(lines), stats

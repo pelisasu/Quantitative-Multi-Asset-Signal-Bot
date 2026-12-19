@@ -36,6 +36,8 @@ import requests
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from multi_feed_loader import fetch_ohlcv_with_failover, fetch_spot_xau_swissquote  # noqa: E402
 
+from notify import send_telegram  # RN-074: modul notifikasi bersama
+
 ANALYST_VERSION = "ra1.2.2"
 STATE_FILE = Path(__file__).resolve().parent / "analyst_state.json"
 JOURNAL_FILE = Path(__file__).resolve().parent / "analyst_journal.jsonl"
@@ -555,27 +557,6 @@ def format_message(res: Dict[str, Any], source: str, now: datetime,
     return body
 
 
-def send_telegram(text: str) -> bool:
-    token = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
-    chat = os.getenv("TELEGRAM_CHAT_ID", "").strip()
-    if not token or not chat:
-        log.warning("TELEGRAM_BOT_TOKEN/CHAT_ID kosong — pesan TIDAK terkirim (dicetak ke log saja)")
-        print(text)
-        return False
-    try:
-        r = requests.post(
-            f"https://api.telegram.org/bot{token}/sendMessage",
-            json={"chat_id": chat, "text": text, "parse_mode": "HTML",
-                  "disable_web_page_preview": True},
-            timeout=15,
-        )
-        if r.status_code != 200:
-            log.error("Telegram HTTP %s: %s", r.status_code, r.text[:200])
-            return False
-        return True
-    except Exception as e:
-        log.error("Telegram gagal: %s: %s", type(e).__name__, e)
-        return False
 
 
 # ---------------------------------------------------------------------------

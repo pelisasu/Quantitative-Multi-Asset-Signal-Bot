@@ -15,6 +15,8 @@ Jalankan: python3 sirine_bot.py   (butuh env TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_I
 import os, json, io, sys, urllib.request
 from datetime import datetime, timezone, timedelta
 
+from notify import send_telegram  # RN-074: modul notifikasi bersama
+
 BOT_NAME = "SIRINE-1"
 STATE_BRANCH_URL = ("https://raw.githubusercontent.com/pelisasu/"
                     "Quantitative-Multi-Asset-Signal-Bot/state-data/sirine_state.json")
@@ -106,20 +108,6 @@ def load_state():
     except Exception:
         return {}
 
-def send_telegram(text):
-    tok, chat = os.environ.get("TELEGRAM_BOT_TOKEN"), os.environ.get("TELEGRAM_CHAT_ID")
-    if not tok or not chat:
-        print("[sirine] telegram env kosong — notif dilewati (mode kering)")
-        return False
-    url = f"https://api.telegram.org/bot{tok}/sendMessage"
-    data = json.dumps({"chat_id": chat, "text": text, "parse_mode": "HTML"}).encode()
-    req = urllib.request.Request(url, data=data, headers={"Content-Type": "application/json"})
-    try:
-        urllib.request.urlopen(req, timeout=20)
-        return True
-    except Exception as e:
-        print(f"[sirine] telegram gagal: {str(e)[:120]}")
-        return False
 
 def main():
     now = datetime.now(timezone.utc)
