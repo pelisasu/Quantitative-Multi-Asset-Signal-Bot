@@ -13,6 +13,17 @@ on:
     # v4.9.17 (RN-024): slot cadangan ekstra — GitHub sering drop 2+ slot berturut-turut
     - cron: "9 * * * *"
     - cron: "39 * * * *"
+    # RN-088 (rembuk Groq 2026-12-20): detak dirapatkan -> celah maksimum 5 menit,
+    # agar cron yang ditunda/di-drop tetap dikejar slot berikutnya sebelum sinyal basi.
+    # Repo publik = menit Actions gratis; dedup DB mencegah sinyal ganda.
+    - cron: "8 * * * *"
+    - cron: "13 * * * *"
+    - cron: "23 * * * *"
+    - cron: "28 * * * *"
+    - cron: "38 * * * *"
+    - cron: "43 * * * *"
+    - cron: "53 * * * *"
+    - cron: "58 * * * *"
 
   workflow_run:
     workflows: ["Bot Daily Audit (Forensik & Dead-Man's Switch)"]
