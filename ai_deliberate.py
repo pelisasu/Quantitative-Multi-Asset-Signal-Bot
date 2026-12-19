@@ -24,9 +24,12 @@ BOT_NAME = "AI-MUSYAWARAH"
 MODEL = "gemini-4-hydrogen"
 FALLBACK_MODELS = ["gemini-flash-latest"]
 # RN-077: otak kedua via OpenRouter (opsional). Key dari env
-# OPENROUTER_API_KEY; model bebas diubah lewat OPENROUTER_MODEL.
+# OPENROUTER_API_KEY; default openrouter/free (gratis, tidak memakai kredit);
+# model bebas diubah lewat OPENROUTER_MODEL.
 OR_URL = "https://openrouter.ai/api/v1/chat/completions"
-OR_MODEL_DEFAULT = "google/gemini-2.5-flash-lite"
+OR_MODEL_DEFAULT = "openrouter/free"
+OR_REFERER = "https://github.com/pelisasu/Quantitative-Multi-Asset-Signal-Bot"
+OR_TITLE = "Quantitative-Multi-Asset-Signal-Bot"
 MAX_PAYLOAD_CHARS = 6000
 MAX_OUTPUT_CHARS = 2200
 
@@ -124,11 +127,14 @@ def _call_openrouter(model: str, key: str, prompt: str, timeout: int = 90) -> st
     }).encode("utf-8")
     req = urllib.request.Request(
         OR_URL, data=body, method="POST",
-        headers={"Content-Type": "application/json", "Authorization": f"Bearer {key}"},
+        headers={"Content-Type": "application/json",
+                 "Authorization": f"Bearer {key}",
+                 "HTTP-Referer": OR_REFERER,
+                 "X-Title": OR_TITLE},
     )
     with urllib.request.urlopen(req, timeout=timeout) as r:
         data = json.load(r)
-    txt = (data.get("choices") or [{}])[0].get("message", {}).get("content", "").strip()
+    txt = ((data.get("choices") or [{}])[0].get("message", {}).get("content") or "").strip()
     if not txt:
         raise ValueError("respons OpenRouter kosong")
     return txt[:MAX_OUTPUT_CHARS]
