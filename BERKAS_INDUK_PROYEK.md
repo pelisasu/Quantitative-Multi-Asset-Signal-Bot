@@ -29,7 +29,7 @@
 - Isi: bot sinyal XAUUSD multi-mesin + workflows GitHub Actions yang jalan
   otomatis 24/7 (audit 4×/hari, musyawarah AI 1×/hari, Telegram alerts).
 <!-- DINAMIS:STATUS -->
-- Pembaruan otomatis: **2026-12-19 06:31 UTC** | commit terakhir: `1054b675 RN-084: berkas induk proyek — satu file salin-tempel untuk membangkitka`
+- Pembaruan otomatis: **2026-12-19 09:49 UTC** | commit terakhir: `7fd566b RN-086: label notifikasi hasil pebanding jujur — mesin murni (tanpa SL/T`
 - Champion mesin: **dual_macd_m5_fib (5,13)/(13,34) — +96.8R PF 2.61 (RN-082)** (angka replay, bukan jaminan live).
 - Gate audit `audit_real_1h_2y_swing.json`: **PASSED**
 - Gate audit `audit_real_15m_bot.json`: **INSUFFICIENT_SAMPLE**
@@ -83,18 +83,7 @@
 ## 6. SEJARAH RINGKAS (baca detail di commit RN-051..RN-083)
 
 <!-- DINAMIS:SEJARAH -->
-- 1054b675 RN-084: berkas induk proyek — satu file salin-tempel untuk membangkitkan insinyur di sesi/akun baru
-- 007837a5 RN-083: prompt handoff untuk sesi Vibe baru (tinggal salin-tempel)
-- 88a7d483 RN-082: harness ketahanan mesin + komite 4 otak menolak 2 kandidat M15 (plateau 0/8, overfit) — champion dual_macd_m5_fib terkonfirmasi
-- a0b3d7e6 RN-081: gate audit jujur secara statistik — sampel OOS tipis = INSUFFICIENT_SAMPLE, bukan tuduhan edge negatif (min_oos_trades 1->10)
-- 450b0d5f RN-080: pintu uji musyawarah via workflow_dispatch (force_musyawarah)
-- 1f141194 RN-079: otak keempat NVIDIA NIM + rantai darurat 3 lapis (Groq->NVIDIA->OpenRouter)
-- aa86db9b RN-078: otak ketiga Groq (gpt-oss-120b) — reviewer bila OpenRouter absen + otak cadangan bila rantai Gemini gagal total; User-Agent eksplisit (Groq menolak UA urllib default)
-- 81193b51 RN-077b: default otak kedua -> openrouter/free (gratis) + header atribusi + tahan content:null dari model reasoning
-- 9bac31a7 RN-077a: jalur secret OPENROUTER_API_KEY di step musyawarah (aktif otomatis saat secret dipasang pemilik)
-- 3081b14e RN-077: otak kedua musyawarah AI via OpenRouter (env OPENROUTER_API_KEY/OPENROUTER_MODEL, non-fatal, review independen atas usulan Gemini; key tidak pernah hardcode)
-- 5bdfd0e0 RN-076: kolaborasi AI Studio berputar (usulan Gemini tersimpan ke reports/ + artifact, kontrak dijaga test) + uji stabilitas 6 fold — Fib 5/6 positif +95.6R, Appel 3/6 +22.5R; tanpa perubahan live (adopsi tetap n>=20)
-- 68a1cae8 RN-075: musyawarah AI — Gemini gemini-4-hydrogen mengusulkan perbaikan bot (1x/hari di audit 13:xx UTC, key header, tanpa param terlarang, non-fatal; AI hanya konsultan, tidak pernah menyentuh sinyal/kode)
+- 7fd566b RN-086: label notifikasi hasil pebanding jujur — mesin murni (tanpa SL/TP) kini 'EXIT CROSS BALIK', bukan 'SL TERSENTUH' yang menyesatkan
 <!-- DINAMIS:SEJARAH:SELESAI -->
 
 ## 7. PANTAUAN & RENCANA
