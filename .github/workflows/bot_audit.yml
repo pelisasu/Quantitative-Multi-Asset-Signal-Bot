@@ -132,6 +132,21 @@ jobs:
           # ke bahasa sederhana utk pemilik. Tanpa kunci / gagal API -> rapi, non-fatal.
           python gemini_brief.py || echo "::warning::gemini_brief gagal (tidak fatal)"
 
+      - name: Musyawarah AI (Gemini usulan perbaikan — BUKAN sinyal) — RN-075
+        if: always()
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+        run: |
+          set -euo pipefail
+          # 1x/hari saja (audit 13:xx UTC = 20:35 WIB) — hemat kuota, tidak spam.
+          if [ "$(date -u +%H)" != "13" ]; then
+            echo "bukan slot musyawarah (hanya 13:xx UTC) — lewati"
+            exit 0
+          fi
+          python ai_deliberate.py || echo "::warning::ai_deliberate gagal (tidak fatal)"
+
       - name: Monitor akun MT5 via MetaApi (STRIKT baca-saja) — v4.9.18
         if: always()
         env:

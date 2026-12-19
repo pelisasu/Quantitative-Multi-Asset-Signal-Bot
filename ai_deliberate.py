@@ -1,0 +1,134 @@
+#!/usr/bin/env python3
+"""RN-075 — MUSYAWARAH AI: Gemini (AI Studio) mengusulkan perbaikan bot.
+
+Kontrak (dijaga ketat):
+- AI HANYA menerima RINGKASAN statistik terstruktur (hasil audit, ledger,
+  snapshot replay) dan mengembalikan USULAN perbaikan dalam bahasa sederhana.
+- AI TIDAK PERNAH menghasilkan sinyal, entry, SL/TP, atau mengubah kode.
+- Setiap usulan dari AI WAJIB lewat review agent + test suite sebelum
+  diterapkan (AI = konsultan, bukan pembuat keputusan).
+- Tanpa GEMINI_API_KEY / gagal API -> exit 0, non-fatal. Model:
+  gemini-4-hydrogen, key via header, tanpa parameter terlarang
+  (temperature/top_p/top_k/cached_content/thinkingBudget).
+"""
+from __future__ import annotations
+
+import json
+import logging
+import os
+import sys
+import urllib.error
+import urllib.request
+
+BOT_NAME = "AI-MUSYAWARAH"
+MODEL = "gemini-4-hydrogen"
+FALLBACK_MODELS = ["gemini-flash-latest"]
+MAX_PAYLOAD_CHARS = 6000
+MAX_OUTPUT_CHARS = 2200
+
+ENGINE_SNAPSHOT = (
+    "Snapshot replay RN-072 (GC=F 60d, biaya 0.15R/trade): "
+    "dual_macd_m5 n=71 SR +18.9R PF 1.28; dual_macd_m5_fib n=83 SR +96.8R PF 2.61 "
+    "(worst -19.4R); meanrev(TP3.0) n=47 SR +6.33R PF 1.21; breakout(EMA200) n=32 "
+    "SR +8.20R PF 1.42; turtle(2y) n=13 SR +3.05R PF 1.38. Live pebanding: 5 sinyal "
+    "meanrev-era SR -1.38R. Sampel live masih kecil — angka replay bukan jaminan."
+)
+
+PROMPT_TMPL = (
+    "Kamu konsultan kuantitatif senior untuk bot trading XAUUSD. Di bawah ini "
+    "RINGKASAN STATUS bot (bukan ajakan memberi sinyal).\n\n"
+    "ATURAN WAJIB:\n"
+    "1. JANGAN memberi saran beli/jual, prediksi harga, atau angka entry/SL/TP baru.\n"
+    "2. TUGASMU: usulkan 2-4 PERBAIKAN KUALITAS bot (mis. disiplin risiko, "
+    "higiene sinyal, robustness uji, efisiensi operasional) yang paling bernilai "
+    "saat ini, prioritas tertinggi dulu.\n"
+    "3. Tiap usulan: 1 baris judul + 1-2 kalimat alasan + 1 kalimat risiko/hal "
+    "yang harus diuji. Maksimal total 1800 karakter, teks biasa, bahasa Indonesia "
+    "santai untuk pemilik bot.\n"
+    "4. Akhiri dengan persis kalimat: 'Usulan hanya bahan review — keputusan "
+    "tetap lewat uji otomatis sebelum diterapkan.'\n\n"
+    "STATUS:\n{status}"
+)
+
+
+def build_status() -> str:
+    parts = [ENGINE_SNAPSHOT]
+    for path in ("reports/audit_real_1h_2y_swing.json", "reports/audit_real_15m_bot.json"):
+        try:
+            with open(path, encoding="utf-8") as f:
+                d = json.load(f)
+            qg = d.get("quality_gate") or {}
+            parts.append(
+                f"{path}: bars={d.get('bars_count')} sumber={d.get('data_source')} "
+                f"gate={qg.get('status', qg.get('passed', '?'))}"
+            )
+        except Exception as e:  # noqa: BLE001 — ringkasan boleh kurang, non-fatal
+            logging.info("[%s] %s tidak terbaca: %s", BOT_NAME, path, e)
+    status = "\n".join(parts)
+    return status[:MAX_PAYLOAD_CHARS]
+
+
+def _call(model: str, api_key: str, prompt: str, timeout: int = 90) -> str:
+    body = json.dumps({
+        "contents": [{"parts": [{"text": prompt}]}],
+        "generationConfig": {
+            "maxOutputTokens": 1200,
+            "thinkingConfig": {"thinkingLevel": "low"},
+        },
+    }).encode("utf-8")
+    req = urllib.request.Request(
+        f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",
+        data=body, method="POST",
+        headers={"Content-Type": "application/json", "User-Agent": BOT_NAME,
+                 "x-goog-api-key": api_key},
+    )
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        data = json.load(r)
+    parts = (data.get("candidates") or [{}])[0].get("content", {}).get("parts", [])
+    text = "".join(p.get("text", "") for p in parts).strip()
+    if not text:
+        raise ValueError("respons Gemini kosong")
+    return text[:MAX_OUTPUT_CHARS]
+
+
+def call_gemini(api_key: str, prompt: str) -> str:
+    last_err: Exception | None = None
+    for model in [MODEL] + FALLBACK_MODELS:
+        for attempt in (1, 2):
+            try:
+                return _call(model, api_key, prompt)
+            except (urllib.error.HTTPError, urllib.error.URLError, OSError, ValueError) as e:
+                last_err = e
+                logging.warning("[%s] %s percobaan %d gagal: %s", BOT_NAME, model, attempt, e)
+    raise last_err if last_err else RuntimeError("semua model gagal")
+
+
+def send_telegram(text: str) -> bool:
+    from notify import send_telegram as _send
+    return _send(text)
+
+
+def main() -> int:
+    api_key = os.environ.get("GEMINI_API_KEY")
+    if not api_key:
+        logging.info("[%s] GEMINI_API_KEY tidak diset — lewati (non-fatal).", BOT_NAME)
+        return 0
+    status = build_status()
+    if len(status) < 50:
+        logging.info("[%s] status terlalu tipis — lewati.", BOT_NAME)
+        return 0
+    try:
+        advice = call_gemini(api_key, PROMPT_TMPL.format(status=status))
+    except Exception as e:  # noqa: BLE001 — non-fatal by contract
+        logging.warning("[%s] panggilan Gemini gagal (tidak fatal): %s", BOT_NAME, e)
+        return 0
+    msg = f"🧠 <b>MUSYAWARAH AI</b> (usulan perbaikan bot — bukan sinyal)\n\n{advice}"
+    ok = send_telegram(msg)
+    print(advice)
+    logging.info("[%s] usulan AI terkirim (%s).", BOT_NAME, "Telegram OK" if ok else "dry mode")
+    return 0
+
+
+if __name__ == "__main__":
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
+    sys.exit(main())
