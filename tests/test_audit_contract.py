@@ -54,6 +54,42 @@ def test_synthetic_data_fails_prod_gate_by_default():
     assert any("sintetis" in r.lower() for r in gate["reasons"])
 
 
+def test_insufficient_oos_sample_is_not_negative_edge():
+    cfg = XAUUSDConfig(min_oos_trades=10, min_oos_expectancy_r=0.05, max_mc_p95_dd_pct=99.0)
+    gate = evaluate_gate(
+        oos={"trades": 2, "expectancy_r": -1.022},
+        mc={"max_dd_p95_pct": 5.0},
+        causality={"passed": True},
+        static_findings=[],
+        cfg=cfg,
+        data_source="HISTORICAL_CSV:real.csv",
+        allow_synthetic_gate=False,
+    )
+    assert gate["passed"] is False
+    assert gate["status"] == "INSUFFICIENT_SAMPLE"
+    assert any("bukan bukti edge negatif" in r for r in gate["reasons"])
+
+
+def test_adequate_sample_negative_edge_still_fails():
+    cfg = XAUUSDConfig(min_oos_trades=10, min_oos_expectancy_r=0.05, max_mc_p95_dd_pct=99.0)
+    gate = evaluate_gate(
+        oos={"trades": 25, "expectancy_r": -0.5},
+        mc={"max_dd_p95_pct": 5.0},
+        causality={"passed": True},
+        static_findings=[],
+        cfg=cfg,
+        data_source="HISTORICAL_CSV:real.csv",
+        allow_synthetic_gate=False,
+    )
+    assert gate["passed"] is False
+    assert gate["status"] == "FAILED"
+    assert any("OOS expectancy" in r for r in gate["reasons"])
+
+
+def test_default_min_oos_trades_is_10():
+    assert XAUUSDConfig().min_oos_trades == 10
+
+
 def test_required_governance_files_exist():
     root = Path(__file__).resolve().parent.parent
     assert (root / ".github" / "CODEOWNERS").exists()

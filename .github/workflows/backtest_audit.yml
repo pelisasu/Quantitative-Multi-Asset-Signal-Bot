@@ -46,7 +46,7 @@ jobs:
           set -euo pipefail
           python vibe_github_xauusd_architect.py --timeframe 15m \
             --allow-synthetic-gate \
-            --min-oos-exp -10 --max-mc-p95-dd 99 \
+            --min-oos-exp -10 --min-oos-trades 1 --max-mc-p95-dd 99 \
             --output reports/audit_smoke_15m.json \
             --ledger reports/proof_ledger.json \
             $( [ "${{ inputs.strict }}" != "false" ] && echo "--strict-gate" )

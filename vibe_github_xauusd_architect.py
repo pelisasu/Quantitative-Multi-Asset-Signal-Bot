@@ -40,7 +40,7 @@ class XAUUSDConfig:
     mc_seed: int = 42
     mc_bootstrap: bool = False
     mc_ruin_dd_pct: float = 25.0
-    min_oos_trades: int = 1
+    min_oos_trades: int = 10
     min_oos_expectancy_r: float = 0.05
     max_mc_p95_dd_pct: float = 18.0
     require_historical_for_prod_gate: bool = True
@@ -445,20 +445,34 @@ def run_monte_carlo(trades: pd.DataFrame, cfg: XAUUSDConfig) -> dict:
 
 
 def evaluate_gate(oos: dict, mc: dict, causality: dict, static_findings: list[dict], cfg: XAUUSDConfig, data_source: str, allow_synthetic_gate: bool) -> dict:
+    # RN-081: gate jujur secara statistik. Ekspektasi dari < min_oos_trades
+    # trade adalah noise (kasus nyata: 2 trade OOS diberi status FAILED).
+    # Sampel tipis = INSUFFICIENT_SAMPLE (passed tetap False — tidak pernah
+    # hijau dari sampel tipis), bukan bukti edge negatif.
     reasons = []
+    sample_short = oos["trades"] < cfg.min_oos_trades
     if data_source == "SYNTHETIC" and cfg.require_historical_for_prod_gate and not allow_synthetic_gate:
         reasons.append("Data sintetis dilarang lulus gate produksi")
     if static_findings:
         reasons.append(f"Static lookahead findings: {len(static_findings)}")
     if not causality.get("passed", False):
         reasons.append("Causality check gagal")
-    if oos["trades"] < cfg.min_oos_trades:
-        reasons.append(f"OOS trades {oos['trades']} < {cfg.min_oos_trades}")
-    if oos["expectancy_r"] <= cfg.min_oos_expectancy_r:
-        reasons.append(f"OOS expectancy {oos['expectancy_r']:.3f}R <= {cfg.min_oos_expectancy_r:.3f}R")
-    if mc["max_dd_p95_pct"] > cfg.max_mc_p95_dd_pct:
-        reasons.append(f"MC P95 DD {mc['max_dd_p95_pct']:.2f}% > {cfg.max_mc_p95_dd_pct:.2f}%")
-    status = "FAILED" if reasons else ("PASSED_SYNTHETIC_SMOKE" if data_source == "SYNTHETIC" else "PASSED")
+    if sample_short:
+        reasons.append(
+            f"Sampel OOS kurang: {oos['trades']} trade < min {cfg.min_oos_trades} — "
+            f"ekspektasi {oos['expectancy_r']:.3f}R tidak dapat dinilai (bukan bukti edge negatif)"
+        )
+    else:
+        if oos["expectancy_r"] <= cfg.min_oos_expectancy_r:
+            reasons.append(f"OOS expectancy {oos['expectancy_r']:.3f}R <= {cfg.min_oos_expectancy_r:.3f}R")
+        if mc["max_dd_p95_pct"] > cfg.max_mc_p95_dd_pct:
+            reasons.append(f"MC P95 DD {mc['max_dd_p95_pct']:.2f}% > {cfg.max_mc_p95_dd_pct:.2f}%")
+    if not reasons:
+        status = "PASSED_SYNTHETIC_SMOKE" if data_source == "SYNTHETIC" else "PASSED"
+    elif sample_short and len(reasons) == 1:
+        status = "INSUFFICIENT_SAMPLE"
+    else:
+        status = "FAILED"
     return {"passed": len(reasons) == 0, "status": status, "reasons": reasons}
 
 
@@ -543,6 +557,7 @@ def main() -> None:
     parser.add_argument("--slippage", type=float, default=0.15)
     parser.add_argument("--cost-stress-mult", type=float, default=1.0)
     parser.add_argument("--min-oos-exp", type=float, default=0.05)
+    parser.add_argument("--min-oos-trades", type=int, default=10)
     parser.add_argument("--max-mc-p95-dd", type=float, default=18.0)
     parser.add_argument("--output", default="reports/vibe_xauusd_audit.json")
     parser.add_argument("--ledger", default="reports/proof_ledger.json")
@@ -574,6 +589,7 @@ def main() -> None:
         slippage_points=args.slippage,
         cost_stress_mult=args.cost_stress_mult,
         min_oos_expectancy_r=args.min_oos_exp,
+        min_oos_trades=args.min_oos_trades,
         max_mc_p95_dd_pct=args.max_mc_p95_dd,
     )
     payload = run_architect_audit(df=df, cfg=cfg, data_source=data_source, allow_synthetic_gate=args.allow_synthetic_gate, repo_root=Path(args.repo_root))

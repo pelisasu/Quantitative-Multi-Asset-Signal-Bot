@@ -1,14 +1,14 @@
 {
-  "generated_at_utc": "2026-12-18T07:15:17.709510+00:00",
-  "data_source": "HISTORICAL_CSV:gc_15m_real_lc.csv",
+  "generated_at_utc": "2026-12-19T04:51:27.133743+00:00",
+  "data_source": "HISTORICAL_CSV:gc_f_15m_60d.csv",
   "sample_adequacy": "PRELIMINER",
-  "bars_count": 4452,
+  "bars_count": 4557,
   "config": {
     "symbol": "XAUUSD",
     "timeframe": "15m",
     "spread_points": 0.3,
     "slippage_points": 0.15,
-    "cost_stress_mult": 2.0,
+    "cost_stress_mult": 1.0,
     "commission_per_trade": 0.0,
     "risk_per_trade_usd": 100.0,
     "initial_equity_usd": 10000.0,
@@ -39,7 +39,7 @@
     "mc_seed": 42,
     "mc_bootstrap": false,
     "mc_ruin_dd_pct": 25.0,
-    "min_oos_trades": 1,
+    "min_oos_trades": 10,
     "min_oos_expectancy_r": 0.05,
     "max_mc_p95_dd_pct": 18.0,
     "require_historical_for_prod_gate": true
@@ -102,56 +102,123 @@
     "violations": []
   },
   "overall": {
-    "trades": 44,
-    "win_rate": 38.64,
-    "profit_factor": 0.99,
-    "expectancy_r": -0.005,
-    "max_drawdown_pct": 13.9,
-    "net_pnl_usd": -24.18
+    "trades": 16,
+    "win_rate": 50.0,
+    "profit_factor": 1.81,
+    "expectancy_r": 0.324,
+    "max_drawdown_pct": 5.17,
+    "net_pnl_usd": 518.01
   },
   "in_sample": {
-    "trades": 42,
-    "win_rate": 40.48,
-    "profit_factor": 1.07,
-    "expectancy_r": 0.043,
-    "max_drawdown_pct": 13.9,
-    "net_pnl_usd": 180.31
+    "trades": 15,
+    "win_rate": 46.67,
+    "profit_factor": 1.55,
+    "expectancy_r": 0.236,
+    "max_drawdown_pct": 5.17,
+    "net_pnl_usd": 353.56
   },
   "out_of_sample": {
-    "trades": 2,
-    "win_rate": 0.0,
-    "profit_factor": 0.0,
-    "expectancy_r": -1.022,
-    "max_drawdown_pct": 1.03,
-    "net_pnl_usd": -204.49
+    "trades": 1,
+    "win_rate": 100.0,
+    "profit_factor": 999.0,
+    "expectancy_r": 1.644,
+    "max_drawdown_pct": 0.0,
+    "net_pnl_usd": 164.44
   },
   "stress_2x_out_of_sample": {
-    "trades": 2,
-    "win_rate": 0.0,
-    "profit_factor": 0.0,
-    "expectancy_r": -1.045,
-    "max_drawdown_pct": 1.06,
-    "net_pnl_usd": -208.99
+    "trades": 1,
+    "win_rate": 100.0,
+    "profit_factor": 999.0,
+    "expectancy_r": 1.622,
+    "max_drawdown_pct": 0.0,
+    "net_pnl_usd": 162.22
   },
   "walk_forward": {
-    "folds_count": 52,
+    "folds_count": 53,
     "summary": {
-      "positive_folds_ratio": 0.12,
-      "avg_test_expectancy_r": -0.025
+      "positive_folds_ratio": 0.15,
+      "avg_test_expectancy_r": 0.077
+    }
+  },
+  "walk_forward_trades": {
+    "folds_count": 8,
+    "folds_with_trades": 8,
+    "folds": [
+      {
+        "fold": 1,
+        "trades": 2,
+        "expectancy_r": 0.767,
+        "profit_factor": 14.38,
+        "win_rate": 50.0
+      },
+      {
+        "fold": 2,
+        "trades": 2,
+        "expectancy_r": -0.582,
+        "profit_factor": 0.0,
+        "win_rate": 0.0
+      },
+      {
+        "fold": 3,
+        "trades": 2,
+        "expectancy_r": -1.027,
+        "profit_factor": 0.0,
+        "win_rate": 0.0
+      },
+      {
+        "fold": 4,
+        "trades": 2,
+        "expectancy_r": -1.016,
+        "profit_factor": 0.0,
+        "win_rate": 0.0
+      },
+      {
+        "fold": 5,
+        "trades": 2,
+        "expectancy_r": 0.836,
+        "profit_factor": 999.0,
+        "win_rate": 100.0
+      },
+      {
+        "fold": 6,
+        "trades": 2,
+        "expectancy_r": 0.315,
+        "profit_factor": 1.62,
+        "win_rate": 50.0
+      },
+      {
+        "fold": 7,
+        "trades": 2,
+        "expectancy_r": 1.648,
+        "profit_factor": 999.0,
+        "win_rate": 100.0
+      },
+      {
+        "fold": 8,
+        "trades": 2,
+        "expectancy_r": 1.649,
+        "profit_factor": 999.0,
+        "win_rate": 100.0
+      }
+    ],
+    "summary": {
+      "positive_folds_ratio": 0.62,
+      "avg_expectancy_r": 0.324,
+      "min_fold_expectancy_r": -1.027
     }
   },
   "monte_carlo": {
     "simulations": 1000,
-    "max_dd_median_pct": 7.86,
-    "max_dd_p95_pct": 11.96,
-    "max_dd_p99_pct": 13.8,
+    "max_dd_median_pct": 2.89,
+    "max_dd_p95_pct": 4.41,
+    "max_dd_p99_pct": 5.08,
     "ruin_probability_pct": 0.0
   },
   "quality_gate": {
     "passed": false,
-    "status": "FAILED",
+    "status": "INSUFFICIENT_SAMPLE",
     "reasons": [
-      "OOS expectancy -1.022R <= 0.050R"
+      "Sampel OOS kurang: 1 trade < min 10 \u2014 ekspektasi 1.644R tidak dapat dinilai (bukan bukti edge negatif)"
     ]
   }
 }
