@@ -97,6 +97,63 @@ class DigestTests(unittest.TestCase):
             text, _ = wd.build_digest(conn, NOW)
         self.assertNotIn("Pebanding</b> 7 hari", text)
 
+    # ---------------- RN-093: rekap per mesin + jurnal Revo ----------------
+    def _cmp_db(self, tmp_path):
+        p = tmp_path / "compare_state.db"
+        c = sqlite3.connect(p)
+        c.execute(
+            "CREATE TABLE signals(id INTEGER PRIMARY KEY, created_utc TEXT NOT NULL,"
+            " mode TEXT NOT NULL, direction TEXT NOT NULL, status TEXT, result_r REAL,"
+            " entry REAL, sl REAL, tp REAL, reason TEXT)"
+        )
+        rows = [
+            ("2026-12-18T10:00:00Z", "SCALPING2F", "BUY", "CLOSED", 2.0),
+            ("2026-12-18T11:00:00Z", "SCALPING2F", "SELL", "CLOSED", -1.0),
+            ("2026-12-17T09:00:00Z", "INTRADAY2", "BUY", "CLOSED", 1.5),
+            # mode lama: hanya ada di akumulasi (tidak trading minggu ini)
+            ("2026-11-01T09:00:00Z", "SWING", "BUY", "CLOSED", 0.8),
+        ]
+        c.executemany(
+            "INSERT INTO signals(created_utc, mode, direction, status, result_r)"
+            " VALUES(?,?,?,?,?)", rows)
+        c.commit()
+        c.close()
+        return p
+
+    def test_per_engine_recap_week_and_lifetime(self, tmp_path=None):
+        import tempfile
+        with tempfile.TemporaryDirectory() as td:
+            p = self._cmp_db(Path(td))
+            conn = _conn()
+            with mock.patch.dict("os.environ", {"COMPARE_STATE_DB": str(p)}):
+                text, _ = wd.build_digest(conn, NOW)
+        self.assertIn("Rekap per mesin pebanding", text)
+        self.assertIn("Dual MACD M5 FIB (champion): 7 hari n=2 WR 50% ΣR +1.00 | total +1.00R", text)
+        self.assertIn("Turtle Donchian 55/20: 7 hari n=0 (diam) | total +0.80R", text)
+        self.assertIn("kaca pembanding", text)
+
+    def test_revo_journal_recap(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as td:
+            jp = Path(td) / "analyst_journal.jsonl"
+            jp.write_text(
+                '{"status":"CLOSED_TP","outcome_r":2.0,"direction":"BUY"}\n'
+                '{"status":"CLOSED_SL","outcome_r":-1.0,"direction":"SELL"}\n'
+                '{"status":"OPEN"}\n', encoding="utf-8")
+            conn = _conn()
+            with mock.patch.dict("os.environ", {"REVO_JOURNAL_PATH": str(jp),
+                                                "COMPARE_STATE_DB": "/nonexistent/x.db"}):
+                text, _ = wd.build_digest(conn, NOW)
+        self.assertIn("Revo Analyst (OP pribadi, akumulasi)", text)
+        self.assertIn("n=2 (TP 1 / SL 1 / timeout 0) | ΣR +1.00 | terbuka 1", text)
+
+    def test_revo_journal_absent_is_silent(self):
+        conn = _conn()
+        with mock.patch.dict("os.environ", {"REVO_JOURNAL_PATH": "/nonexistent/j.jsonl",
+                                            "COMPARE_STATE_DB": "/nonexistent/x.db"}):
+            text, _ = wd.build_digest(conn, NOW)
+        self.assertNotIn("Revo Analyst (OP pribadi", text)
+
 
 if __name__ == "__main__":
     unittest.main()

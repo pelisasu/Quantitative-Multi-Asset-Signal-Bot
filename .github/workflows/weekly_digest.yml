@@ -56,6 +56,8 @@ jobs:
               git show "origin/compare-state:compare_state.db" > compare_state.db
             fi
           fi
+          # RN-093: jurnal OP Revo Analyst (bila ada) utk rekap per mesin
+          git show "origin/state-data:analyst_journal.jsonl" > analyst_journal.jsonl 2>/dev/null || true
 
       - name: Build & send weekly digest
         env:

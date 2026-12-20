@@ -10,6 +10,7 @@ Semua angka dalam R-multiple & kesehatan sistem (repo PUBLIC — tanpa saldo).
 from __future__ import annotations
 
 import argparse
+import json
 import logging
 import os
 import sqlite3
@@ -24,6 +25,18 @@ from notify import send_telegram  # RN-074: modul notifikasi bersama
 DB_PATH = os.getenv("BOT_STATE_DB", "trading_signals_v4_2.db")
 TD_BASE = "https://api.telegram.org"
 NOW_UTC = timezone.utc
+
+# RN-093: label mesin pebanding (disalin dari compare_bot.ENGINE_NAMES agar
+# digest tidak perlu meng-import compare_bot yang berat di workflow mingguan).
+ENGINE_LABELS = {
+    "SCALPING": "Mean-Reversion SMA/ATR",
+    "INTRADAY": "Breakout Sesi London→NY",
+    "SWING": "Turtle Donchian 55/20",
+    "SWING2": "Dual MACD H4",
+    "INTRADAY2": "Dual MACD M15",
+    "SCALPING2": "Dual MACD M5",
+    "SCALPING2F": "Dual MACD M5 FIB (champion)",
+}
 
 
 def now_utc() -> datetime:
@@ -127,6 +140,64 @@ def build_digest(conn: sqlite3.Connection, now: Optional[datetime] = None) -> Tu
                 lines += ["", f"🔵 <b>Pebanding</b> 7 hari: {int(crow[0])} sinyal | menang {int(crow[1])} (WR {wr:.0f}%) | ΣR {float(crow[2]):+.2f}"]
         except sqlite3.Error as e:
             logging.warning("[weekly-digest] DB pebanding tidak terbaca (lewati): %s", e)
+
+    # --- RN-093: rekap per mesin pebanding (mingguan + akumulasi sepanjang umur) ---
+    if os.path.exists(cmp_path):
+        try:
+            c2 = sqlite3.connect(cmp_path, timeout=30.0)
+            week_rows = c2.execute(
+                "SELECT mode, COUNT(*), "
+                "COALESCE(SUM(CASE WHEN status='CLOSED' AND result_r>0 THEN 1 ELSE 0 END),0), "
+                "COALESCE(SUM(CASE WHEN status='CLOSED' THEN result_r ELSE 0 END),0.0) "
+                "FROM signals WHERE created_utc >= ? GROUP BY mode ORDER BY mode", (week_ago,)
+            ).fetchall()
+            all_rows = dict(c2.execute(
+                "SELECT mode, COALESCE(SUM(CASE WHEN status='CLOSED' THEN result_r ELSE 0 END),0.0) "
+                "FROM signals GROUP BY mode"
+            ).fetchall())
+            c2.close()
+            if week_rows or all_rows:
+                lines += ["", "🔧 <b>Rekap per mesin pebanding</b>"]
+                modes = sorted(set([r[0] for r in week_rows]) | set(all_rows))
+                wmap = {r[0]: r for r in week_rows}
+                for m in modes:
+                    label = ENGINE_LABELS.get(m, m)
+                    if m in wmap:
+                        _, n, w, s = wmap[m]
+                        wr = f" WR {100.0 * int(w) / int(n):.0f}%" if int(n) else ""
+                        lines.append(f"• {label}: 7 hari n={int(n)}{wr} ΣR {float(s):+.2f} | total {float(all_rows.get(m, 0.0)):+.2f}R")
+                    else:
+                        lines.append(f"• {label}: 7 hari n=0 (diam) | total {float(all_rows[m]):+.2f}R")
+                lines.append("<i>Pebanding = kaca pembanding, bukan sinyal eksekusi.</i>")
+        except sqlite3.Error as e:
+            logging.warning("[weekly-digest] rekap per mesin gagal (lewati): %s", e)
+
+    # --- RN-093: jurnal OP Revo Analyst (bila file tersedia di working tree) ---
+    revo_path = os.getenv("REVO_JOURNAL_PATH", "analyst_journal.jsonl")
+    try:
+        if os.path.exists(revo_path):
+            entries = []
+            with open(revo_path, encoding="utf-8") as f:
+                for line in f:
+                    line = line.strip()
+                    if not line:
+                        continue
+                    try:
+                        entries.append(json.loads(line))
+                    except json.JSONDecodeError:
+                        continue
+            closed = [e for e in entries if e.get("status") != "OPEN"]
+            if entries:
+                tp = sum(1 for e in closed if e.get("status") == "CLOSED_TP")
+                sl = sum(1 for e in closed if e.get("status") == "CLOSED_SL")
+                to = sum(1 for e in closed if e.get("status") == "CLOSED_TIMEOUT")
+                sum_r = sum(float(e.get("outcome_r", 0.0)) for e in closed)
+                lines += ["", "🧠 <b>Revo Analyst (OP pribadi, akumulasi)</b>",
+                          f"• n={len(closed)} (TP {tp} / SL {sl} / timeout {to}) | ΣR {sum_r:+.2f} | terbuka {len(entries) - len(closed)}",
+                          "<i>Jurnal baru berumur — angka kecil bukan berarti gagal.</i>"]
+    except OSError as e:
+        logging.warning("[weekly-digest] jurnal Revo tidak terbaca (lewati): %s", e)
+
 
     lines += ["", "⚡ Laporan otomatis mingguan — tanpa perlu bertanya."]
     return "\n".join(lines), stats

@@ -183,3 +183,31 @@ biaya dasar 0.10R; gate rollover+weekend diterapkan; gate berita tak bisa direpl
    Catatan jujur: resolve jurnal dibatasi jendela 300 bar H1 — entri >12.5 hari
    resolve sbg TIMEOUT (konservatif).
 5. replay_revo.py: dead code dihapus; hasil replay identik (5 OP / 165 WAIT).
+
+## Addendum RN-093 — Mesin Kandidat Insinyur: GUGUR, Tidak Diadopsi (2026-12-20)
+
+Permintaan pemilik: mesin pembanding murni karya insinyur dgn metode yang belum
+ada di repo. Kandidat: **pullback_trend_h1** — gerbang rezim ADX/DMI Wilder (belum
+ada di repo), entry pullback ke EMA21 searah tren EMA200, dua varian exit diuji.
+
+Data: GC=F H1 400d (4.283 bar efektif setelah warmup EMA200), IS/OOS 60/40,
+biaya dasar 0.10R, satu posisi, tanpa lookahead.
+
+| Percobaan | Desain exit | Hasil OOS | Plateau | WF bergulir | Putusan |
+|---|---|---|---|---|---|
+| #1 | chandelier trailing 3xATR | −9.35R (n=42, WR 23.8%) | 0/10 tetangga sehat | 4/10, −36.1R | GUGUR |
+| #2 | TP 2R tetap + SL 2xATR | −15.74R (n=43, WR 25.6%) | 0/10 tetangga sehat | 2/10, −54.3R | GUGUR |
+
+Kesimpulan komite: ide insinyur TIDAK mengalahkan mesin yang ada. Dua percobaan
+desain diungkap open-book (bukan grid-fishing); setelah dua gugur beruntun,
+pencarian DIHENTIKAN — melanjutkan = pabrik overfit. Harness tetap tersimpan
+(research/replay_pullback.py) dan bisa diuji ulang saat data memanjang.
+Champion tetap dual_macd_m5_fib. Pelajaran: ADX-regime + pullback belum punya
+edge pada GC=F periode ini; bukti negatif juga ilmu.
+
+### Sisi yang jadi: rekap akhir pekan semua mesin (RN-093)
+- weekly_digest.py: rekap per mesin pebanding (7 hari + akumulasi sepanjang umur)
+  + jurnal OP Revo Analyst (n/TP/SL/timeout/ΣR) — sebelumnya hanya total gabungan.
+- workflow weekly_digest.yml: kini menarik analyst_journal.jsonl dari state-data.
+- Pemicu digest mingguan diperbaiki RN-092 (piggyback) — Minggu ini pertama kalinya
+  rekap lengkap semua mesin terkirim ke Telegram pemilik.
