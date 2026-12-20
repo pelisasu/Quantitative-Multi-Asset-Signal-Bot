@@ -36,6 +36,7 @@ ENGINE_LABELS = {
     "INTRADAY2": "Dual MACD M15",
     "SCALPING2": "Dual MACD M5",
     "SCALPING2F": "Dual MACD M5 FIB (champion)",
+    "SWING3": "TSMOM H4 30-bar (RN-094)",
 }
 
 

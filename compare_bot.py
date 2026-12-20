@@ -732,12 +732,17 @@ def resolve_outcomes(conn: sqlite3.Connection, df15: Optional[pd.DataFrame],
         "SELECT id, mode, entry, sl, tp, created_utc, direction, atr, entry_bar_utc "
         "FROM signals WHERE status='OPEN'").fetchall()
     for sid, mode, entry, sl, tp, created, direction, atr_entry, entry_bar in rows:
-        if mode in ("SWING2", "INTRADAY2", "SCALPING2", "SCALPING2F"):
+        if mode in ("SWING2", "INTRADAY2", "SCALPING2", "SCALPING2F", "SWING3"):
             if mode == "SWING2":
                 if df1h is None:
                     continue
                 bars2 = _h4_frame(df1h)
                 mf2, ms2 = _macd_lines(bars2["c"])
+            elif mode == "SWING3":
+                if df1h is None:
+                    continue
+                bars2 = _h4_frame(df1h)
+                mom2 = _tsmom_series(bars2["c"])
             elif mode in ("SCALPING2", "SCALPING2F"):
                 if df5 is None:
                     continue
@@ -759,7 +764,7 @@ def resolve_outcomes(conn: sqlite3.Connection, df15: Optional[pd.DataFrame],
             # naik-turun berikutnya, melawan aturan murni "keluar saat
             # cross balik".
             tf_sec = {"SWING2": 14400, "INTRADAY2": 900,
-                      "SCALPING2": 300, "SCALPING2F": 300}[mode]
+                      "SCALPING2": 300, "SCALPING2F": 300, "SWING3": 14400}[mode]
             start = None
             if entry_bar:
                 try:
@@ -776,10 +781,16 @@ def resolve_outcomes(conn: sqlite3.Connection, df15: Optional[pd.DataFrame],
             risk = float(atr_entry) if atr_entry and atr_entry > 0 else 0.0
             for k, (ts, bar) in enumerate(after2.iterrows()):
                 j = bars2.index.get_loc(ts)
-                rev = (float(mf2.iloc[j]) < float(ms2.iloc[j])
-                       and float(mf2.iloc[j - 1]) >= float(ms2.iloc[j - 1])) if is_buy else \
-                      (float(mf2.iloc[j]) > float(ms2.iloc[j])
-                       and float(mf2.iloc[j - 1]) <= float(ms2.iloc[j - 1]))
+                if mode == "SWING3":
+                    dsign = 1.0 if is_buy else -1.0
+                    rev = (float(mom2.iloc[j]) * dsign < 0
+                           and float(mom2.iloc[j - 1]) * dsign > 0
+                           and np.isfinite(float(mom2.iloc[j])))
+                else:
+                    rev = (float(mf2.iloc[j]) < float(ms2.iloc[j])
+                           and float(mf2.iloc[j - 1]) >= float(ms2.iloc[j - 1])) if is_buy else \
+                          (float(mf2.iloc[j]) > float(ms2.iloc[j])
+                           and float(mf2.iloc[j - 1]) <= float(ms2.iloc[j - 1]))
                 if rev:
                     px = float(bar["c"])
                     r = round(((px - entry) if is_buy else (entry - px)) / risk, 2) if risk > 0 else 0.0
@@ -1228,15 +1239,64 @@ def engine_dual_macd(df1h: pd.DataFrame, conn: Optional[sqlite3.Connection] = No
     return sig, "ok"
 
 
+
+# ============================ MESIN 8: TSMOM H4 (RN-094) ============================
+# Kandidat insinyur yang LULUS semua gerbang riset (research/replay_tsmom.py):
+# time-series momentum Moskowitz-Ooi-Pedersen (2012) — posisi = tanda momentum
+# close/close[30]-1 pada H4; TANPA SL/TP, keluar HANYA saat tanda berbalik
+# (keluarga ROC, bukan cross-EMA — tidak meniru mesin mana pun).
+# Bukti: IS +39.5R / OOS +14.8R | plateau 27-36 sehat | tahan biaya s/d 0.40R
+# (+17.1R) | walk-forward 16/19 fold positif (+87.7R) | n=125. 1R = 1xATR H4.
+TSMOM_LOOKBACK = 30  # bar H4 (~5 hari)
+
+
+def _tsmom_series(c: pd.Series, lookback: int = TSMOM_LOOKBACK) -> pd.Series:
+    return c / c.shift(lookback) - 1.0
+
+
+def engine_tsmom_h4(df1h: pd.DataFrame, conn: Optional[sqlite3.Connection] = None,
+                    now: Optional[datetime] = None) -> Tuple[Optional[Dict[str, Any]], str]:
+    """Sinyal saat tanda momentum H4 berbalik pada bar TERTUTUP terakhir.
+    Versi murni pemilik-aris: tanpa SL/TP — keluar saat tanda berbalik
+    (di-resolve di resolve_outcomes). 1R = 1xATR H4 saat entry."""
+    if df1h is None or len(df1h) < 120:
+        return None, f"bar H1 kurang ({0 if df1h is None else len(df1h)})"
+    h4 = _h4_frame(df1h)
+    if len(h4) < TSMOM_LOOKBACK + 2:
+        return None, f"bar H4 kurang ({len(h4)})"
+    mom = _tsmom_series(h4["c"])
+    a = atr_series(h4, 14)
+    i = len(h4) - 1
+    m_now, m_prev = float(mom.iloc[i]), float(mom.iloc[i - 1])
+    if not np.isfinite(m_now) or not np.isfinite(m_prev) or m_now == 0.0:
+        return None, "momentum tidak valid"
+    if np.sign(m_now) == np.sign(m_prev):
+        return None, f"tanda momentum stabil ({m_now:+.4f})"
+    direction = "BUY" if m_now > 0 else "SELL"
+    av = float(a.iloc[i]) if not np.isnan(a.iloc[i]) else 0.0
+    if av <= 0:
+        return None, "atr tidak valid"
+    bar_ts = h4.index[i].isoformat()
+    if _bar_already_signaled(conn, "SWING3", bar_ts):
+        return None, f"sudah disinyal (dedup bar {bar_ts})"
+    _mark_bar_signaled(conn, "SWING3", bar_ts)
+    close = float(h4["c"].iloc[i])
+    sig = _sig("SWING3", direction, close, 0.0, 0.0, av,
+               f"tsmom H4 {TSMOM_LOOKBACK}-bar berbalik {m_prev:+.4f} -> {m_now:+.4f}, "
+               f"tanpa SL/TP (keluar saat tanda berbalik; 1R={av:.2f})")
+    sig["entry_bar_utc"] = bar_ts
+    return sig, "ok"
+
+
 def fmt_signal(s: Dict[str, Any], sid: int) -> str:
     arrow = "🟢" if s["direction"] == "BUY" else "🔴"
-    if s["mode"] in ("SWING2", "INTRADAY2", "SCALPING2", "SCALPING2F"):
+    if s["mode"] in ("SWING2", "INTRADAY2", "SCALPING2", "SCALPING2F", "SWING3"):
         tf = {"SWING2": "H4", "INTRADAY2": "M15", "SCALPING2": "M5",
-              "SCALPING2F": "M5"}[s["mode"]]
+              "SCALPING2F": "M5", "SWING3": "H4"}[s["mode"]]
         return (
             f"🔵 <b>[PEBANDING] XAUUSD {s['mode']} — {ENGINE_NAMES[s['mode']]}</b>\n"
             f"{arrow} Arah: <b>{s['direction']}</b> (sinyal #{sid})\n"
-            f"Entry: {s['entry']:.2f} | <b>Tanpa SL/TP</b> — keluar saat cross balik MACD ({tf})\n"
+            f"Entry: {s['entry']:.2f} | <b>Tanpa SL/TP</b> — keluar saat tanda/cross berbalik ({tf})\n"
             f"Satuan risiko: 1R = 1×ATR {tf} ({s['atr']:.2f}) | Kerugian tak terbatas sampai exit\n"
             f"Alasan: {s['reason']}\n"
             f"⚡ A/B vs bot utama — eksperimen, tanpa uang nyata."
@@ -1259,6 +1319,7 @@ ENGINE_NAMES = {
     "INTRADAY2": "Dual MACD M15 8,21/19,39 (eksperimen RN-062)",
     "SCALPING2": "Dual MACD M5 6,17/12,26 (eksperimen RN-064)",
     "SCALPING2F": "Dual MACD M5 FIB 5,13/13,34 (eksperimen RN-066)",
+    "SWING3": "TSMOM H4 30-bar (eksperimen RN-094)",
 }
 
 
@@ -1338,19 +1399,20 @@ def run_live() -> None:
         logging.warning(f"[notify] hasil gagal: {exc}")
     for engine, df in ((engine_meanrev, df15), (engine_session_breakout, df15), (engine_turtle, df1d),
                        (engine_dual_macd, df1h), (engine_dual_macd_m15, df15),
-                       (engine_dual_macd_m5, df5), (engine_dual_macd_m5_fib, df5)):
+                       (engine_dual_macd_m5, df5), (engine_dual_macd_m5_fib, df5),
+                       (engine_tsmom_h4, df1h)):
         if engine is engine_session_breakout and not BREAKOUT_ENABLED:
             logging.info("[engine] breakout diparkir (RN-059: PF 0.50 replay 60d)")
             continue
-        if engine is engine_dual_macd and df is None:
-            logging.info("[engine] dual-macd skip: data 1h kosong")
+        if engine in (engine_dual_macd, engine_tsmom_h4) and df is None:
+            logging.info("[engine] dual-macd/tsmom skip: data 1h kosong")
             continue
         if engine in (engine_dual_macd_m5, engine_dual_macd_m5_fib) and df is None:
             logging.info("[engine] dual-macd-m5 skip: data 5m kosong")
             continue
         try:
             if engine in (engine_dual_macd, engine_dual_macd_m15, engine_dual_macd_m5,
-                          engine_dual_macd_m5_fib):
+                          engine_dual_macd_m5_fib, engine_tsmom_h4):
                 sig, why = engine(df, conn, now)
             else:
                 sig, why = engine(df)

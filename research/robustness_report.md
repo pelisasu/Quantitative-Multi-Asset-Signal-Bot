@@ -211,3 +211,29 @@ edge pada GC=F periode ini; bukti negatif juga ilmu.
 - workflow weekly_digest.yml: kini menarik analyst_journal.jsonl dari state-data.
 - Pemicu digest mingguan diperbaiki RN-092 (piggyback) — Minggu ini pertama kalinya
   rekap lengkap semua mesin terkirim ke Telegram pemilik.
+
+## Addendum RN-094 — Mesin TSMOM H4 (SWING3) LULUS Semua Gerbang, Diadopsi sebagai Pembanding (2026-12-20)
+
+Setelah pullback_trend_h1 gugur (RN-093), kandidat berikutnya dari keluarga metode
+yang belum ada di repo: **Time-Series Momentum (TSMOM)** — tren harga absolut vs
+dirinya sendiri, bukan crossover dua MACD/EMA. Sinyal: momentum 30 bar-H4 berubah
+tanda → ikuti arah barunya; exit HANYA saat momentum berbalik lagi (dual-MACD murni
+style, tanpa SL/TP tetap). Mesin paling sederhana & paling tua di literatur akademik
+(Moskowitz-Ooi-Pedersen 2012), belum ada di repo.
+
+Data: GC=F H1 400d (5.335 bar H1 → 1.320 bar H4), IS/OOS 60/40, biaya dasar 0.10R,
+satu posisi, tanpa lookahead. Lookback dipilih dgn gerbang penuh (bukan grid-fishing
+— satu parameter, plateau wajib sehat).
+
+| Gerbang | Hasil | Status |
+|---|---|---|
+| IS (240d) | +39.52R | LULUS |
+| OOS (160d) | +14.75R (n=125, PF 1.72) | LULUS |
+| Plateau lookback 27–36 | tetangga 27 & 33 positif dua-duanya | LULUS |
+| Stress biaya 0.10→0.40R | masih +17.13R di 0.40R | LULUS |
+| Walk-forward 19 fold | 16/19 positif, Σ +87.66R | LULUS |
+
+Putusan komite: diadopsi sebagai **mesin pembanding ke-8 (SWING3)** di compare_bot.py,
+murni eksperimen — BUKAN sinyal live. Adopsi penuh butuh n≥20 sampel live (aturan tetap).
+Champion tetap dual_macd_m5_fib. Catatan jujur: lookback 30 dipilih dari grid ±1;
+hasil replay bukan jaminan live; monitoring via rekap akhir pekan (RN-093).
