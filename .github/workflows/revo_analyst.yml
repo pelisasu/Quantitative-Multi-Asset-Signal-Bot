@@ -2,8 +2,18 @@ name: Revo Analyst (OP Pribadi)
 
 on:
   schedule:
-    - cron: "2,17,32,47 * * * *"
+    - cron: "4,34 * * * *"
   workflow_dispatch:
+    inputs:
+      interval:
+        description: "Candle timeframe"
+        required: false
+        default: "1h"
+        type: choice
+        options:
+          - 15m
+          - 1h
+          - 4h
 
 permissions:
   contents: write
@@ -18,65 +28,82 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
+      - name: Checkout repository
+        uses: actions/checkout@v4
         with:
           fetch-depth: 1
 
-      - name: Check legacy script availability
-        id: check
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Cache npm dependencies
+        uses: actions/cache@v4
+        with:
+          path: ~/.npm
+          key: npm-${{ runner.os }}-node22-${{ hashFiles('package.json', 'package-lock.json', 'bun.lock') }}
+          restore-keys: |
+            npm-${{ runner.os }}-node22-
+
+      - name: Install dependencies
         run: |
-          if [ -f revo_analyst.py ]; then
-            echo "ready=true" >> "$GITHUB_OUTPUT"
+          if [ -f package-lock.json ]; then
+            npm ci --no-audit --no-fund
           else
-            echo "ready=false" >> "$GITHUB_OUTPUT"
-            echo "::notice::revo_analyst.py tidak tersedia di repo Node.js ini — lewati run legacy."
+            npm install --no-audit --no-fund
           fi
 
-      - uses: actions/setup-python@v5
-        if: steps.check.outputs.ready == 'true'
-        with:
-          python-version: "3.11"
-
-      - name: Install deps
-        if: steps.check.outputs.ready == 'true'
-        run: pip install -q numpy pandas requests yfinance websocket-client
-
-      - name: Fetch state (analyst_state.json + jurnal dari branch state-data)
-        if: steps.check.outputs.ready == 'true'
+      - name: Restore analyst & main bot state (state-data)
         run: |
-          git fetch --depth=1 origin state-data || echo "state-data belum ada (pertama kali)"
-          git show origin/state-data:analyst_state.json > analyst_state.json 2>/dev/null || echo '{}' > analyst_state.json
-          git show origin/state-data:analyst_journal.jsonl > analyst_journal.jsonl 2>/dev/null || true
-          git show origin/state-data:state_latest_signals.json > state_latest_signals.json 2>/dev/null || true
+          set -euo pipefail
+          if git ls-remote --exit-code origin refs/heads/state-data >/dev/null 2>&1; then
+            git fetch --depth=1 origin state-data:refs/remotes/origin/state-data
+            for f in analyst_state.json analyst_journal.jsonl state_latest_signals.json; do
+              if git cat-file -e "origin/state-data:$f" 2>/dev/null; then
+                git show "origin/state-data:$f" > "$f"
+                echo "Restored $f"
+              fi
+            done
+          fi
 
-      - name: Run Revo Analyst
-        if: steps.check.outputs.ready == 'true'
+      - name: Run REVO-ANALYST (Node.js BOS/CHoCH)
         env:
+          INTERVAL: ${{ github.event.inputs.interval || '1h' }}
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
-        run: python revo_analyst.py
-
-      - name: Persist state ke branch state-data
-        if: always() && steps.check.outputs.ready == 'true'
         run: |
+          set -euo pipefail
+          npx tsx server/cli.ts --mode revo --interval "$INTERVAL"
+
+      - name: Persist analyst state ke state-data
+        if: always()
+        run: |
+          set -euo pipefail
+          FOUND=0
+          for f in analyst_state.json analyst_journal.jsonl; do [ -f "$f" ] && FOUND=1; done
+          if [ "$FOUND" = "0" ]; then exit 0; fi
+          mkdir -p /tmp/analyst-state
+          for f in analyst_state.json analyst_journal.jsonl; do
+            [ -f "$f" ] && { cp -f "$f" "/tmp/analyst-state/$f"; rm -f "$f"; }
+          done
           git config user.name "bot-state-sync"
           git config user.email "actions@users.noreply.github.com"
-          git fetch --depth=1 --force origin "+state-data:refs/remotes/origin/state-data" || true
-          if git rev-parse --verify origin/state-data >/dev/null 2>&1; then
-            git checkout -f -B state-data origin/state-data
-          else
-            git checkout --orphan state-data
-            git rm -rf --cached . >/dev/null 2>&1 || true
-          fi
-          [ -f analyst_state.json ] && git add analyst_state.json
-          [ -f analyst_journal.jsonl ] && git add analyst_journal.jsonl
-          if ! git diff --cached --quiet; then
-            git -c commit.gpgsign=false commit -m "analyst-state: $(date -u +%Y-%m-%dT%H:%M:%SZ)"
-            for attempt in 1 2 3; do
-              if git push origin state-data; then exit 0; fi
+          ok=""
+          for attempt in 1 2 3; do
+            if git ls-remote --exit-code origin refs/heads/state-data >/dev/null 2>&1; then
               git fetch --depth=1 --force origin "+state-data:refs/remotes/origin/state-data" || true
-              git rebase origin/state-data || { git rebase --abort || true; echo "::warning::revo rebase conflict — skip push"; exit 0; }
-              sleep 5
+              git checkout -f -B state-data origin/state-data
+            else
+              git checkout --orphan state-data
+              git rm -rf --cached . >/dev/null 2>&1 || true
+            fi
+            for f in analyst_state.json analyst_journal.jsonl; do
+              [ -f "/tmp/analyst-state/$f" ] && { cp -f "/tmp/analyst-state/$f" "$f"; git add "$f"; }
             done
-            echo "::warning::revo push state gagal 3x"
-          fi
+            if git diff --cached --quiet; then ok=skip; break; fi
+            git -c commit.gpgsign=false commit -m "analyst state update run=${{ github.run_id }} [skip ci]" || true
+            if git push origin state-data; then ok=pushed; break; fi
+            sleep 10
+          done
+          if [ -z "$ok" ]; then echo "analyst state persist failed"; exit 1; fi

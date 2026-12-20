@@ -7,6 +7,16 @@ on:
     - cron: "37 * * * *"
     - cron: "52 * * * *"
   workflow_dispatch:
+    inputs:
+      interval:
+        description: "Candle timeframe"
+        required: false
+        default: "1h"
+        type: choice
+        options:
+          - 15m
+          - 1h
+          - 4h
 
 permissions:
   contents: write
@@ -23,78 +33,70 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Check legacy script availability
-        id: check
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Cache npm dependencies
+        uses: actions/cache@v4
+        with:
+          path: ~/.npm
+          key: npm-${{ runner.os }}-node22-${{ hashFiles('package.json', 'package-lock.json', 'bun.lock') }}
+          restore-keys: |
+            npm-${{ runner.os }}-node22-
+
+      - name: Install dependencies
         run: |
-          if [ -f compare_bot.py ] && [ -f requirements.txt ]; then
-            echo "ready=true" >> "$GITHUB_OUTPUT"
+          if [ -f package-lock.json ]; then
+            npm ci --no-audit --no-fund
           else
-            echo "ready=false" >> "$GITHUB_OUTPUT"
-            echo "::notice::compare_bot.py tidak tersedia di repo Node.js ini — lewati run legacy."
+            npm install --no-audit --no-fund
           fi
 
-      - name: Set up Python 3.11
-        if: steps.check.outputs.ready == 'true'
-        uses: actions/setup-python@v5
-        with:
-          python-version: "3.11"
-          cache: "pip"
-
-      - name: Install Python dependencies
-        if: steps.check.outputs.ready == 'true'
-        run: |
-          python -m pip install --upgrade pip
-          pip install -r requirements.txt
-
-      - name: Restore durable state (compare-state branch)
-        if: steps.check.outputs.ready == 'true'
+      - name: Restore compare state (compare-state branch)
         run: |
           set -euo pipefail
           if git ls-remote --exit-code origin refs/heads/compare-state >/dev/null 2>&1; then
             git fetch --depth=1 origin compare-state:refs/remotes/origin/compare-state
-            if git cat-file -e "origin/compare-state:compare_state.db" 2>/dev/null; then
-              git show "origin/compare-state:compare_state.db" > compare_state.db
-              echo "state compare-state dipulihkan"
+            if git cat-file -e "origin/compare-state:compare_state.json" 2>/dev/null; then
+              git show "origin/compare-state:compare_state.json" > compare_state.json
+              echo "Restored compare_state.json"
             fi
-          else
-            echo "branch compare-state belum ada (run pertama)"
           fi
 
-      - name: Execute compare bot
-        if: steps.check.outputs.ready == 'true'
+      - name: Run COMPARE-BOT (Node.js TSMOM+Donchian20)
         env:
+          INTERVAL: ${{ github.event.inputs.interval || '1h' }}
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
-          TWELVEDATA_API_KEY: ${{ secrets.TWELVEDATA_API_KEY }}
         run: |
           set -euo pipefail
-          python compare_bot.py --mode live
+          npx tsx server/cli.ts --mode compare --interval "$INTERVAL"
 
-      - name: Persist durable state (compare-state branch)
-        if: always() && steps.check.outputs.ready == 'true'
+      - name: Persist compare state (compare-state branch)
+        if: always()
         run: |
           set -euo pipefail
-          if [ ! -f compare_state.db ]; then echo "no compare_state.db"; exit 0; fi
-          cp compare_state.db /tmp/compare_state.db
-          rm -f compare_state.db
-          git config user.email "actions@users.noreply.github.com"
+          if [ ! -f compare_state.json ]; then exit 0; fi
+          cp -f compare_state.json /tmp/compare_state.json
+          rm -f compare_state.json
           git config user.name "compare-state-sync"
+          git config user.email "actions@users.noreply.github.com"
           ok=""
           for attempt in 1 2 3; do
             if git ls-remote --exit-code origin refs/heads/compare-state >/dev/null 2>&1; then
-              git fetch --depth=1 --force origin "+compare-state:refs/remotes/origin/compare-state" \
-                || git fetch --depth=1 origin compare-state || true
+              git fetch --depth=1 --force origin "+compare-state:refs/remotes/origin/compare-state" || true
               git checkout -f -B compare-state origin/compare-state
             else
               git checkout --orphan compare-state
               git rm -rf --cached . >/dev/null 2>&1 || true
             fi
-            cp /tmp/compare_state.db compare_state.db
-            git add compare_state.db
-            if git diff --cached --quiet; then echo "state unchanged, skip commit"; ok=skip; break; fi
-            git -c commit.gpgsign=false commit -m "compare state sync $(date -u +%FT%TZ)" || true
+            cp -f /tmp/compare_state.json compare_state.json
+            git add compare_state.json
+            if git diff --cached --quiet; then ok=skip; break; fi
+            git -c commit.gpgsign=false commit -m "compare state sync run=${{ github.run_id }} [skip ci]" || true
             if git push origin compare-state; then ok=pushed; break; fi
-            echo "push attempt $attempt failed, retrying..."
-            sleep 15
+            sleep 10
           done
           if [ -z "$ok" ]; then echo "compare state persist failed"; exit 1; fi

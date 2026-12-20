@@ -19,6 +19,10 @@ import {
 import { fetchOhlcvWithFailover, loadLocalCsvHistory } from './quant/multiFeedLoader.ts';
 import { runPipelineBacktest, runSelfTests } from './quant/backtest.ts';
 import { sendTelegramErrorAlert, sendTelegramMessage } from './quant/telegram.ts';
+import { runSirineEngine } from './quant/companions/sirine.ts';
+import { runFund1Engine } from './quant/companions/fund1.ts';
+import { runCompareEngine } from './quant/companions/compare.ts';
+import { runRevoAnalystEngine } from './quant/companions/revo.ts';
 import type { BuiltSignal } from './quant/types.ts';
 
 function getArg(flag: string, fallback: string): string {
@@ -171,7 +175,6 @@ async function runModeLive(interval: string) {
     log('telegram_skipped_no_env', { preview: alert });
   }
 
-  // Only add signal_id to persistent sent_ids when Telegram actually confirmed delivery
   if (telegramSent) {
     const nextIds = [...new Set([...persisted.sent_ids, signal.signal_id])].slice(-500);
     const key = `${signal.symbol}|${signal.timeframe.toUpperCase()}|${signal.direction}`;
@@ -227,6 +230,58 @@ async function main() {
 
   if (mode === 'live') {
     await runModeLive(interval);
+    return;
+  }
+
+  if (mode === 'sirine') {
+    const res = await runSirineEngine();
+    log('sirine_result', res as unknown as Record<string, unknown>);
+    if (res.status === 'telegram_error') process.exitCode = 1;
+    return;
+  }
+
+  if (mode === 'fund1') {
+    const res = await runFund1Engine();
+    log('fund1_result', res as unknown as Record<string, unknown>);
+    if (res.status === 'telegram_error') process.exitCode = 1;
+    return;
+  }
+
+  if (mode === 'compare') {
+    const res = await runCompareEngine(interval);
+    log('compare_result', res as unknown as Record<string, unknown>);
+    if (res.status === 'telegram_error') process.exitCode = 1;
+    return;
+  }
+
+  if (mode === 'revo') {
+    const res = await runRevoAnalystEngine(interval);
+    log('revo_result', res as unknown as Record<string, unknown>);
+    if (res.status === 'telegram_error') process.exitCode = 1;
+    return;
+  }
+
+  if (mode === 'all-companions') {
+    const [sirine, fund1, compare, revo] = await Promise.all([
+      runSirineEngine(),
+      runFund1Engine(),
+      runCompareEngine(interval),
+      runRevoAnalystEngine(interval),
+    ]);
+    log('all_companions_result', {
+      sirine: { status: sirine.status, reason: sirine.reason },
+      fund1: { status: fund1.status, regime: fund1.regime, score: fund1.score },
+      compare: { status: compare.status, reason: compare.reason },
+      revo: { status: revo.status, reason: revo.reason },
+    });
+    if (
+      sirine.status === 'telegram_error' ||
+      fund1.status === 'telegram_error' ||
+      compare.status === 'telegram_error' ||
+      revo.status === 'telegram_error'
+    ) {
+      process.exitCode = 1;
+    }
     return;
   }
 

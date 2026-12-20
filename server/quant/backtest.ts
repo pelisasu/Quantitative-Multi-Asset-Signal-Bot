@@ -16,6 +16,10 @@ import {
 } from './signalHygiene.ts';
 import { escapeHtml } from './telegram.ts';
 import { computeHtfContext, applyHtfConsensus, generatePrimarySignal } from './strategies.ts';
+import { detectSirineEvents } from './companions/sirine.ts';
+import { classifyMacroRegime } from './companions/fund1.ts';
+import { evaluateCompareBreakout } from './companions/compare.ts';
+import { evaluateRevoStructure } from './companions/revo.ts';
 import type { BuiltSignal, OhlcvBar, RegimeLabel } from './types.ts';
 
 export interface BacktestSignalRow extends BuiltSignal {
@@ -824,6 +828,152 @@ export function runSelfTests(): {
       detail: ok
         ? `Closed ${htf.htf_timeframe} BULL bias vetoed SELL trend_pullback and annotated BUY htf_aligned=true.`
         : `Expected BULL HTF veto, got bias=${htf.bias}.`,
+    });
+  }
+
+  // 12) SIRINE-1 Past-Only Donchian-55 & Extreme Alert Detector
+  {
+    const bars: OhlcvBar[] = [];
+    const startMs = Date.parse('2026-02-01T00:00:00Z');
+    for (let i = 0; i < 80; i++) {
+      const base = 3600 + (i % 4);
+      bars.push({
+        timestamp: new Date(startMs + i * 3600_000).toISOString(),
+        open: base,
+        high: base + 2,
+        low: base - 2,
+        close: base + 0.5,
+        volume: 100,
+      });
+    }
+    bars.push({
+      timestamp: new Date(startMs + 80 * 3600_000).toISOString(),
+      open: 3603,
+      high: 3645,
+      low: 3602,
+      close: 3642,
+      volume: 500,
+    });
+    const feats = addCausalFeatures(bars, cfg);
+    const events = detectSirineEvents(feats, feats.length - 1, '1h');
+    const kinds = new Set(events.map((e) => e.kind));
+    const ok = kinds.has('DONCHIAN55_BREAK_UP') && kinds.has('RSI_OVERBOUGHT');
+    results.push({
+      name: 'SIRINE-1 Past-Only Donchian-55 & RSI Extremes',
+      passed: ok,
+      detail: ok
+        ? `Detected ${Array.from(kinds).join(', ')} with zero lookahead.`
+        : `Unexpected SIRINE events: ${Array.from(kinds).join(', ')}`,
+    });
+  }
+
+  // 13) FUND-1 Macro Regime Classifier & Honest Degraded Mode
+  {
+    const tailwind = classifyMacroRegime([
+      { symbol: 'DX-Y.NYB', label: 'DXY', last_close: 101, change_5d_pct: -1.1, change_20d_pct: -2.0, last_date_utc: '2026-12-18' },
+      { symbol: '^TNX', label: 'US10Y', last_close: 4.1, change_5d_pct: -3.5, change_20d_pct: -5.0, last_date_utc: '2026-12-18' },
+      { symbol: '^VIX', label: 'VIX', last_close: 15.2, change_5d_pct: 1.0, change_20d_pct: -2.0, last_date_utc: '2026-12-18' },
+    ]);
+    const spike = classifyMacroRegime([
+      { symbol: 'DX-Y.NYB', label: 'DXY', last_close: 103, change_5d_pct: 0.2, change_20d_pct: 0.5, last_date_utc: '2026-12-18' },
+      { symbol: '^TNX', label: 'US10Y', last_close: 4.3, change_5d_pct: 0.1, change_20d_pct: 0.2, last_date_utc: '2026-12-18' },
+      { symbol: '^VIX', label: 'VIX', last_close: 28.5, change_5d_pct: 32.0, change_20d_pct: 40.0, last_date_utc: '2026-12-18' },
+    ]);
+    const offline = classifyMacroRegime([
+      { symbol: 'DX-Y.NYB', label: 'DXY', last_close: null, change_5d_pct: null, change_20d_pct: null, last_date_utc: null, error: 'HTTP 429' },
+    ]);
+    const ok =
+      tailwind.regime === 'GOLD_TAILWIND' &&
+      spike.regime === 'RISK_OFF_SPIKE' &&
+      offline.regime === 'DATA_UNAVAILABLE';
+    results.push({
+      name: 'FUND-1 Macro Regime & Honest Degraded Mode',
+      passed: ok,
+      detail: ok
+        ? 'Correctly classified GOLD_TAILWIND, RISK_OFF_SPIKE, and DATA_UNAVAILABLE on missing feeds.'
+        : 'FUND-1 macro classification mismatch.',
+    });
+  }
+
+  // 14) COMPARE-BOT Independent TSMOM + Donchian-20 Breakout
+  {
+    const bars: OhlcvBar[] = [];
+    const startMs = Date.parse('2026-03-01T00:00:00Z');
+    for (let i = 0; i < 60; i++) {
+      bars.push({
+        timestamp: new Date(startMs + i * 3600_000).toISOString(),
+        open: 3700,
+        high: 3703,
+        low: 3697,
+        close: 3700 + (i % 3 === 0 ? 1 : 0),
+        volume: 100,
+      });
+    }
+    bars.push({
+      timestamp: new Date(startMs + 60 * 3600_000).toISOString(),
+      open: 3701,
+      high: 3720,
+      low: 3700,
+      close: 3718,
+      volume: 400,
+    });
+    const feats = addCausalFeatures(bars, cfg);
+    const sig = evaluateCompareBreakout(feats, feats.length - 1, {
+      regime: 'TREND_EXPANSION',
+      hurst: 0.6,
+      atr: feats[feats.length - 1].atr,
+      atrZ: 1.8,
+      reason: 'test',
+    });
+    const built = sig ? buildSignal(feats, feats.length - 1, sig, { timeframe: 'H1' }) : null;
+    const ok = built !== null && built.side === 'BUY' && built.rr === 2 && validatePriceOrder(built);
+    results.push({
+      name: 'COMPARE-BOT TSMOM+Donchian-20 Benchmark Engine',
+      passed: ok,
+      detail: ok
+        ? `Generated valid BUY breakout (R:R=${built!.rr.toFixed(2)}, SL<Entry<TP1<TP2).`
+        : 'COMPARE-BOT breakout test failed.',
+    });
+  }
+
+  // 15) REVO-ANALYST BOS/CHoCH Structure Shift Engine
+  {
+    const bars: OhlcvBar[] = [];
+    const startMs = Date.parse('2026-04-01T00:00:00Z');
+    for (let i = 0; i < 60; i++) {
+      const p = 3800 + Math.sin(i / 4) * 4 + (i % 2 === 0 ? -1.1 : 1.1);
+      bars.push({
+        timestamp: new Date(startMs + i * 3600_000).toISOString(),
+        open: p - 0.6,
+        high: p + 1.5,
+        low: p - 1.5,
+        close: p,
+        volume: 100,
+      });
+    }
+    bars.push({
+      timestamp: new Date(startMs + 60 * 3600_000).toISOString(),
+      open: 3803.0,
+      high: 3808.5,
+      low: 3802.6,
+      close: 3807.8,
+      volume: 350,
+    });
+    const feats = addCausalFeatures(bars, cfg);
+    const sig = evaluateRevoStructure(feats, feats.length - 1, {
+      regime: 'TRANSITION',
+      hurst: 0.5,
+      atr: feats[feats.length - 1].atr,
+      atrZ: 1.0,
+      reason: 'test',
+    });
+    const ok = sig !== null && sig.direction === 'BUY' && (sig.setup.includes('BOS') || sig.setup.includes('CHoCH'));
+    results.push({
+      name: 'REVO-ANALYST Causal BOS/CHoCH Structure Engine',
+      passed: ok,
+      detail: ok
+        ? `Detected ${sig!.setup} on closed body breakout above causal swing high.`
+        : 'REVO-ANALYST BOS/CHoCH test failed.',
     });
   }
 

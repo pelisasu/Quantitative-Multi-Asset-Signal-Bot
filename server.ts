@@ -22,6 +22,7 @@ import { fetchOhlcvWithFailover, loadLocalCsvHistory } from './server/quant/mult
 import { runPipelineBacktest, runSelfTests } from './server/quant/backtest.ts';
 import { listReports, loadReportById } from './server/quant/reportsLoader.ts';
 import { sendTelegramMessage } from './server/quant/telegram.ts';
+import { readJsonState } from './server/quant/companions/stateIo.ts';
 import type { BuiltSignal } from './server/quant/types.ts';
 
 const PORT = 3000;
@@ -377,6 +378,16 @@ async function createApp() {
 
   app.get('/api/self-test', (_req, res) => {
     res.json(runSelfTests());
+  });
+
+  app.get('/api/companions', (_req, res) => {
+    res.json({
+      version: BOT_VERSION,
+      sirine: readJsonState('sirine_state.json', null),
+      fund1: readJsonState('fund1_state.json', null),
+      compare: readJsonState('compare_state.json', null),
+      revo: readJsonState('analyst_state.json', null),
+    });
   });
 
   if (process.env.NODE_ENV !== 'production') {
