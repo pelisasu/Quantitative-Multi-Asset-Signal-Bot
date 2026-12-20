@@ -237,3 +237,27 @@ Putusan komite: diadopsi sebagai **mesin pembanding ke-8 (SWING3)** di compare_b
 murni eksperimen — BUKAN sinyal live. Adopsi penuh butuh n≥20 sampel live (aturan tetap).
 Champion tetap dual_macd_m5_fib. Catatan jujur: lookback 30 dipilih dari grid ±1;
 hasil replay bukan jaminan live; monitoring via rekap akhir pekan (RN-093).
+
+## Addendum RN-095 — Korelasi Drawdown Antar-Mesin: MESIN BERAGAM, PORTOFOLIO SEHAT (2026-12-20)
+
+Pertanyaan pemilik: bila semua mesin rugi bersamaan di kondisi pasar yang sama,
+rekap bagus per-mesin bisa menipu. Alat baru: research/drawdown_correlation.py —
+mereplay 6 mesin di JENDELA SAMA (data M5 60d, 2026-10-11..12-18, biaya 0.10R),
+lalu mengukur korelasi R-harian dan drawdown. Turtle 1d tidak ikut (butuh EMA200
+harian = 200+ hari; jendela M5 hanya 60d) — diulang saat data memanjang.
+
+| Temuan | Angka | Arti |
+|---|---|---|
+| Korelasi R-harian rata-rata | +0.04 (15 pasangan) | Mesin benar-benar berbeda, bukan kembaran |
+| Korelasi tertinggi | +0.25 (dual_macd_m5 × meanrev) | Masih rendah; aman |
+| Korelasi terendah | −0.23 (fib × m15) | Ada mesin yang saling menopang |
+| maxDD portofolio bobot 1/6 | −2.68R | vs rata-rata individual −10.33R → diversifikasi ≈ 4× lebih dangkal |
+| Hari rugi bersamaan tertinggi | 71% (m5 × SWING3) | TSMOM jendela pendek ikut arah M5 |
+
+Catatan jujur:
+- Jendela 69 hari = PRELIMINER. Ulangi tiap data memanjang.
+- SWING3_tsmom di jendela 60d: ΣR −1.25R (n=14, WR 0%) — hasil 400d (RN-094)
+  TIDAK terulang di jendela pendek. Bukti gerbang tetap dari 400d; ini alasan
+  kenapa SWING3 = eksperimen pembanding, bukan sinyal live.
+- Kesimpulan: struktur portofolio SEHAT — kerugian tidak menumpuk di mesin yang
+  sama; DD portofolio jauh lebih dangkal daripada mesin tunggal.
