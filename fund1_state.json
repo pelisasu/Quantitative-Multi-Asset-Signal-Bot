@@ -1,1 +1,31 @@
-{"confirmed_bucket": "NETRAL", "candidate_bucket": "NETRAL", "cand_count": 0, "last_score": -0.2905, "last_ts": "2026-12-20T13:25:55.373958+00:00"}
+{
+  "last_sent_date": "2026-12-20",
+  "last_regime": "GOLD_HEADWIND",
+  "last_report_ts": "2026-12-20T14:26:06.252Z",
+  "metrics": [
+    {
+      "symbol": "DX-Y.NYB",
+      "label": "DXY (USD Index)",
+      "last_close": 106.29,
+      "change_5d_pct": 0.74,
+      "change_20d_pct": 2.3,
+      "last_date_utc": "2026-12-18"
+    },
+    {
+      "symbol": "^TNX",
+      "label": "US10Y Yield",
+      "last_close": 4.98,
+      "change_5d_pct": 1.97,
+      "change_20d_pct": -1.44,
+      "last_date_utc": "2026-12-18"
+    },
+    {
+      "symbol": "^VIX",
+      "label": "VIX Volatility",
+      "last_close": 17.39,
+      "change_5d_pct": -25.2,
+      "change_20d_pct": -51.55,
+      "last_date_utc": "2026-12-18"
+    }
+  ]
+}
