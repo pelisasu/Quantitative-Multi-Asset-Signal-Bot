@@ -261,3 +261,38 @@ Catatan jujur:
   kenapa SWING3 = eksperimen pembanding, bukan sinyal live.
 - Kesimpulan: struktur portofolio SEHAT — kerugian tidak menumpuk di mesin yang
   sama; DD portofolio jauh lebih dangkal daripada mesin tunggal.
+
+## Addendum RN-096 — Data Multi-Tahun (Dukascopy) & Putusan Komite: BEBERAPA ANGKA LAMA TIDAK TERULANG (2026-12-20)
+
+Yahoo membatasi 15m/5m = 60 hari & 1h = 730 hari. Solusi: Dukascopy XAUUSD spot
+candle 1-menit gratis, 2 tahun penuh (2025-01-01..2026-12-18, 712 hari, 68.352
+bar 15m / 205.056 bar 5m / 4.272 bar H4, tanpa NA). Alat permanen:
+research/dukascopy_data.py. PERINGATAN JUJUR: ini SPOT, bukan GC=F futures —
+instrumen berbeda dari semua validasi sebelumnya; perbandingan tidak apple-to-apple.
+
+### Hasil replay 2 tahun (biaya 0.15R, aturan live)
+
+| Mesin | 2y spot ΣR | n | PF | Catatan |
+|---|---|---|---|---|
+| dual_macd_m5_fib (champion) | +16.8R | 1014 | 1.01 | JAUH lebih lemah dari 400d GC=F (+96.8R) |
+| dual_macd_m5 | −46.1R | 875 | 0.96 | Negatif di spot |
+| dual_macd_m15 | +138.4R | 322 | 1.22 | Positif, tapi worst trade −63.6R (ekor ekstrem) |
+| meanrev | −127.8R | 731 | 0.77 | Konfirmasi catatan RN-092: margin tipis → rugi di 2y |
+| breakout | −14.4R | 409 | 0.95 | Tipis negatif |
+| TSMOM lb=30 (SWING3) | FULL +153.1R | 288 | 1.49 | TAPI **OOS 2y = −35.2R** — bukti RN-094 TIDAK terulang |
+
+### Gerbang audit 15m bot, data 2y (68.352 bar): FAILED — bukan lagi INSUFFICIENT_SAMPLE
+- 1.383 trade (sampel PENUH): OOS expectancy −0.038R < +0.05R; MC P95 DD 105.9%;
+  ruin probability 100%. Jalur 15m bot TIDAK punya edge di spot 2 tahun.
+
+### Putusan & tindak lanjut komite
+1. Utang INSUFFICIENT_SAMPLE LUNAS: penyebabnya bukan cuma sampel — jalur 15m
+   bot gagal gerbang saat sampel cukup. Jangan berharap dari jalur 15m bot.
+2. Champion dual_macd_m5_fib: angka resmi tetap dari GC=F (RN-082). Di spot 2y
+   hanya PF 1.01 — selisih instrumen (futures vs spot) & periode belum bisa
+   dipisahkan; TETAP butuh n≥20 sampel live sebelum klaim apa pun.
+3. SWING3 (TSMOM) makin jelas HARUS tetap eksperimen: OOS 2y negatif.
+4. meanrev: rugi besar di 2y — kandidat pensiun dari pembanding aktif bila
+   pola berlanjut.
+5. Semua replay = data masa lalu, bukan jaminan live. Tidak ada angka strategi
+   yang diubah RN-096 (aturan tak terganggu tetap).
