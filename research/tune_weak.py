@@ -55,6 +55,8 @@ def replay_meanrev_p(df: pd.DataFrame, cost_r: float, **p) -> dict:
         if i <= pos_end:
             continue
         fwd = df.iloc[i + 1:]
+        if fwd.empty:
+            continue
         r, ts_out = _r_sl_tp(float(df["c"].iloc[i]), sl, tp, d, fwd)
         if p["max_hold"] and ts_out == fwd.index[-1]:
             stop = fwd.index[min(len(fwd) - 1, p["max_hold"] - 1)]
@@ -119,6 +121,8 @@ def replay_breakout_p(df: pd.DataFrame, cost_r: float, **p) -> dict:
             continue
         d, sl, tp = sig
         fwd = df.iloc[i + 1:]
+        if fwd.empty:
+            continue
         r, ts_out = _r_sl_tp(close, sl, tp, d, fwd)
         if ts_out == fwd.index[-1]:
             px = float(df["c"].iloc[-1])

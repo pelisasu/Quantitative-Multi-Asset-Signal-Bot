@@ -45,7 +45,12 @@ TELEGRAM_CHAT_ID = os.getenv("TELEGRAM_CHAT_ID", "")
 
 SCALP_COOLDOWN_MIN = 45
 Z_ENTRY = 2.2
-RSI2_BUY_MAX = 15.0
+# RN-089: grid IS/OOS (research/tune_weak.py, GC=F 15m 4.452 bar, biaya 0.15R)
+# + validasi komite: plateau tetangga sehat (17.5/22.5/25 positif, bukan puncak
+# sempit), stress biaya selamat s/d 0.20R (+2.05R, default mati di 0.20R),
+# walk-forward bergulir 30d/10d 3/3 positif (+11.51R vs default 2/3 +5.75R).
+# rsi2 20: OOS +4.03R (n=29) vs default +1.73R; SL/entry/gate tslope tak disentuh.
+RSI2_BUY_MAX = 20.0
 SLOPE_T_BLOCK = 2.5
 SL_ATR_MULT_MR = 1.6
 # RN-072: grid IS/OOS 162 kombinasi (research/tune_weak.py, GC=F 15m 4.557 bar,

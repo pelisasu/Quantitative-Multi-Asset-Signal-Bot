@@ -107,3 +107,29 @@ OpenRouter free balik kosong) konsisten: jangan adopsi kandidat M15 sebelum lulu
 Kedua kandidat = puncak sempit (overfit). dual_macd_m15 Appel (8,21) tetap rugi
 (−5.1R) tapi perubahan dilarang bukti; perannya tetap pembanding, bukan sinyal live.
 Champion terkonfirmasi: dual_macd_m5_fib (plateau 11/25, positif semua biaya & OOS).
+
+## Addendum RN-089 — Siklus Sempurna Semua Mesin (2026-12-20)
+
+Data segar yfinance GC=F: M5 13.319 bar (60d), M15 4.452 bar (resample), 1D 502 bar (2y).
+Baseline reproduksi: fib (5,13) +96.78R PF 2.63 (konsisten RN-082); breakout +10.5R PF 1.61;
+meanrev +1.72R PF 1.06; turtle +3.05R PF 1.38; m15 Appel tetap rugi (pembanding).
+
+| Mesin | Temuan grid/validasi | Putusan |
+|---|---|---|
+| dual_macd_m5_fib | champion terkonfirmasi ulang, replay identik laporan | TIDAK DIUBAH |
+| dual_macd_m5 (6,17) | sehat, di bawah fib | TIDAK DIUBAH |
+| dual_macd_m15 Appel | rugi; kandidat (7,20)/(6,23) sudah digugurkan RN-082 (plateau 0/8); WF multi-tahun butuh data M15 >60d (tidak tersedia via yfinance) | TIDAK DIUBAH (pembanding) |
+| breakout | default (0.5, 1.2, 2.0, EMA200) = terbaik di grid: OOS +10.2R n=12 PF 3.22 | TIDAK DIUBAH |
+| turtle 1d | positif tapi n=13 terlalu tipis utk tuning | TIDAK DIUBAH |
+| meanrev | rsi2_max 15→20 lulus semua gerbang (bukti di bawah) | **ADOPSI** |
+
+### Bukti adopsi meanrev rsi2_max 15→20 (biaya dasar 0.15R)
+- Stress biaya (full sample): kandidat +4.60R @0.15R, +2.05R @0.20R, mati @0.30R (−3.05R);
+  default +1.73R @0.15R, mati @0.20R (−0.57R). Kandidat unggul di SEMUA level biaya.
+- Plateau rsi2 (z=2.2, block=2.5, tp=3.0): 10→+2.87 | 12.5→−0.57 | 15→+1.73 | 17.5→+1.73 |
+  20→+4.60 | 22.5→+5.18 | 25→+5.18. Tetangga ±1 (17.5, 22.5) positif — bukan puncak sempit.
+- IS/OOS 60/40 (tune_weak): kandidat OOS +4.03R (n=29); default OOS di bawahnya.
+- Walk-forward bergulir 30d/10d: kandidat 3/3 fold positif (+11.51R total) vs default 2/3 (+5.75R).
+- Keberatan komite dicatat: n=51 masih kecil, edge tipis (expectancy +0.09R), mati di biaya 0.30R —
+  mesin tetap pembanding, bukan sinyal live; sampel live terus dikumpulkan.
+- Perubahan: `RSI2_BUY_MAX` 15.0→20.0 (compare_bot.py, dua sisi simetris). SL/entry/gate tak disentuh.

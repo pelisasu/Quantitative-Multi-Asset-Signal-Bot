@@ -54,6 +54,8 @@ def _r_sl_tp(entry: float, sl: float, tp: float, direction: str,
              bars: pd.DataFrame) -> tuple[float, pd.Timestamp]:
     """Resolusi SL/TP konservatif (SL dulu bila satu bar menyentuh dua-duanya)."""
     is_buy = direction == "BUY"
+    if len(bars) == 0:
+        return 0.0, None  # sinyal di bar terakhir data -> tak ada forward window
     for ts, bar in bars.iterrows():
         hit_sl = (bar["l"] <= sl) if is_buy else (bar["h"] >= sl)
         hit_tp = (bar["h"] >= tp) if is_buy else (bar["l"] <= tp)
