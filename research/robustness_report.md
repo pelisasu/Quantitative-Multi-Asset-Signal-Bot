@@ -133,3 +133,30 @@ meanrev +1.72R PF 1.06; turtle +3.05R PF 1.38; m15 Appel tetap rugi (pembanding)
 - Keberatan komite dicatat: n=51 masih kecil, edge tipis (expectancy +0.09R), mati di biaya 0.30R —
   mesin tetap pembanding, bukan sinyal live; sampel live terus dikumpulkan.
 - Perubahan: `RSI2_BUY_MAX` 15.0→20.0 (compare_bot.py, dua sisi simetris). SL/entry/gate tak disentuh.
+
+## Addendum RN-091 — Harness Replay Revo & Penguatan Notifikasi (2026-12-20)
+
+### Temuan forensik (penyebab jurnal/state kosong)
+- Log run Revo: SEMUA pesan WAIT gagal terkirim (HTTP 400) — alasan dinamis
+  "R:R 0.04 < 1.5" memuat '<' mentah yang menolak parser HTML Telegram.
+  RN-090 memperbaikinya (escape + tes regresi).
+- Cron GitHub memang sering skip (±3/hari dari 96 slot) — sudah ditambal
+  piggyback keep-alive bot utama (dispatch bila umur run terakhir >40 menit).
+
+### Replay taktik Revo (research/replay_revo.py, permanen)
+Data GC=F H1 400d (7.539 bar; replay 3.602 bar setelah warmup D1≥210; IS/OOS 60/40;
+biaya dasar 0.10R; gate rollover+weekend diterapkan; gate berita tak bisa direplay).
+- Revo sangat selektif: 5 sinyal OP mentah / 165 WAIT / 158 NONE-berarah.
+- SCORE_OP: 55 → OOS +6.79R (n=5) | 65 (default) → +2.38R (n=4) | 75 → 0 sinyal.
+  n terlalu kecil utk adopsi (satu trade mengubah selisih) — TIDAK ADA perubahan
+  ambang; kriteria n≥20 live ATAU replay cukup belum terpenuhi utk varian.
+- MIN_RR 1.5 vs 2.0 identik (tidak ada setup di pita RR 1.5-2.0).
+- Stress biaya OOS default: selamat s/d 0.30R (+1.58R).
+
+### Penguatan rekayasa (bukan angka strategi)
+- notify.py: fallback otomatis teks polos bila HTML ditolak Telegram + log
+  deskripsi error (tanpa token) — notif hampir mustahil hilang karena format.
+- revo_analyst.py ra1.2.3: jurnal OP tercatat SEKALI per dedup-key walau kirim
+  Telegram gagal (state last_journalled_key terpisah dari last_key pengiriman).
+- Putusan: parameter taktik Revo TIDAK DIUBAH (bukti belum cukup); infrastruktur
+  diperkuat. Replay diulang tiap siklus — sampel tumbuh otomatis.

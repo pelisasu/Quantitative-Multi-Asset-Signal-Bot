@@ -186,6 +186,33 @@ def test_journal_roundtrip_and_stats_line():
 def test_stats_line_empty_honest():
     assert "masih kosong" in ra.stats_line({"n": 0, "n_open": 0, "tp": 0, "sl": 0, "timeout": 0, "sum_r": 0, "avg_r": 0})
 
+
+def test_journal_maybe_append_records_even_if_send_failed():
+    # ra1.2.3 (RN-090): jurnal OP tidak boleh bergantung infra notifikasi.
+    ents = []
+    res = _res_op()
+    res["action"] = "OP"
+    res["entry"], res["sl"], res["tp"], res["rr"] = 3700.0, 3720.0, 3670.0, 2.0
+    state: dict = {}
+    assert ra.journal_maybe_append(ents, res, "SELL-OP-2026122008", state) is True
+    assert len(ents) == 1 and ents[0]["status"] == "OPEN"
+    # key sama -> tidak dobel
+    assert ra.journal_maybe_append(ents, res, "SELL-OP-2026122008", state) is False
+    assert len(ents) == 1
+    # key baru (bucket 4h berikut) -> dicatat
+    assert ra.journal_maybe_append(ents, res, "SELL-OP-2026122012", state) is True
+    assert len(ents) == 2
+
+
+def test_journal_maybe_append_ignores_non_op_and_brief():
+    ents: list = []
+    state: dict = {}
+    res = _res_op()
+    res["action"] = "WAIT"
+    assert ra.journal_maybe_append(ents, res, "SELL-WAIT-2026122008", state) is False
+    assert ra.journal_maybe_append(ents, res, "", state) is False
+    assert len(ents) == 0
+
 # ---------------- 7. ra1.2.0: gerbang perlindungan, H4, drift, double-exposure ----------------
 def _res_op():
     return {"action": "OP", "direction": "SELL", "entry": 3700.0, "sl": 3720.0,

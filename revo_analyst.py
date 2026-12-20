@@ -448,6 +448,27 @@ def journal_append(entries: List[Dict[str, Any]], rec: Dict[str, Any]) -> None:
         f.write(json.dumps(rec) + "\n")
 
 
+def journal_maybe_append(entries: List[Dict[str, Any]], res: Dict[str, Any],
+                         key: str, state: Dict[str, Any]) -> bool:
+    """ra1.2.3 (RN-090): catat OP baru SEKALI per dedup-key WALAU kirim Telegram
+    gagal — jurnal OP tidak boleh bergantung pada infra notifikasi. Dedup
+    pengiriman (state last_key) & dedup jurnal (last_journalled_key) terpisah.
+    Return True bila entri baru dicatat."""
+    if res.get("action") != "OP" or not key:
+        return False
+    if state.get("last_journalled_key") == key:
+        return False
+    state["last_journalled_key"] = key
+    journal_append(entries, {
+        "opened_utc": datetime.now(timezone.utc).isoformat(), "action": "OP",
+        "direction": res["direction"], "entry": round(float(res["entry"]), 2),
+        "sl": round(float(res["sl"]), 2), "tp": round(float(res["tp"]), 2),
+        "rr": round(float(res["rr"]), 2), "score": res["score"],
+        "session": res["session"], "source": res.get("source", ""), "status": "OPEN",
+    })
+    return True
+
+
 def journal_save(entries: List[Dict[str, Any]]) -> None:
     JOURNAL_FILE.write_text("\n".join(json.dumps(e) for e in entries) + ("\n" if entries else ""))
 
@@ -615,22 +636,18 @@ def main() -> None:
     if not ok:
         log.info("[kirim] dilewati (dedup / NONE di luar jam briefing)")
     else:
+        res["source"] = source
         msg = format_message(res, source, now, st, extra_warn=warn)
         sent = send_telegram(msg)
-        log.info("[kirim] %s -> %s", key or "brief", "OK" if sent else "GAGAL")
+        log.info("[kirim] %s -> %s", key or "brief", "OK" if sent else "GAGAL (fallback teks polos dicoba)")
         if sent:
             state["last_key"] = key or state.get("last_key", "")
             state["last_brief"] = now.strftime("%Y%m%d%H")
             state["last_sent_utc"] = now.isoformat()
-            # catat panggilan OP ke jurnal (hanya action=OP yang diukur)
-            if res["action"] == "OP":
-                journal_append(entries, {
-                    "opened_utc": now.isoformat(), "action": "OP",
-                    "direction": res["direction"], "entry": round(float(res["entry"]), 2),
-                    "sl": round(float(res["sl"]), 2), "tp": round(float(res["tp"]), 2),
-                    "rr": round(float(res["rr"]), 2), "score": res["score"],
-                    "session": res["session"], "source": source, "status": "OPEN",
-                })
+    # ra1.2.3: jurnal OP tercatat sekali per key walau kirim gagal (RN-090)
+    if ok and key:
+        if journal_maybe_append(entries, res, key, state):
+            log.info("[jurnal] OP dicatat: %s (kirim boleh gagal)", key)
 
     # ---- notif hasil panggilan yang baru selesai (dua arah) ----
     for e in newly_resolved:
