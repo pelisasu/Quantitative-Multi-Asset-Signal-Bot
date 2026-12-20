@@ -263,6 +263,18 @@ def test_format_message_accepts_extra_warn():
     assert "Bot utama punya sinyal" in msg
 
 
+def test_format_message_escapes_dynamic_lt_gt():
+    # ra1.2.3 (RN-090): alasan dgn '<'/'>' mentah membuat parser HTML Telegram
+    # menolak (HTTP 400) — semua pesan WAIT gagal terkirim & jurnal tak terisi.
+    res = _res_op()
+    res["reasons"] = ["R:R 0.04 < 1.5 — setup dilemahkan", "H4 melawan bias (close < EMA50 H4)"]
+    res["bull_case"] = "BUY valid bila close > EMA50 H4"
+    msg = ra.format_message(res, "binance_paxg", datetime(2026, 3, 4, 13, 0, tzinfo=timezone.utc))
+    assert "< 1.5" not in msg and "&lt; 1.5" in msg
+    assert "close < EMA50" not in msg and "&lt;" in msg
+    assert "close &gt; EMA50" in msg
+
+
 def test_analyst_cron_moved_to_closed_bar_minutes():
     p = os.path.join(os.path.dirname(ra.__file__), ".github", "workflows", "revo_analyst.yml")
     src = open(p, encoding="utf-8").read()

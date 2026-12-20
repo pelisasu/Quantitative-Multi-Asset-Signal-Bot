@@ -20,6 +20,7 @@ DISIPLIN JUJUR:
 """
 from __future__ import annotations
 
+import html
 import json
 import logging
 import math
@@ -38,7 +39,7 @@ from multi_feed_loader import fetch_ohlcv_with_failover, fetch_spot_xau_swissquo
 
 from notify import send_telegram  # RN-074: modul notifikasi bersama
 
-ANALYST_VERSION = "ra1.2.2"
+ANALYST_VERSION = "ra1.2.3"
 STATE_FILE = Path(__file__).resolve().parent / "analyst_state.json"
 JOURNAL_FILE = Path(__file__).resolve().parent / "analyst_journal.jsonl"
 JOURNAL_TIMEOUT_H = 48.0   # panggilan OP tanpa hasil 48 jam -> CLOSED_TIMEOUT (jujur)
@@ -529,8 +530,8 @@ def format_message(res: Dict[str, Any], source: str, now: datetime,
                 f"XAUUSD {res['bias']} | momentum {res['mom']} | skor {res['score']}\n"
                 f"➡️ <b>TIDAK ADA SETUP layak</b> — saya memilih diam. Diam juga posisi.\n"
                 # R-18 (RN-014): guardrail #3 — kedua kasus + invalidasi selalu ada.
-                f"🐂 BULL CASE: {res.get('bull_case', 'n/a')}\n"
-                f"🐻 BEAR CASE: {res.get('bear_case', 'n/a')}\n"
+                f"🐂 BULL CASE: {html.escape(res.get('bull_case', 'n/a'))}\n"
+                f"🐻 BEAR CASE: {html.escape(res.get('bear_case', 'n/a'))}\n"
                 f"❌ Invalidasi: BUY tutup &lt; {res.get('invalidation_long', '-')} / "
                 f"SELL tutup &gt; {res.get('invalidation_short', '-')}")
     arrow = "🟢 BUY" if res["direction"] == "BUY" else "🔴 SELL"
@@ -540,20 +541,22 @@ def format_message(res: Dict[str, Any], source: str, now: datetime,
         head = f"{arrow} <b>TUNGGU KONFIRMASI</b> — XAUUSD @ <code>{res['entry']:.2f}</code> (skor {res['score']})"
     body = (f"\n🧠 <b>OP PRIBADI (Revo Analyst {ANALYST_VERSION})</b> | {res['session']} | {wib}\n{head}\n"
             f"🛡️ SL: <code>{res['sl']:.2f}</code>\n🎯 TP: <code>{res['tp']:.2f}</code> (R:R {res['rr']:.2f})\n"
-            f"📌 {res['trigger']}\n")
+            f"📌 {html.escape(res['trigger'])}\n")
     for rz in res["reasons"][:5]:
-        body += f"• {rz}\n"
-    # R-18 (RN-014): guardrail #3 — kedua kasus + invalidasi selalu ada.
-    body += (f"🐂 BULL CASE: {res.get('bull_case', 'n/a')}\n"
-             f"🐻 BEAR CASE: {res.get('bear_case', 'n/a')}\n"
+        body += f"• {html.escape(rz)}\n"
+    # ra1.2.3 (RN-090): isi dinamis di-escape — alasan spt "R:R 0.04 < 1.5"
+    # memuat '<' mentah yang membuat parser HTML Telegram menolak (HTTP 400),
+    # sehingga SEMUA pesan WAIT gagal terkirim & jurnal OP tak pernah terisi.
+    body += (f"🐂 BULL CASE: {html.escape(res.get('bull_case', 'n/a'))}\n"
+             f"🐻 BEAR CASE: {html.escape(res.get('bear_case', 'n/a'))}\n"
              f"❌ Invalidasi: BUY tutup &lt; {res.get('invalidation_long', '-')} / "
              f"SELL tutup &gt; {res.get('invalidation_short', '-')}\n")
     if st is not None:
         body += stats_line(st) + "\n"
     if extra_warn:
-        body += extra_warn + "\n"
+        body += html.escape(extra_warn) + "\n"
     body += (f"⚠️ Batal bila SL tertembus. Analisa independen saya — <b>BUKAN sinyal kalibrasi bot</b>. "
-             f"Eksekusi manual, risiko Prof sendiri. Sumber: {source}")
+             f"Eksekusi manual, risiko Prof sendiri. Sumber: {html.escape(source)}")
     return body
 
 
