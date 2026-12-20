@@ -1,8 +1,5 @@
 name: Revo Analyst (OP Pribadi)
-# Analisa independen kedua (bukan jalur kalibrasi bot utama).
-# ra1.2.0: cron digeser ke menit 2/32 — tepat setelah bar H1 tutup (menit :00),
-# sebelumnya :13/:43 membuat bar H1 sudah basi 13-43 menit saat dieksekusi
-# (audit eksternal P2). Juga tidak bertabrakan dgn slot bot (8/23/35/44/53).
+
 on:
   schedule:
     - cron: "2,17,32,47 * * * *"
@@ -11,8 +8,9 @@ on:
 permissions:
   contents: write
 
+# Disatukan dengan bot-pipeline agar push ke branch state-data tidak pernah balapan.
 concurrency:
-  group: revo-analyst-${{ github.ref }}
+  group: bot-pipeline-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
@@ -24,35 +22,61 @@ jobs:
         with:
           fetch-depth: 1
 
+      - name: Check legacy script availability
+        id: check
+        run: |
+          if [ -f revo_analyst.py ]; then
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::revo_analyst.py tidak tersedia di repo Node.js ini — lewati run legacy."
+          fi
+
       - uses: actions/setup-python@v5
+        if: steps.check.outputs.ready == 'true'
         with:
           python-version: "3.11"
 
       - name: Install deps
+        if: steps.check.outputs.ready == 'true'
         run: pip install -q numpy pandas requests yfinance websocket-client
 
       - name: Fetch state (analyst_state.json + jurnal dari branch state-data)
+        if: steps.check.outputs.ready == 'true'
         run: |
           git fetch --depth=1 origin state-data || echo "state-data belum ada (pertama kali)"
           git show origin/state-data:analyst_state.json > analyst_state.json 2>/dev/null || echo '{}' > analyst_state.json
           git show origin/state-data:analyst_journal.jsonl > analyst_journal.jsonl 2>/dev/null || true
-          # ra1.2.0: ambil sinyal aktif bot utama utk peringatan double-exposure
-          git show origin/state-data:latest_signals.json > latest_signals.json 2>/dev/null || true
+          git show origin/state-data:state_latest_signals.json > state_latest_signals.json 2>/dev/null || true
 
       - name: Run Revo Analyst
+        if: steps.check.outputs.ready == 'true'
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
         run: python revo_analyst.py
 
       - name: Persist state ke branch state-data
-        if: always()
+        if: always() && steps.check.outputs.ready == 'true'
         run: |
-          git config user.name "revo-analyst-bot"
-          git config user.email "actions@github.com"
+          git config user.name "bot-state-sync"
+          git config user.email "actions@users.noreply.github.com"
           git fetch --depth=1 --force origin "+state-data:refs/remotes/origin/state-data" || true
-          git checkout -f -B state-data origin/state-data 2>/dev/null || git checkout -f -B state-data
-          git add analyst_state.json analyst_journal.jsonl
-          git -c commit.gpgsign=false commit -m "analyst-state: $(date -u +%Y-%m-%dT%H:%M:%SZ)" || echo "tidak ada perubahan state"
-          # ra1.2.0: retry anti-race — bila push kena tabrakan dgn pipeline bot, rebase lalu coba lagi
-          git push origin state-data || (sleep 10 && git fetch --depth=1 --force origin "+state-data:refs/remotes/origin/state-data" && git rebase origin/state-data && git push origin state-data)
+          if git rev-parse --verify origin/state-data >/dev/null 2>&1; then
+            git checkout -f -B state-data origin/state-data
+          else
+            git checkout --orphan state-data
+            git rm -rf --cached . >/dev/null 2>&1 || true
+          fi
+          [ -f analyst_state.json ] && git add analyst_state.json
+          [ -f analyst_journal.jsonl ] && git add analyst_journal.jsonl
+          if ! git diff --cached --quiet; then
+            git -c commit.gpgsign=false commit -m "analyst-state: $(date -u +%Y-%m-%dT%H:%M:%SZ)"
+            for attempt in 1 2 3; do
+              if git push origin state-data; then exit 0; fi
+              git fetch --depth=1 --force origin "+state-data:refs/remotes/origin/state-data" || true
+              git rebase origin/state-data || { git rebase --abort || true; echo "::warning::revo rebase conflict — skip push"; exit 0; }
+              sleep 5
+            done
+            echo "::warning::revo push state gagal 3x"
+          fi

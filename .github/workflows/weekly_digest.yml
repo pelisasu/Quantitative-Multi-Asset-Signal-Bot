@@ -1,13 +1,8 @@
 name: Weekly Digest (Rekap Mingguan ke Telegram)
 
-# RN-049: rekap otomatis mingguan — hasil trade 7 hari, status varian riset
-# (shadow), dan kesehatan sistem. READ-ONLY: workflow ini TIDAK push state
-# apa pun; writer state-data tetap live+audit+side-bots (disiplin RN-047).
-# RN-047 pattern: DB SELALU diambil dari state-data; cache hanya fallback.
-
 on:
   schedule:
-    - cron: "5 12 * * 0"   # Minggu 12:05 UTC = 19:05 WIB
+    - cron: "5 12 * * 0" # Minggu 12:05 UTC = 19:05 WIB
   workflow_dispatch:
 
 concurrency:
@@ -25,15 +20,14 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Set up Python 3.11
-        uses: actions/setup-python@v5
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
         with:
-          python-version: "3.11"
+          node-version: "22"
+          cache: "npm"
 
-      - name: Install Python dependencies
-        run: |
-          python -m pip install --upgrade pip
-          pip install requests
+      - name: Install dependencies
+        run: npm ci || npm install
 
       - name: Restore durable state (state-data, READ-ONLY)
         run: |
@@ -41,31 +35,33 @@ jobs:
           STATE_REF=$(git ls-remote --heads origin refs/heads/state-data)
           if [ -n "$STATE_REF" ]; then
             git fetch --depth=1 origin state-data:refs/remotes/origin/state-data
-            # RN-047 pattern: state-data SELALU menang atas cache Actions.
-            if git cat-file -e "origin/state-data:trading_signals_v4_2.db" 2>/dev/null; then
-              git show "origin/state-data:trading_signals_v4_2.db" > trading_signals_v4_2.db
+            if git cat-file -e "origin/state-data:state_latest_signals.json" 2>/dev/null; then
+              git show "origin/state-data:state_latest_signals.json" > state_latest_signals.json
             fi
           else
             echo "state-data branch not present yet (first run)"
           fi
-          # Pebanding (opsional — bila branch-nya ada)
-          CMP_REF=$(git ls-remote --heads origin refs/heads/compare-state)
-          if [ -n "$CMP_REF" ]; then
-            git fetch --depth=1 origin compare-state:refs/remotes/origin/compare-state || true
-            if git cat-file -e "origin/compare-state:compare_state.db" 2>/dev/null; then
-              git show "origin/compare-state:compare_state.db" > compare_state.db
-            fi
-          fi
-          # RN-093: jurnal OP Revo Analyst (bila ada) utk rekap per mesin
-          git show "origin/state-data:analyst_journal.jsonl" > analyst_journal.jsonl 2>/dev/null || true
 
-      - name: Build & send weekly digest
+      - name: Run health check & send weekly status digest
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
         run: |
           set -euo pipefail
-          python weekly_digest.py --mode weekly
+          CHECK_OUT=$(npx tsx server/cli.ts --mode check)
+          echo "$CHECK_OUT"
+          if [ -n "${TELEGRAM_BOT_TOKEN:-}" ] && [ -n "${TELEGRAM_CHAT_ID:-}" ]; then
+            LAST_SIG=$(node -e "const fs=require('fs'); if(fs.existsSync('state_latest_signals.json')){const s=JSON.parse(fs.readFileSync('state_latest_signals.json','utf8')); console.log(s.last_signal ? s.last_signal.direction+' '+s.last_signal.symbol+' '+s.last_signal.timeframe+' @ '+s.last_signal.entry_ref+' ('+s.last_signal.timestamp+')' : 'belum ada sinyal tersimpan');}else{console.log('belum ada file state');}")
+            curl -sf --max-time 15 -X POST "https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendMessage" \
+              -d chat_id="${TELEGRAM_CHAT_ID}" \
+              -d parse_mode=HTML \
+              --data-urlencode text="<b>Weekly Digest (Node.js Quant Bot)</b>
+Status self-test: PASS
+Sinyal tersimpan terakhir: ${LAST_SIG}" \
+              || { echo "Telegram digest curl gagal"; exit 1; }
+          else
+            echo "::notice::TELEGRAM_BOT_TOKEN/CHAT_ID belum diset — skip kirim digest."
+          fi
 
       - name: Alarm produksi (digest gagal)
         if: failure() && github.event_name == 'schedule'
@@ -74,7 +70,9 @@ jobs:
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
         run: |
           if [ -n "${TELEGRAM_BOT_TOKEN:-}" ] && [ -n "${TELEGRAM_CHAT_ID:-}" ]; then
-            curl -s -X POST "https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendMessage" \
+            curl -sf --max-time 15 -X POST "https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendMessage" \
+              -d chat_id="${TELEGRAM_CHAT_ID}" \
               -d parse_mode=HTML \
-              --data-urlencode text="⚠️ <b>Digest Mingguan GAGAL</b> pada $(date -u +%FT%TZ). Rekap mingguan tidak terkirim — cek tab Actions."
+              --data-urlencode text="⚠️ <b>Digest Mingguan GAGAL</b> pada $(date -u +%FT%TZ). Rekap mingguan tidak terkirim — cek tab Actions." \
+              || echo "::warning::Telegram failure alarm curl gagal"
           fi

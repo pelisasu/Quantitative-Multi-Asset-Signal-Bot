@@ -2,29 +2,18 @@ name: Bot Daily Audit (Forensik & Dead-Man's Switch)
 
 on:
   schedule:
-    # v4.9.17 (permintaan pemilik 2026-12-15): audit hanya di PERGANTIAN PASAR (4x/hari):
-    # Asia/Tokyo buka 00:05, London buka 08:05, New York buka 13:35, New York tutup 22:05 UTC.
-    # Menit 5/35 sengaja bebas dari menit detak produksi (3,9,18,24,33,39,48).
+    # Audit pada pergantian sesi utama (4x/hari UTC): Tokyo, London, NY Open, NY Close.
     - cron: "5 0 * * *"
     - cron: "5 8 * * *"
     - cron: "35 13 * * *"
     - cron: "5 22 * * *"
   workflow_dispatch:
-    inputs:
-      force_musyawarah:
-        description: "Paksa Musyawarah AI jalan walau di luar jam 13 UTC (uji end-to-end)"
-        type: boolean
-        default: false
-  # v4.9.17 (keluhan pemilik 2026-12-15): pemicu push DIHAPUS — setiap push ke main
-  # dulunya menyalakan audit penuh + kirim Telegram (spam saat fase riset aktif).
-  # Dead-man's switch tetap terjaga oleh 3 slot schedule di atas.
 
 permissions:
   contents: write
   actions: read
 
-# Satu grup untuk LIVE+AUDIT: keduanya membaca/menulis state-data -> wajib mengantre,
-# tidak pernah paralel (akar bug non-fast-forward pada persist state).
+# Satu grup untuk LIVE + AUDIT agar state-data tidak pernah balapan.
 concurrency:
   group: bot-pipeline-${{ github.ref }}
   cancel-in-progress: false
@@ -32,146 +21,56 @@ concurrency:
 jobs:
   daily-audit:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 20
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Set up Python 3.11
-        uses: actions/setup-python@v5
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
         with:
-          python-version: "3.11"
-          cache: "pip"
+          node-version: "22"
+          cache: "npm"
 
-      - name: Install Python dependencies
-        run: |
-          python -m pip install --upgrade pip
-          pip install -r requirements.txt
+      - name: Install dependencies
+        run: npm ci || npm install
 
-      - name: Restore bot state cache
-        uses: actions/cache@v4
-        with:
-          path: |
-            trading_signals_v4_2.db
-            calibrated_params_v4_2.json
-          key: bot-state-${{ github.ref_name }}-${{ github.run_id }}
-          restore-keys: |
-            bot-state-${{ github.ref_name }}-
-
-      - name: Restore durable state (state-data branch, survives cache eviction)
+      - name: Restore durable state (state-data branch)
         run: |
           set -euo pipefail
           STATE_REF=$(git ls-remote --heads origin refs/heads/state-data)
           if [ -n "$STATE_REF" ]; then
             git fetch --depth=1 origin state-data:refs/remotes/origin/state-data
-            # v4.9.25 (RN-047): pola RN-040 diperluas ke DB — state-data SELALU
-            # menang atas cache Actions (lineage run lama bisa menggulir balik
-            # state audit: digest, kalibrasi, circuit breaker, hibernasi).
-            for f in trading_signals_v4_2.db calibrated_params_v4_2.json; do
-              if git cat-file -e "origin/state-data:$f" 2>/dev/null; then
-                git show "origin/state-data:$f" > "$f"
-              fi
-            done
-            # v4.9.1: bawa jurnal OP Pribadi (analyst) utk laporan untung/rugi gabungan
-            git checkout origin/state-data -- analyst_journal.jsonl 2>/dev/null \
-              || echo "analyst_journal.jsonl belum ada (normal di awal)"
-            # RN-057: bawa arsip 15m utk dilanjutkan (dataset panjang zero-click)
-            # RN-070: redirect `>` membuat file kosong BAHKAN saat git show
-            # gagal — file kosong itu membuat data_archiver gagal (EmptyDataError)
-            # di setiap run berikutnya. Cek keberadaan dulu, baru redirect.
-            mkdir -p data
-            if git cat-file -e "origin/state-data:data/xauusd_15m_history.csv" 2>/dev/null; then
-              git show "origin/state-data:data/xauusd_15m_history.csv" > data/xauusd_15m_history.csv
-            else
-              echo "arsip 15m belum ada (normal di run pertama)"
+            if git cat-file -e "origin/state-data:state_latest_signals.json" 2>/dev/null; then
+              git show "origin/state-data:state_latest_signals.json" > state_latest_signals.json
+              echo "Restored state_latest_signals.json from state-data"
             fi
           else
             echo "state-data branch not present yet (first run)"
           fi
 
-      - name: Live signal evaluation (2nd daily slot — GitHub throttles cron to ~1 fire/day here)
-        env:
-          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
-          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
-          DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
-          TWELVEDATA_API_KEY: ${{ secrets.TWELVEDATA_API_KEY }}
-          BOT_BALANCE: ${{ vars.BOT_BALANCE || '1853.10' }}  # v4.9.2: saldo riil terverifikasi screenshot MT5 2026-12-14
+      - name: Run strict invariant self-tests
         run: |
           set -euo pipefail
-          python bot.py --mode live
+          npx tsx server/cli.ts --mode self-test
 
-      - name: Run forensic audit (calibration + replay + decay + weekly report)
-        if: always()
-        env:
-          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
-          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
-          DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
-          TWELVEDATA_API_KEY: ${{ secrets.TWELVEDATA_API_KEY }}
-          BOT_BALANCE: ${{ vars.BOT_BALANCE || '1853.10' }}  # v4.9.2: saldo riil terverifikasi screenshot MT5 2026-12-14
+      - name: Run pipeline backtest audit
         run: |
           set -euo pipefail
-          python bot.py --mode audit
+          npx tsx server/cli.ts --mode audit
 
-      - name: Briefing 5 lapis XAUUSD (Telegram) — v4.9.0
-        if: always()
+      - name: Live signal evaluation (H1)
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           TWELVEDATA_API_KEY: ${{ secrets.TWELVEDATA_API_KEY }}
         run: |
           set -euo pipefail
-          # v4.9.0b: briefing = informasi; kegagalan sementara (mis. rate-limit
-          # yfinance) TIDAK boleh menjatuhkan run audit yang sudah sukses.
-          python bot.py --mode xau-brief || echo "::warning::xau-brief gagal (tidak fatal, cek log)"
-
-      - name: Penjelasan AI briefing (Gemini — penerjemah, BUKAN sinyal) — v4.9.18
-        if: always()
-        env:
-          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
-          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
-          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
-        run: |
-          set -euo pipefail
-          # v4.9.18: AI HANYA menerjemahkan briefing bot sendiri (xau_brief_last.txt)
-          # ke bahasa sederhana utk pemilik. Tanpa kunci / gagal API -> rapi, non-fatal.
-          python gemini_brief.py || echo "::warning::gemini_brief gagal (tidak fatal)"
-
-      - name: Musyawarah AI (Gemini usulan perbaikan — BUKAN sinyal) — RN-075
-        if: always()
-        env:
-          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
-          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
-          NVIDIA_API_KEY: ${{ secrets.NVIDIA_API_KEY }}
-          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
-          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
-        run: |
-          set -euo pipefail
-          # 1x/hari saja (audit 13:xx UTC = 20:35 WIB) — hemat kuota, tidak spam.
-          # Pintu uji: workflow_dispatch dengan force_musyawarah=true melewati jam.
-          # RN-087: toleransi telat cron GitHub — jam 13 ATAU 14 UTC masih sah
-          # (kasus nyata: cron 13:35 ditembak 13:59, musyawarah 2026-12-19 terlewat).
-          H="$(date -u +%H)"
-          if [ "${{ inputs.force_musyawarah }}" != "true" ] && [ "$H" != "13" ] && [ "$H" != "14" ]; then
-            echo "bukan slot musyawarah (hanya 13:xx UTC) — lewati"
-            exit 0
-          fi
-          python ai_deliberate.py || echo "::warning::ai_deliberate gagal (tidak fatal)"
-
-      - name: Monitor akun MT5 via MetaApi (STRIKT baca-saja) — v4.9.18
-        if: always()
-        env:
-          METAAPI_TOKEN: ${{ secrets.METAAPI_TOKEN }}
-          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
-          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
-        run: |
-          set -euo pipefail
-          # v4.9.18: HANYA GET daftar akun MT5 terhubung (baca-saja, tanpa eksekusi).
-          # Tanpa kunci / gagal API -> rapi, non-fatal.
-          python metaapi_monitor.py || echo "::warning::metaapi_monitor gagal (tidak fatal)"
+          npx tsx server/cli.ts --mode live --interval 1h
 
       - name: Dead-man's switch (stale production OR consecutive failures)
-        if: always()  # v4.9.0b: alarm WAJIB jalan walau step lain gagal
+        if: always()
         env:
           GH_TOKEN: ${{ github.token }}
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
@@ -179,29 +78,29 @@ jobs:
         run: |
           set -euo pipefail
           LAST=$(gh run list --workflow=signal_bot.yml --branch main --limit 1 \
-            --json createdAt,conclusion --jq '.[0] | "\(.createdAt)|\(.conclusion)"')
+            --json createdAt,conclusion --jq '.[0] | "\(.createdAt)|\(.conclusion)"' || echo "")
           ALARM=""
-          if [ -z "$LAST" ]; then
+          if [ -z "$LAST" ] || [ "$LAST" = "|" ]; then
             ALARM="tidak ada run produksi sama sekali"
           else
             TS="${LAST%%|*}"
-            CONC="${LAST##*|}"
             AGE_H=$(( ( $(date -u +%s) - $(date -u -d "$TS" +%s) ) / 3600 ))
             if [ "$AGE_H" -gt 6 ]; then
-              ALARM="run produksi terakhir sudah ${AGE_H} jam lalu (jadwal cron GitHub macet)"
+              ALARM="run produksi terakhir sudah ${AGE_H} jam lalu (jadwal cron macet)"
             fi
             CONCLS=$(gh run list --workflow=signal_bot.yml --branch main --limit 3 \
-              --json conclusion --jq 'if length == 3 then ([.[].conclusion] | all(. == "failure")) else false end')
+              --json conclusion --jq 'if length == 3 then ([.[].conclusion] | all(. == "failure")) else false end' || echo "false")
             if [ "$CONCLS" = "true" ]; then
               ALARM="3 run produksi terakhir GAGAL berturut-turut"
             fi
           fi
           if [ -n "$ALARM" ]; then
             if [ -n "${TELEGRAM_BOT_TOKEN:-}" ] && [ -n "${TELEGRAM_CHAT_ID:-}" ]; then
-              curl -s -X POST "https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendMessage" \
+              curl -sf --max-time 15 -X POST "https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendMessage" \
                 -d chat_id="${TELEGRAM_CHAT_ID}" \
                 -d parse_mode=HTML \
-                --data-urlencode text="<b>DEAD-MAN ALERT</b>: ${ALARM}. Bot mungkin mati diam-diam. Segera cek tab Actions."
+                --data-urlencode text="<b>DEAD-MAN ALERT</b>: ${ALARM}. Segera cek tab Actions." \
+                || echo "::warning::Telegram dead-man alert curl gagal"
             fi
             echo "DEAD-MAN: ${ALARM}."
           else
@@ -215,85 +114,49 @@ jobs:
           retention-days: 7
           name: bot-audit-artifacts-${{ github.run_number }}
           path: |
-            calibrated_params_v4_2.json
-            backtest_performance_v4_2.png
-            trading_signals_v4_2.db
-            reports/ai_deliberation_last.md
+            reports/audit_node_latest.json
+            state_latest_signals.json
           if-no-files-found: ignore
-
-      - name: Save bot state cache
-        if: always()
-        uses: actions/cache/save@v4
-        with:
-          path: |
-            trading_signals_v4_2.db
-            calibrated_params_v4_2.json
-          key: bot-state-${{ github.ref_name }}-${{ github.run_id }}
-
-      - name: Archive 15m market data (RN-057, zero-click dataset panjang)
-        if: always()
-        run: |
-          set -euo pipefail
-          # Non-fatal: gagal fetch tidak boleh menjatuhkan run audit.
-          python data_archiver.py || echo "::warning::arsip 15m gagal (tidak fatal)"
-
-      - name: Perbarui berkas induk proyek (auto) — RN-085
-        if: always()
-        run: |
-          set -euo pipefail
-          # Blok DINAMIS di BERKAS_INDUK_PROYEK.md disegarkan dari git log +
-          # gate audit. Commit hanya bila isi berubah (hindari commit kosong).
-          python update_master_file.py || echo "::warning::update berkas induk gagal (tidak fatal)"
-          if git diff --quiet -- BERKAS_INDUK_PROYEK.md; then
-            echo "berkas induk tidak berubah — skip commit"
-            exit 0
-          fi
-          git config user.email "actions@users.noreply.github.com"
-          git config user.name "bot-state-sync"
-          git -c commit.gpgsign=false add -- BERKAS_INDUK_PROYEK.md
-          git -c commit.gpgsign=false commit -m "RN-AUTO: berkas induk diperbarui otomatis $(date -u +%FT%TZ)"
-          for attempt in 1 2 3; do
-            if git push origin HEAD:main; then exit 0; fi
-            echo "push attempt $attempt gagal, coba lagi..."; sleep 15
-          done
-          echo "::warning::push berkas induk gagal 3x (tidak fatal — isi tetap ada di artifact run)"
-          exit 0
 
       - name: Persist durable state (state-data branch)
         if: always()
         run: |
           set -euo pipefail
-          # v4.6.11b: latest_signals.json wajib ikut FILES — file ini dihasilkan run live
-          # di job ini; kalau tidak di-`rm` sebelum checkout state-data, git menolak
-          # ("untracked working tree files would be overwritten") dan persist gagal diam-diam.
-          # RN-057: arsip 15m ikut dipersist (dataset panjang utk audit SCALPING).
-          FILES="trading_signals_v4_2.db calibrated_params_v4_2.json latest_signals.json analyst_journal.jsonl data/xauusd_15m_history.csv"
-          FOUND=0
-          for f in $FILES; do [ -f "$f" ] && FOUND=1; done
-          if [ "$FOUND" = "0" ]; then echo "no state files to persist"; exit 0; fi
+          if [ ! -f state_latest_signals.json ]; then
+            echo "no state_latest_signals.json to persist"
+            exit 0
+          fi
           mkdir -p /tmp/durable-state
-          rm -f trading_signals_v4_2.db-wal trading_signals_v4_2.db-shm
-          for f in $FILES; do [ -f "$f" ] && { mkdir -p "/tmp/durable-state/$(dirname "$f")"; cp "$f" "/tmp/durable-state/$f"; rm -f "$f"; }; done
+          cp -f state_latest_signals.json /tmp/durable-state/state_latest_signals.json
+          rm -f state_latest_signals.json
           git config user.email "actions@users.noreply.github.com"
           git config user.name "bot-state-sync"
           ok=""
           for attempt in 1 2 3; do
             if git ls-remote --exit-code origin refs/heads/state-data >/dev/null 2>&1; then
-              # +refspec: izinkan update non-fast-forward pada ref tracking (race antar workflow)
               git fetch --depth=1 --force origin "+state-data:refs/remotes/origin/state-data" \
                 || git fetch --depth=1 origin state-data || true
-              # -f sebelum -B (urutan flag): timpa file untracked tersisa, bukti uji sandbox
               git checkout -f -B state-data origin/state-data
             else
               git checkout --orphan state-data
               git rm -rf --cached . >/dev/null 2>&1 || true
             fi
-            for f in $FILES; do [ -f "/tmp/durable-state/$f" ] && { mkdir -p "$(dirname "$f")"; cp "/tmp/durable-state/$f" "$f"; }; done
-            git add $FILES
-            if git diff --cached --quiet; then echo "state unchanged, skip commit"; ok=skip; break; fi
-            git -c commit.gpgsign=false commit -m "state sync run=${{ github.run_id }} $(date -u +%FT%TZ)" || true
-            if git push origin state-data; then ok=pushed; break; fi
-            echo "push attempt $attempt failed, retrying after re-fetch..."
-            sleep 15
+            cp -f /tmp/durable-state/state_latest_signals.json state_latest_signals.json
+            git add state_latest_signals.json
+            if git diff --cached --quiet; then
+              echo "state unchanged, skip commit"
+              ok=skip
+              break
+            fi
+            git -c commit.gpgsign=false commit -m "state sync audit run=${{ github.run_id }} $(date -u +%FT%TZ)" || true
+            if git push origin state-data; then
+              ok=pushed
+              break
+            fi
+            echo "push attempt $attempt failed, retrying..."
+            sleep 10
           done
-          if [ -z "$ok" ]; then echo "state persist failed after 3 attempts"; exit 1; fi
+          if [ -z "$ok" ]; then
+            echo "state persist failed after 3 attempts"
+            exit 1
+          fi

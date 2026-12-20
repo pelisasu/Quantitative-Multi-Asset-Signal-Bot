@@ -2,28 +2,15 @@ name: Quantitative Multi-Asset Signal Bot
 
 on:
   schedule:
-    # Diselaraskan 3 menit setelah penutupan bar M15/M30/H1 (:00, :15, :30, :45)
-    # agar sinyal SCALPING (batas umur 18m) & INTRADAY (45m) tetap segar meski ada cron jitter.
-    - cron: "3 * * * *"
-    - cron: "18 * * * *"
-    - cron: "33 * * * *"
-    - cron: "48 * * * *"
+    # Diselaraskan 2 menit setelah penutupan bar M15/M30/H1 (:00, :15, :30, :45)
+    # tanpa tumpang-tindih cron berlebihan.
+    - cron: "2 * * * *"
+    - cron: "17 * * * *"
+    - cron: "32 * * * *"
+    - cron: "47 * * * *"
     # Slot cadangan bila scheduler GitHub menunda slot utama
-    - cron: "24 * * * *"
-    # v4.9.17 (RN-024): slot cadangan ekstra — GitHub sering drop 2+ slot berturut-turut
-    - cron: "9 * * * *"
-    - cron: "39 * * * *"
-    # RN-088 (rembuk Groq 2026-12-20): detak dirapatkan -> celah maksimum 5 menit,
-    # agar cron yang ditunda/di-drop tetap dikejar slot berikutnya sebelum sinyal basi.
-    # Repo publik = menit Actions gratis; dedup DB mencegah sinyal ganda.
-    - cron: "8 * * * *"
-    - cron: "13 * * * *"
-    - cron: "23 * * * *"
-    - cron: "28 * * * *"
-    - cron: "38 * * * *"
-    - cron: "43 * * * *"
-    - cron: "53 * * * *"
-    - cron: "58 * * * *"
+    - cron: "7 * * * *"
+    - cron: "37 * * * *"
 
   workflow_run:
     workflows: ["Bot Daily Audit (Forensik & Dead-Man's Switch)"]
@@ -43,22 +30,27 @@ on:
         options:
           - live
           - backtest
-          - both
           - audit
           - check
-          - xau-brief
-          - doctor
           - self-test
+      interval:
+        description: "Candle timeframe"
+        required: false
+        default: "1h"
+        type: choice
+        options:
+          - 15m
+          - 1h
+          - 4h
 
   pull_request:
 
 permissions:
   contents: write
-  # v4.9.22 (RN-041): run live memicu FUND-1 sekali sehari (piggyback) — butuh
-  # actions: write untuk workflow_dispatch fund1_bot.yml dengan GITHUB_TOKEN.
   actions: write
 
-# Satu grup untuk LIVE + AUDIT + BACKTEST agar state DB/JSON tidak pernah balapan (race condition)
+# Satu grup untuk LIVE + AUDIT + BACKTEST + side-bots yang menulis state-data
+# agar state JSON tidak pernah mengalami race condition.
 concurrency:
   group: bot-pipeline-${{ github.ref }}
   cancel-in-progress: false
@@ -66,7 +58,7 @@ concurrency:
 jobs:
   run-signal-bot:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 15
     defaults:
       run:
         working-directory: ${{ github.workspace }}
@@ -75,62 +67,30 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Verify core bot files exist
+      - name: Verify Node.js quant CLI exists
         run: |
-          test -f bot.py || { echo "ERROR: bot.py missing from repository root"; ls -la; exit 2; }
-          if [ -f xauusd_zf_engine.py ]; then
-            echo "Detected xauusd_zf_engine.py (XAUUSD-ZF active)"
-          else
-            echo "WARNING: xauusd_zf_engine.py not found (running base bot.py only)"
-          fi
+          test -f server/cli.ts || { echo "ERROR: server/cli.ts missing from repository"; exit 2; }
+          test -f package.json || { echo "ERROR: package.json missing from repository"; exit 2; }
 
-      - name: Set up Python 3.11
-        uses: actions/setup-python@v5
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
         with:
-          python-version: "3.11"
-          cache: "pip"
+          node-version: "22"
+          cache: "npm"
 
-      - name: Install Python dependencies
-        run: |
-          python -m pip install --upgrade pip
-          pip install -r requirements.txt
+      - name: Install dependencies
+        run: npm ci || npm install
 
-      - name: Restore bot state cache
-        if: github.event_name != 'pull_request'
-        uses: actions/cache@v4
-        with:
-          path: |
-            trading_signals_v4_2.db
-            committee_params_v1.json
-          key: bot-state-${{ github.ref_name }}-${{ github.run_id }}
-          restore-keys: |
-            bot-state-${{ github.ref_name }}-
-
-      - name: Restore durable state (state-data branch, survives cache eviction)
+      - name: Restore durable state (state-data branch)
         if: github.event_name != 'pull_request'
         run: |
           set -euo pipefail
           STATE_REF=$(git ls-remote --heads origin refs/heads/state-data)
           if [ -n "$STATE_REF" ]; then
             git fetch --depth=1 origin state-data:refs/remotes/origin/state-data
-            # v4.9.25 (RN-047): DB state WAJIB selalu di-refresh dari state-data
-            # (pola RN-040 untuk calibrated_params). Dulu "if [ ! -f ]" membuat
-            # cache Actions (lineage lama) selalu menang: 5 audit sukses 2026-12-16
-            # tapi state-data menunjukkan last_audit_ts 01:14 — state audit
-            # (digest, kalibrasi, circuit breaker, hibernasi) diam-diam tergulir
-            # balik oleh run live. Setiap run sukses push DB ke state-data, jadi
-            # state-data SELALU >= cache. Cache kini hanya fallback (run pertama).
-            for f in trading_signals_v4_2.db committee_params_v1.json; do
-              if git cat-file -e "origin/state-data:$f" 2>/dev/null; then
-                git show "origin/state-data:$f" > "$f"
-              fi
-            done
-            # v4.9.21 (RN-040): file kalibrasi WAJIB selalu di-refresh dari state-data
-            # (sumber kebenaran = audit). Dulu hanya diambil bila tidak ada di cache,
-            # sehingga kalibrasi segar hasil audit bisa tertimpa balik oleh cache basi
-            # run sebelumnya (insiden black-out "kalibrasi kedaluwarsa" 2026-12-16).
-            if git cat-file -e "origin/state-data:calibrated_params_v4_2.json" 2>/dev/null; then
-              git show "origin/state-data:calibrated_params_v4_2.json" > calibrated_params_v4_2.json
+            if git cat-file -e "origin/state-data:state_latest_signals.json" 2>/dev/null; then
+              git show "origin/state-data:state_latest_signals.json" > state_latest_signals.json
+              echo "Restored state_latest_signals.json from state-data"
             fi
           else
             echo "state-data branch not present yet (first run)"
@@ -140,44 +100,22 @@ jobs:
         if: github.event_name == 'pull_request'
         run: |
           set -euo pipefail
-          if [ -d tests ]; then
-            python -m unittest discover -s tests -v
-          fi
-          if [ -f xauusd_zf_engine.py ]; then
-            python xauusd_zf_engine.py
-          fi
-          python bot.py --mode self-test
+          npm run lint
+          npx tsx server/cli.ts --mode self-test
 
-      - name: Execute bot
+      - name: Execute Node.js quant signal engine
         if: github.event_name != 'pull_request'
         env:
-          # v4.9.17 (RN-024): external scheduler (cron-job.org) memanggil workflow_dispatch
-          # dengan inputs.mode=live; penjadwal GitHub/push tetap default live.
           MODE: ${{ github.event.inputs.mode || 'live' }}
+          INTERVAL: ${{ github.event.inputs.interval || '1h' }}
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
-          DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
           TWELVEDATA_API_KEY: ${{ secrets.TWELVEDATA_API_KEY }}
-          BOT_BALANCE: ${{ vars.BOT_BALANCE || '1853.10' }}
-          BOT_ENABLE_SCALPING: ${{ vars.BOT_ENABLE_SCALPING || '1' }}
-          BOT_ENABLE_INTRADAY: ${{ vars.BOT_ENABLE_INTRADAY || '1' }}
-          BOT_CALIB_LIVE_SIZING: ${{ vars.BOT_CALIB_LIVE_SIZING || '1' }}
-          BOT_ZF_LIVE_SIZING: ${{ vars.BOT_ZF_LIVE_SIZING || '1' }}
-          BOT_ZF_MACRO_PARITY: ${{ vars.BOT_ZF_MACRO_PARITY || '1' }}
-          BOT_ZF_ALLOW_SNAPBACK: ${{ vars.BOT_ZF_ALLOW_SNAPBACK || '1' }}
         run: |
           set -euo pipefail
-          python bot.py --mode "$MODE"
+          npx tsx server/cli.ts --mode "$MODE" --interval "$INTERVAL"
 
-      - name: Trigger FUND-1 daily (piggyback on live tick)
-        # v4.9.22 (RN-041): scheduler GitHub kerap me-drop slot FUND-1 (1x/hari,
-        # 07:15 UTC) — satu drop = satu hari tanpa laporan makro. Run live datang
-        # presisi tiap 5 menit lewat scheduler eksternal (RN-024), jadi FUND-1
-        # dipicu di sini: tick live pertama pada/after 07:15 UTC yang mendapati
-        # belum ada run FUND-1 hari ini akan men-dispatch fund1_bot.yml.
-        # GITHUB_TOKEN sah untuk workflow_dispatch (pengecualian resmi aturan
-        # "events from GITHUB_TOKEN"). Cron GitHub FUND-1 dibiarkan: concurrency
-        # fund1-pipeline (cancel-in-progress: false) mencegah balapan.
+      - name: Keep-alive dispatch for daily audit
         if: github.event_name != 'pull_request' && (github.event.inputs.mode || 'live') == 'live'
         continue-on-error: true
         env:
@@ -185,70 +123,17 @@ jobs:
           REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
-          NOW_MIN=$(date -u +%H%M)
-          if [ "${NOW_MIN}" -lt 715 ]; then
-            echo "belum 07:15 UTC — skip (FUND-1 hanya slot 14:15 WIB)"
-            exit 0
-          fi
-          TODAY=$(date -u +%F)
-          RAN=$(gh api "repos/${REPO}/actions/workflows/fund1_bot.yml/runs?created=%3E%3D${TODAY}&per_page=1" --jq '.total_count')
-          if [ "${RAN}" != "0" ]; then
-            echo "FUND-1 sudah jalan ${RAN}x hari ini — skip"
-            exit 0
-          fi
-          gh api -X POST "repos/${REPO}/actions/workflows/fund1_bot.yml/dispatches" -f ref=main
-          echo "FUND-1 dispatched (piggyback RN-041) pada $(date -u +%FT%TZ)"
-
-      - name: Trigger side bots piggyback (keep-alive)
-        # v4.9.25 (RN-044): audit 14:30 UTC 2026-12-16 menemukan SIRINE-1 tanpa
-        # run 8 jam dan Revo Analyst 10 jam — scheduler GitHub kembali
-        # mem-bintangi jadwal low-frequency (pola FUND-1, RN-041). Tick live
-        # bot utama (presisi tiap 5 menit via scheduler eksternal RN-024)
-        # membangunkan ketiga bot samping bila run terakhirnya melampaui umur
-        # wajar: compare 12 menit (interval 15m), sirine 60 menit (interval 1j),
-        # revo analyst 40 menit (interval 30m). Cron masing-masing tetap ada;
-        # piggyback hanya menambal slot yang di-drop.
-        # v4.9.26 (RN-058): audit ikut dijaga — 2026-12-18 cron 00:05 baru jalan
-        # 04:50 (molor 4,7 jam; arsip 15m RN-057 terlambat ikut). Ambang 5 jam
-        # < gap terpanjang jadwal audit (8,5 jam). Dispatch aman dari ganda:
-        # bot_audit.yml punya concurrency queue bot-pipeline (mengantre, bukan
-        # paralel) dan workflow_dispatch sudah terdaftar.
-        # v4.9.27 (RN-092): audit forensik menemukan weekly_digest.yml TIDAK
-        # PERNAH jalan sejak RN-049 (0 run; cron Minggu 12:05 UTC selalu di-drop
-        # scheduler GitHub — pola jadwal langka RN-044). Ditambahkan ke piggyback
-        # dgn umur maks 7 hari: dispatch sekali per minggu bila cron bintang.
-        # Digest READ-ONLY (tidak push state) — aman di-dispatch ulang.
-        if: github.event_name != 'pull_request' && (github.event.inputs.mode || 'live') == 'live'
-        continue-on-error: true
-        env:
-          GH_TOKEN: ${{ github.token }}
-          REPO: ${{ github.repository }}
-        run: |
-          set -euo pipefail
-          for spec in "compare_bot.yml:720" "sirine_bot.yml:3600" "revo_analyst.yml:2400" "bot_audit.yml:18000" "weekly_digest.yml:604800"; do
-            WF="${spec%%:*}"; MAX_AGE="${spec##*:}"
-            LAST=$(gh api "repos/${REPO}/actions/workflows/${WF}/runs?per_page=1" \
-              --jq '.workflow_runs[0].created_at' 2>/dev/null || echo "")
-            if [ -n "${LAST}" ]; then
-              AGE=$(( $(date -u +%s) - $(date -u -d "${LAST}" +%s) ))
-              if [ "${AGE}" -lt "${MAX_AGE}" ]; then
-                echo "${WF} masih segar (${AGE}s lalu) — skip"
-                continue
-              fi
-              echo "${WF} terakhir ${AGE}s lalu (> ${MAX_AGE}s) — dispatch"
-            else
-              echo "${WF} belum pernah jalan — dispatch"
+          LAST=$(gh api "repos/${REPO}/actions/workflows/bot_audit.yml/runs?per_page=1" \
+            --jq '.workflow_runs[0].created_at' 2>/dev/null || echo "")
+          if [ -n "${LAST}" ]; then
+            AGE=$(( $(date -u +%s) - $(date -u -d "${LAST}" +%s) ))
+            if [ "${AGE}" -lt 18000 ]; then
+              echo "bot_audit.yml fresh (${AGE}s ago) — skip"
+              exit 0
             fi
-            gh api -X POST "repos/${REPO}/actions/workflows/${WF}/dispatches" -f ref=main \
-              || echo "dispatch ${WF} gagal — tick berikutnya mencoba lagi"
-          done
-
-      - name: Checkpoint SQLite WAL before persisting state
-        if: always() && github.event_name != 'pull_request'
-        run: |
-          if [ -f trading_signals_v4_2.db ]; then
-            python -c "import sqlite3; c=sqlite3.connect('trading_signals_v4_2.db', timeout=30.0); c.execute('PRAGMA wal_checkpoint(TRUNCATE);'); c.close(); print('SQLite WAL checkpointed')"
           fi
+          gh api -X POST "repos/${REPO}/actions/workflows/bot_audit.yml/dispatches" -f ref=main \
+            || echo "::warning::dispatch bot_audit.yml gagal"
 
       - name: Dead-man's switch alarm (production failure)
         if: failure() && github.event_name != 'pull_request'
@@ -257,50 +142,35 @@ jobs:
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
         run: |
           if [ -n "${TELEGRAM_BOT_TOKEN:-}" ] && [ -n "${TELEGRAM_CHAT_ID:-}" ]; then
-            curl -s -X POST "https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendMessage" \
+            curl -sf --max-time 15 -X POST "https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendMessage" \
               -d chat_id="${TELEGRAM_CHAT_ID}" \
               -d parse_mode=HTML \
-              --data-urlencode text="<b>ALARM PRODUKSI</b>: run bot (${{ github.event.inputs.mode || 'live' }}) gagal pada ${GITHUB_RUN_ID}. Bot tidak mengirim sinyal sampai run berikutnya sukses. Cek tab Actions untuk log."
+              --data-urlencode text="<b>ALARM PRODUKSI</b>: run bot (${{ github.event.inputs.mode || 'live' }}) gagal pada ${GITHUB_RUN_ID}. Cek tab Actions untuk log." \
+              || echo "::warning::Telegram dead-man curl gagal"
           fi
 
-      - name: Upload backtest & diagnostic artifacts
+      - name: Upload diagnostic artifacts
         if: always() && github.event_name != 'pull_request'
         uses: actions/upload-artifact@v4
         with:
           retention-days: 7
           name: bot-artifacts-${{ github.run_number }}
           path: |
-            calibrated_params_v4_2.json
-            committee_params_v1.json
-            backtest_performance_v4_2.png
-            trading_signals_v4_2.db
-            latest_signals.json
+            state_latest_signals.json
+            reports/audit_node_latest.json
           if-no-files-found: ignore
-
-      - name: Save bot state cache
-        if: always() && github.event_name != 'pull_request'
-        uses: actions/cache/save@v4
-        with:
-          path: |
-            trading_signals_v4_2.db
-            committee_params_v1.json
-          key: bot-state-${{ github.ref_name }}-${{ github.run_id }}
 
       - name: Persist durable state (state-data branch)
         if: always() && github.event_name != 'pull_request'
         run: |
           set -euo pipefail
-          # v4.9.21 (RN-040): calibrated_params TIDAK di-persist oleh run live —
-          # satu-satunya penulisnya audit (bot_audit.yml). Dulu file basi dari cache
-          # run live menimpa kalibrasi segar hasil audit di state-data <=40 detik
-          # setelah audit push (race condition, lihat RN-040).
-          FILES="trading_signals_v4_2.db committee_params_v1.json latest_signals.json"
-          FOUND=0
-          for f in $FILES; do [ -f "$f" ] && FOUND=1; done
-          if [ "$FOUND" = "0" ]; then echo "no state files to persist"; exit 0; fi
+          if [ ! -f state_latest_signals.json ]; then
+            echo "no state_latest_signals.json to persist"
+            exit 0
+          fi
           mkdir -p /tmp/durable-state
-          rm -f trading_signals_v4_2.db-wal trading_signals_v4_2.db-shm
-          for f in $FILES; do [ -f "$f" ] && { mkdir -p "/tmp/durable-state/$(dirname "$f")"; cp "$f" "/tmp/durable-state/$f"; rm -f "$f"; }; done
+          cp -f state_latest_signals.json /tmp/durable-state/state_latest_signals.json
+          rm -f state_latest_signals.json
           git config user.email "actions@users.noreply.github.com"
           git config user.name "bot-state-sync"
           ok=""
@@ -308,17 +178,27 @@ jobs:
             if git ls-remote --exit-code origin refs/heads/state-data >/dev/null 2>&1; then
               git fetch --depth=1 --force origin "+state-data:refs/remotes/origin/state-data" \
                 || git fetch --depth=1 origin state-data || true
-              git checkout -B state-data origin/state-data
+              git checkout -f -B state-data origin/state-data
             else
               git checkout --orphan state-data
               git rm -rf --cached . >/dev/null 2>&1 || true
             fi
-            for f in $FILES; do [ -f "/tmp/durable-state/$f" ] && { mkdir -p "$(dirname "$f")"; cp "/tmp/durable-state/$f" "$f"; }; done
-            for f in $FILES; do [ -f "$f" ] && git add "$f"; done
-            if git diff --cached --quiet; then echo "state unchanged, skip commit"; ok=skip; break; fi
+            cp -f /tmp/durable-state/state_latest_signals.json state_latest_signals.json
+            git add state_latest_signals.json
+            if git diff --cached --quiet; then
+              echo "state unchanged, skip commit"
+              ok=skip
+              break
+            fi
             git -c commit.gpgsign=false commit -m "state sync run=${{ github.run_id }} $(date -u +%FT%TZ)" || true
-            if git push origin state-data; then ok=pushed; break; fi
-            echo "push attempt $attempt failed, retrying after re-fetch..."
-            sleep 15
+            if git push origin state-data; then
+              ok=pushed
+              break
+            fi
+            echo "push attempt $attempt failed, retrying..."
+            sleep 10
           done
-          if [ -z "$ok" ]; then echo "state persist failed after 3 attempts"; exit 1; fi
+          if [ -z "$ok" ]; then
+            echo "state persist failed after 3 attempts"
+            exit 1
+          fi

@@ -1,0 +1,215 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { BOT_VERSION, getConfig } from './quant/config.ts';
+import {
+  addCausalFeatures,
+  checkBarFreshness,
+  dropUnclosedBar,
+  splitPriceIdentity,
+} from './quant/dataPipeline.ts';
+import { classifyRegime } from './quant/regimeEngine.ts';
+import { generatePrimarySignal } from './quant/strategies.ts';
+import {
+  SignalStore,
+  buildSignal,
+  checkEnvironment,
+  formatAlert,
+  formatAlertHtml,
+} from './quant/signalHygiene.ts';
+import { fetchOhlcvWithFailover, loadLocalCsvHistory } from './quant/multiFeedLoader.ts';
+import { runPipelineBacktest, runSelfTests } from './quant/backtest.ts';
+import { sendTelegramErrorAlert, sendTelegramMessage } from './quant/telegram.ts';
+import type { BuiltSignal } from './quant/types.ts';
+
+function getArg(flag: string, fallback: string): string {
+  const idx = process.argv.indexOf(flag);
+  if (idx !== -1 && process.argv[idx + 1]) return process.argv[idx + 1];
+  return fallback;
+}
+
+function log(event: string, data: Record<string, unknown> = {}) {
+  console.log(JSON.stringify({ ts: new Date().toISOString(), version: BOT_VERSION, event, ...data }));
+}
+
+const STATE_FILE = path.resolve(process.cwd(), 'state_latest_signals.json');
+
+function loadPersistedState(): { sent_ids: string[]; last_timestamps: Record<string, number> } {
+  try {
+    if (fs.existsSync(STATE_FILE)) {
+      const parsed = JSON.parse(fs.readFileSync(STATE_FILE, 'utf-8'));
+      return {
+        sent_ids: Array.isArray(parsed.sent_ids) ? parsed.sent_ids : [],
+        last_timestamps: parsed.last_timestamps && typeof parsed.last_timestamps === 'object' ? parsed.last_timestamps : {},
+      };
+    }
+  } catch {
+    // ignore corrupt state file and start clean
+  }
+  return { sent_ids: [], last_timestamps: {} };
+}
+
+function savePersistedState(state: {
+  sent_ids: string[];
+  last_timestamps: Record<string, number>;
+  last_signal?: BuiltSignal | null;
+  updated_at: string;
+}) {
+  const tmp = `${STATE_FILE}.tmp`;
+  fs.writeFileSync(tmp, JSON.stringify(state, null, 2), 'utf-8');
+  fs.renameSync(tmp, STATE_FILE);
+}
+
+async function runModeLive(interval: string) {
+  const cfg = getConfig();
+  const { bars, meta } = await fetchOhlcvWithFailover(interval, 350, true);
+  if (meta.is_fallback_historical) {
+    log('live_blocked_fallback', { source: meta.source_name, interval: meta.actual_interval });
+    return;
+  }
+  const closed = dropUnclosedBar(bars, meta.actual_interval);
+  if (closed.length < 60) {
+    log('live_insufficient_closed_bars', { count: closed.length });
+    return;
+  }
+
+  const features = addCausalFeatures(closed, cfg, meta.spot_spread);
+  const idx = features.length - 1;
+  const latest = features[idx];
+  const fresh = checkBarFreshness(latest.timestamp, meta.actual_interval, cfg.hygiene.max_signal_age_bars);
+  if (!fresh.fresh) {
+    log('live_blocked_stale', { timestamp: latest.timestamp, ageMinutes: fresh.ageMinutes });
+    return;
+  }
+
+  const env = checkEnvironment(features, idx, meta.spot_spread, cfg);
+  if (!env.ok) {
+    log('live_blocked_env', { reasons: env.reasons });
+    return;
+  }
+
+  const regime = classifyRegime(features, idx, meta.spot_spread, 300, cfg);
+  const primary = generatePrimarySignal(features, idx, regime, null, cfg);
+  if (!primary) {
+    log('live_no_signal', {
+      source: meta.source_name,
+      interval: meta.actual_interval,
+      bar: latest.timestamp,
+      regime: regime.regime,
+      reason: regime.reason,
+    });
+    return;
+  }
+
+  let off = 0;
+  try {
+    off = splitPriceIdentity(meta.raw_feed_price, meta.calibration_offset, cfg).calibration_offset;
+  } catch {
+    off = 0;
+  }
+
+  const signal = buildSignal(features, idx, primary, {
+    symbol: 'XAUUSD',
+    timeframe: meta.actual_interval.toUpperCase(),
+    sourceName: meta.source_name,
+    calibrationOffset: off,
+    isFallbackHistorical: false,
+  });
+
+  const persisted = loadPersistedState();
+  const store = new SignalStore();
+  store.hydrateState(persisted.sent_ids, persisted.last_timestamps);
+  if (store.isAlertSent(signal.signal_id)) {
+    log('live_duplicate_suppressed', { signal_id: signal.signal_id });
+    return;
+  }
+
+  const accepted = store.accept(signal, cfg, { enforceFreshness: true });
+  if (!accepted.accepted) {
+    log('live_hygiene_rejected', { signal_id: signal.signal_id, reason: accepted.reason });
+    return;
+  }
+
+  const alert = formatAlert(signal);
+  const alertHtml = formatAlertHtml(signal);
+  log('live_signal_ready', {
+    signal_id: signal.signal_id,
+    dedup_key: signal.dedup_key,
+    direction: signal.direction,
+    entry: signal.entry_ref,
+    rr: signal.rr,
+    bar_close_ts: signal.bar_close_ts,
+  });
+
+  if (process.env.TELEGRAM_BOT_TOKEN && process.env.TELEGRAM_CHAT_ID) {
+    const tg = await sendTelegramMessage(alertHtml, 3, { parseMode: 'HTML' });
+    if (!tg.ok) {
+      log('telegram_error', { error: tg.error, attempts: tg.attempts });
+      process.exitCode = 1;
+      return;
+    }
+    store.markAlertSent(signal.signal_id);
+    log('telegram_sent', { signal_id: signal.signal_id, attempts: tg.attempts });
+  } else {
+    log('telegram_skipped_no_env', { preview: alert });
+  }
+
+  const nextIds = [...new Set([...persisted.sent_ids, signal.signal_id])].slice(-500);
+  const key = `${signal.symbol}|${signal.timeframe.toUpperCase()}|${signal.direction}`;
+  persisted.last_timestamps[key] = Date.parse(signal.timestamp);
+  savePersistedState({
+    sent_ids: nextIds,
+    last_timestamps: persisted.last_timestamps,
+    last_signal: signal,
+    updated_at: new Date().toISOString(),
+  });
+}
+
+async function main() {
+  const mode = getArg('--mode', 'self-test');
+  const interval = getArg('--interval', '1h');
+
+  if (mode === 'self-test') {
+    const res = runSelfTests();
+    console.log(JSON.stringify(res, null, 2));
+    if (!res.all_passed) process.exit(1);
+    return;
+  }
+
+  if (mode === 'backtest' || mode === 'audit') {
+    const csv = loadLocalCsvHistory();
+    const report = runPipelineBacktest(csv.bars, {
+      symbol: 'XAUUSD',
+      timeframe: csv.interval.toUpperCase(),
+      sourceName: csv.source,
+    });
+    const outPath = path.resolve(process.cwd(), 'reports', 'audit_node_latest.json');
+    fs.mkdirSync(path.dirname(outPath), { recursive: true });
+    fs.writeFileSync(outPath, JSON.stringify(report.summary, null, 2), 'utf-8');
+    console.log(JSON.stringify(report.summary, null, 2));
+    return;
+  }
+
+  if (mode === 'check') {
+    const res = runSelfTests();
+    const hasTg = Boolean(process.env.TELEGRAM_BOT_TOKEN && process.env.TELEGRAM_CHAT_ID);
+    log('check_status', { all_tests_passed: res.all_passed, passed: res.passed, total: res.total, telegram_configured: hasTg });
+    if (!res.all_passed) process.exit(1);
+    return;
+  }
+
+  if (mode === 'live') {
+    await runModeLive(interval);
+    return;
+  }
+
+  throw new Error(`Unsupported mode: ${mode}`);
+}
+
+main().catch(async (err) => {
+  const msg = err instanceof Error ? err.message : String(err);
+  console.error(JSON.stringify({ level: 'error', error: msg }));
+  if (process.env.TELEGRAM_BOT_TOKEN && process.env.TELEGRAM_CHAT_ID) {
+    await sendTelegramErrorAlert('CLI Engine Failure', msg).catch(() => {});
+  }
+  process.exit(1);
+});

@@ -1,7 +1,7 @@
 name: R-37 Research (Cal-scan NAS100 — data owner, keyless)
 
 on:
-  workflow_dispatch:  # riset on-demand — TANPA schedule agar tidak pernah spam
+  workflow_dispatch:
 
 permissions:
   contents: write
@@ -11,35 +11,55 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  r37:
+  run:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 15
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      - name: Check legacy script availability
+        id: check
+        run: |
+          if [ -f "xau-paper/research/run_r37_nas100_calscan.py" ] && [ -f "requirements.txt" ]; then
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::MISSING_IN_REPO:xau-paper/research/run_r37_nas100_calscan.py (or requirements.txt) — skipping legacy Python research job."
+          fi
+
       - name: Set up Python 3.11
+        if: steps.check.outputs.ready == 'true'
         uses: actions/setup-python@v5
         with:
           python-version: "3.11"
           cache: "pip"
 
       - name: Install Python dependencies
+        if: steps.check.outputs.ready == 'true'
         run: |
           python -m pip install --upgrade pip
           pip install -r requirements.txt
 
-      - name: Run R-36 (audit data) lalu R-37 (cal-scan)
+      - name: Run R-37
+        if: steps.check.outputs.ready == 'true'
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
         run: |
           set -euo pipefail
-          python xau-paper/research/run_r36_nas100_recalibration.py || echo "::warning::R-36 gagal (non-fatal)"
-          python xau-paper/research/run_r37_nas100_calscan.py || echo "::warning::R-37 gagal (non-fatal)"
+          python "xau-paper/research/run_r37_nas100_calscan.py"
 
-      - name: Commit report ke main
-        if: always()
+      - name: Commit report safely to main
+        if: always() && steps.check.outputs.ready == 'true'
         run: |
-          if [ -f xau-paper/reports/R37_NAS100_CALSCAN.json ]; then
-            git config user.name "mistralai"; git config user.email "bot@users.noreply.github.com"
-            git add xau-paper/reports/R37_NAS100_CALSCAN.json xau-paper/reports/R36_NAS100_DATA_AUDIT.json xau-paper/reports/NAS100_calibrated_candidate.json
-            git diff --cached --quiet || (git commit -m "R-37 report [skip ci]" && git push origin main || echo "[r37] push report gagal (non-fatal)")
+          if [ -f "xau-paper/reports/R37_NAS100_CALSCAN.json" ]; then
+            git config user.name "bot-state-sync"
+            git config user.email "actions@users.noreply.github.com"
+            git add "xau-paper/reports/R37_NAS100_CALSCAN.json"
+            if ! git diff --cached --quiet; then
+              git -c commit.gpgsign=false commit -m "R-37 report [skip ci]"
+              git pull --rebase origin main || { git rebase --abort || true; echo "::warning::R-37 rebase conflict"; exit 0; }
+              git push origin main || echo "::warning::R-37 push failed"
+            fi
           fi

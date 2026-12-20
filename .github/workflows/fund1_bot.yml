@@ -2,17 +2,15 @@ name: FUND-1 (Bot Rezim Fundamental — KEYLESS)
 
 on:
   schedule:
-    # 1x/hari 07:15 UTC (14:15 WIB). Menit 15 bebas dari produksi (3,9,18,24,33,39,48),
-    # audit (5,35), SIRINE (11), dan audit sesi (0,8,13,22).
     - cron: "15 7 * * *"
   workflow_dispatch:
 
 permissions:
   contents: write
 
-# Grup sendiri — tidak pernah bersaing dengan bot utama/audit/SIRINE.
+# Disatukan dengan bot-pipeline agar push ke branch state-data tidak pernah balapan.
 concurrency:
-  group: fund1-pipeline
+  group: bot-pipeline-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
@@ -23,43 +21,63 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      - name: Check legacy script availability
+        id: check
+        run: |
+          if [ -f fund1_bot.py ] && [ -f requirements.txt ]; then
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::fund1_bot.py tidak tersedia di repo Node.js ini — lewati run legacy."
+          fi
+
       - name: Set up Python 3.11
+        if: steps.check.outputs.ready == 'true'
         uses: actions/setup-python@v5
         with:
           python-version: "3.11"
           cache: "pip"
 
       - name: Install Python dependencies
+        if: steps.check.outputs.ready == 'true'
         run: |
           python -m pip install --upgrade pip
           pip install -r requirements.txt
 
       - name: Run FUND-1 (keyless — Yahoo only)
+        if: steps.check.outputs.ready == 'true'
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
         run: |
           set -euo pipefail
-          # FUND-1 = rezim fundamental, bukan sinyal. Data gagal -> keluar rapi.
           python fund1_bot.py || echo "::warning::fund1 gagal (tidak fatal, cek log)"
 
       - name: Persist state (state-data, tahan-balapan)
-        if: always()
+        if: always() && steps.check.outputs.ready == 'true'
         run: |
           if [ -f fund1_state.json ]; then
             cp -f fund1_state.json /tmp/fund1_state.json
             rm -f fund1_state.json
-            git config user.name "mistralai"; git config user.email "bot@users.noreply.github.com"
-            git fetch origin state-data || true
+            git config user.name "bot-state-sync"
+            git config user.email "actions@users.noreply.github.com"
+            git fetch --depth=1 --force origin "+state-data:refs/remotes/origin/state-data" || true
             if git rev-parse --verify origin/state-data >/dev/null 2>&1; then
-              git checkout -B state-data origin/state-data
+              git checkout -f -B state-data origin/state-data
             else
-              git checkout -B state-data
+              git checkout --orphan state-data
+              git rm -rf --cached . >/dev/null 2>&1 || true
             fi
             cp -f /tmp/fund1_state.json fund1_state.json
             git add fund1_state.json
-            git diff --cached --quiet || (git commit -m "fund1 state update [skip ci]" && \
-              git pull --rebase origin state-data && \
-              git push origin state-data || (sleep 5 && git pull --rebase origin state-data && git push origin state-data) || \
-              echo "[fund1] push state gagal (balapan) — coba besok")
+            if ! git diff --cached --quiet; then
+              git -c commit.gpgsign=false commit -m "fund1 state update [skip ci]"
+              for attempt in 1 2 3; do
+                if git push origin state-data; then exit 0; fi
+                git fetch --depth=1 --force origin "+state-data:refs/remotes/origin/state-data" || true
+                git rebase origin/state-data || { git rebase --abort || true; echo "::warning::fund1 rebase conflict — skip push"; exit 0; }
+                sleep 5
+              done
+              echo "::warning::fund1 push state gagal 3x"
+            fi
           fi

@@ -1,11 +1,5 @@
 name: SIRINE-1 (Bot Terpisah — Alert Pasar Ekstrem)
 
-# Bot kedua mandiri (rancang bangun mistralai, 2026-12-15, permintaan pemilik).
-# TUGAS: alert kejadian pasar ekstrem XAUUSD ke Telegram (RSI ekstrem, breakout Donchian-55).
-# BUKAN sinyal trading — sinyal resmi tetap dari bot utama (signal_bot.yml).
-# JADWAL: per jam di menit :11 — bebas dari menit produksi (3,9,18,24,33,39,48)
-# dan menit audit (5,35) supaya tidak saling antre.
-
 on:
   schedule:
     - cron: "11 * * * *"
@@ -13,10 +7,11 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write   # untuk mendorong sirine_state.json ke branch state-data
+  contents: write
 
+# Disatukan dengan bot-pipeline agar push ke branch state-data tidak pernah balapan.
 concurrency:
-  group: sirine-pipeline
+  group: bot-pipeline-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
@@ -27,45 +22,61 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      - name: Check legacy script availability
+        id: check
+        run: |
+          if [ -f sirine_bot.py ] && [ -f requirements.txt ]; then
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::sirine_bot.py tidak tersedia di repo Node.js ini — lewati run legacy."
+          fi
+
       - name: Set up Python 3.11
+        if: steps.check.outputs.ready == 'true'
         uses: actions/setup-python@v5
         with:
           python-version: "3.11"
           cache: "pip"
 
       - name: Install dependencies
+        if: steps.check.outputs.ready == 'true'
         run: |
           python -m pip install --upgrade pip
           pip install -r requirements.txt
 
       - name: Run SIRINE-1
+        if: steps.check.outputs.ready == 'true'
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
         run: python sirine_bot.py
 
       - name: Persist sirine state ke state-data
-        if: always()
+        if: always() && steps.check.outputs.ready == 'true'
         run: |
-          # v1.1.1: checkout state-data bisa menolak bila sirine_state.json (untracked di main)
-          # bakal tertimpa file terlacak. Solusi: simpan state ke /tmp, checkout -B (paksa),
-          # salin balik, dorong. Push balapan dgn bot utama -> 1x retry, kalau gagal tetap hijau
-          # (heartbeat hilang 1 jam tak fatal, detak berikutnya menulis lagi).
           if [ -f sirine_state.json ]; then
             cp -f sirine_state.json /tmp/sirine_state.json
             rm -f sirine_state.json
-            git config user.name "mistralai"
-            git config user.email "bot@users.noreply.github.com"
-            git fetch origin state-data || true
+            git config user.name "bot-state-sync"
+            git config user.email "actions@users.noreply.github.com"
+            git fetch --depth=1 --force origin "+state-data:refs/remotes/origin/state-data" || true
             if git rev-parse --verify origin/state-data >/dev/null 2>&1; then
-              git checkout -B state-data origin/state-data
+              git checkout -f -B state-data origin/state-data
             else
-              git checkout -B state-data
+              git checkout --orphan state-data
+              git rm -rf --cached . >/dev/null 2>&1 || true
             fi
             cp -f /tmp/sirine_state.json sirine_state.json
             git add sirine_state.json
-            git diff --cached --quiet || (git commit -m "sirine state update [skip ci]" && \
-              git pull --rebase origin state-data && \
-              git push origin state-data || (sleep 5 && git pull --rebase origin state-data && git push origin state-data) || \
-              echo "[sirine] push state gagal (balapan) — coba jam depan")
+            if ! git diff --cached --quiet; then
+              git -c commit.gpgsign=false commit -m "sirine state update [skip ci]"
+              for attempt in 1 2 3; do
+                if git push origin state-data; then exit 0; fi
+                git fetch --depth=1 --force origin "+state-data:refs/remotes/origin/state-data" || true
+                git rebase origin/state-data || { git rebase --abort || true; echo "::warning::sirine rebase conflict — skip push"; exit 0; }
+                sleep 5
+              done
+              echo "::warning::sirine push state gagal 3x"
+            fi
           fi

@@ -1,0 +1,5 @@
+{
+  "name": "XAUUSD Quant Signal Bot",
+  "description": "Quantitative XAUUSD multi-feed signal engine, regime classifier, causal backtest lab, and audit ledger ported to Node.js and React.",
+  "requestFramePermissions": []
+}

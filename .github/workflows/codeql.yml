@@ -1,7 +1,5 @@
 name: CodeQL (Security Scanning)
 
-# Standar github-xauusd-architect (RN-050): lapisan keamanan kode.
-# CodeQL Python — mingguan + setiap PR. Repo public = gratis.
 on:
   push:
     branches: [main]
@@ -12,17 +10,22 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: codeql-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   analyze:
-    name: Analyze (python)
+    name: Analyze (javascript-typescript)
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
       security-events: write
+      contents: read
     strategy:
       fail-fast: false
       matrix:
-        language: [python]
+        language: [javascript-typescript]
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -31,9 +34,6 @@ jobs:
         uses: github/codeql-action/init@v3
         with:
           languages: ${{ matrix.language }}
-
-      - name: Autobuild
-        uses: github/codeql-action/autobuild@v3
 
       - name: Perform CodeQL Analysis
         uses: github/codeql-action/analyze@v3

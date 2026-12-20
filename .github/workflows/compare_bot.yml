@@ -2,20 +2,17 @@ name: Compare Bot (XAUUSD Pebanding Independen)
 
 on:
   schedule:
-    # 4 slot/hour + 2 cadangan — pola RN-024 (GitHub kerap drop slot tunggal)
     - cron: "7 * * * *"
     - cron: "22 * * * *"
     - cron: "37 * * * *"
     - cron: "52 * * * *"
-    - cron: "13 * * * *"
-    - cron: "43 * * * *"
   workflow_dispatch:
 
 permissions:
   contents: write
 
 concurrency:
-  group: compare-pipeline
+  group: compare-pipeline-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
@@ -26,21 +23,31 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Verify compare bot exists
-        run: test -f compare_bot.py || { echo "compare_bot.py missing"; exit 2; }
+      - name: Check legacy script availability
+        id: check
+        run: |
+          if [ -f compare_bot.py ] && [ -f requirements.txt ]; then
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::compare_bot.py tidak tersedia di repo Node.js ini — lewati run legacy."
+          fi
 
       - name: Set up Python 3.11
+        if: steps.check.outputs.ready == 'true'
         uses: actions/setup-python@v5
         with:
           python-version: "3.11"
           cache: "pip"
 
       - name: Install Python dependencies
+        if: steps.check.outputs.ready == 'true'
         run: |
           python -m pip install --upgrade pip
           pip install -r requirements.txt
 
       - name: Restore durable state (compare-state branch)
+        if: steps.check.outputs.ready == 'true'
         run: |
           set -euo pipefail
           if git ls-remote --exit-code origin refs/heads/compare-state >/dev/null 2>&1; then
@@ -54,6 +61,7 @@ jobs:
           fi
 
       - name: Execute compare bot
+        if: steps.check.outputs.ready == 'true'
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
@@ -63,15 +71,11 @@ jobs:
           python compare_bot.py --mode live
 
       - name: Persist durable state (compare-state branch)
-        if: always()
+        if: always() && steps.check.outputs.ready == 'true'
         run: |
           set -euo pipefail
           if [ ! -f compare_state.db ]; then echo "no compare_state.db"; exit 0; fi
           cp compare_state.db /tmp/compare_state.db
-          # v4.9.24b (RN-043 hotfix): file kerja HARUS dihapus sebelum checkout
-          # branch compare-state — dulu dibiarkan sebagai untracked, git menolak
-          # checkout ("untracked working tree files would be overwritten") dan
-          # persist gagal di setiap run setelah pertama.
           rm -f compare_state.db
           git config user.email "actions@users.noreply.github.com"
           git config user.name "compare-state-sync"
@@ -80,7 +84,7 @@ jobs:
             if git ls-remote --exit-code origin refs/heads/compare-state >/dev/null 2>&1; then
               git fetch --depth=1 --force origin "+compare-state:refs/remotes/origin/compare-state" \
                 || git fetch --depth=1 origin compare-state || true
-              git checkout -B compare-state origin/compare-state
+              git checkout -f -B compare-state origin/compare-state
             else
               git checkout --orphan compare-state
               git rm -rf --cached . >/dev/null 2>&1 || true
