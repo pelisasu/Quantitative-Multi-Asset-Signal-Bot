@@ -20,6 +20,7 @@ import { detectSirineEvents } from './companions/sirine.ts';
 import { classifyMacroRegime } from './companions/fund1.ts';
 import { evaluateCompareBreakout } from './companions/compare.ts';
 import { evaluateRevoStructure } from './companions/revo.ts';
+import { computeNovaSqzSnapshot, evaluateNovaSqz } from './companions/novaSqz.ts';
 import type { BuiltSignal, OhlcvBar, RegimeLabel } from './types.ts';
 
 export interface BacktestSignalRow extends BuiltSignal {
@@ -974,6 +975,88 @@ export function runSelfTests(): {
       detail: ok
         ? `Detected ${sig!.setup} on closed body breakout above causal swing high.`
         : 'REVO-ANALYST BOS/CHoCH test failed.',
+    });
+  }
+
+  // 16) NOVA-SQZ Independent Challenger (Compression Coil + VWAP + CLV + Zero Lookahead)
+  {
+    const bars: OhlcvBar[] = [];
+    const startMs = Date.parse('2026-05-04T08:00:00Z'); // Monday liquid UTC session
+    for (let i = 0; i < 40; i++) {
+      const mid = 3750 + (i % 2 === 0 ? 3 : -3);
+      bars.push({
+        timestamp: new Date(startMs + i * 3600_000).toISOString(),
+        open: mid - 1.5,
+        high: mid + 5.5,
+        low: mid - 5.5,
+        close: mid + 1.5,
+        volume: 100 + (i % 5) * 10,
+      });
+    }
+    for (let i = 40; i < 56; i++) {
+      const mid = 3750 + (i % 2 === 0 ? 0.6 : -0.6);
+      bars.push({
+        timestamp: new Date(startMs + i * 3600_000).toISOString(),
+        open: mid - 0.5,
+        high: mid + 1.5,
+        low: mid - 1.5,
+        close: mid + 0.5,
+        volume: 80 + (i % 3) * 5,
+      });
+    }
+    // Clean bullish expansion ignition candle out of coil
+    bars.push({
+      timestamp: new Date(startMs + 56 * 3600_000).toISOString(),
+      open: 3751.0,
+      high: 3763.5,
+      low: 3750.5,
+      close: 3762.2,
+      volume: 280,
+    });
+    const idx = bars.length - 1;
+    const snapA = computeNovaSqzSnapshot(bars, idx);
+    const evA = evaluateNovaSqz(bars, idx, undefined, { checkSession: true });
+
+    // Mutate future bars sharply (+20%) to verify zero look-ahead
+    const mutated = [
+      ...bars,
+      {
+        timestamp: new Date(startMs + 57 * 3600_000).toISOString(),
+        open: 4500,
+        high: 4600,
+        low: 4400,
+        close: 4550,
+        volume: 9999,
+      },
+    ];
+    const snapB = computeNovaSqzSnapshot(mutated, idx);
+    const evB = evaluateNovaSqz(mutated, idx, undefined, { checkSession: true });
+
+    const causalMatch =
+      snapA !== null &&
+      snapB !== null &&
+      snapA.vwap === snapB.vwap &&
+      snapA.minCompressionRecent === snapB.minCompressionRecent &&
+      evA.signal?.entry_ref === evB.signal?.entry_ref;
+
+    const sig = evA.signal;
+    const built = sig
+      ? buildSignal(addCausalFeatures(bars, cfg), idx, sig, { timeframe: 'H1', sourceName: 'nova_sqz:test' })
+      : null;
+
+    const ok =
+      causalMatch &&
+      built !== null &&
+      built.side === 'BUY' &&
+      built.rr >= 2.55 &&
+      validatePriceOrder(built);
+
+    results.push({
+      name: 'NOVA-SQZ Compression-VWAP-CLV & Zero Lookahead',
+      passed: ok,
+      detail: ok
+        ? `Fired BUY ignition (Coil=${snapA!.minCompressionRecent.toFixed(2)}, TR=${snapA!.trMultiple.toFixed(2)}x, CLV=${snapA!.clv.toFixed(2)}, R:R=${built!.rr.toFixed(2)}), 0 future leakage.`
+        : `NOVA-SQZ test failed: ${evA.reason} (causal=${causalMatch})`,
     });
   }
 

@@ -23,6 +23,7 @@ import { runSirineEngine } from './quant/companions/sirine.ts';
 import { runFund1Engine } from './quant/companions/fund1.ts';
 import { runCompareEngine } from './quant/companions/compare.ts';
 import { runRevoAnalystEngine } from './quant/companions/revo.ts';
+import { backtestNovaSqz, runNovaSqzEngine } from './quant/companions/novaSqz.ts';
 import type { BuiltSignal } from './quant/types.ts';
 
 function getArg(flag: string, fallback: string): string {
@@ -261,24 +262,65 @@ async function main() {
     return;
   }
 
+  if (mode === 'nova-sqz') {
+    const res = await runNovaSqzEngine(interval);
+    log('nova_sqz_result', res as unknown as Record<string, unknown>);
+    if (res.status === 'telegram_error') process.exitCode = 1;
+    return;
+  }
+
+  if (mode === 'nova-sqz-backtest') {
+    const csv = loadLocalCsvHistory();
+    const csvReport = backtestNovaSqz(csv.bars);
+    let liveH1Report: Record<string, unknown> | null = null;
+    try {
+      const live = await fetchOhlcvWithFailover('1h', 720, true);
+      if (!live.meta.is_fallback_historical && live.bars.length >= 100) {
+        const closed = dropUnclosedBar(live.bars, live.meta.actual_interval);
+        const h1 = backtestNovaSqz(closed);
+        liveH1Report = {
+          source: live.meta.source_name,
+          interval: live.meta.actual_interval,
+          ...h1.summary,
+        };
+      }
+    } catch (err) {
+      liveH1Report = { error: err instanceof Error ? err.message : String(err) };
+    }
+    console.log(
+      JSON.stringify(
+        {
+          csv_15m: { source: csv.source, interval: csv.interval, ...csvReport.summary },
+          live_h1: liveH1Report,
+        },
+        null,
+        2
+      )
+    );
+    return;
+  }
+
   if (mode === 'all-companions') {
-    const [sirine, fund1, compare, revo] = await Promise.all([
+    const [sirine, fund1, compare, revo, novaSqz] = await Promise.all([
       runSirineEngine(),
       runFund1Engine(),
       runCompareEngine(interval),
       runRevoAnalystEngine(interval),
+      runNovaSqzEngine(interval),
     ]);
     log('all_companions_result', {
       sirine: { status: sirine.status, reason: sirine.reason },
       fund1: { status: fund1.status, regime: fund1.regime, score: fund1.score },
       compare: { status: compare.status, reason: compare.reason },
       revo: { status: revo.status, reason: revo.reason },
+      nova_sqz: { status: novaSqz.status, reason: novaSqz.reason },
     });
     if (
       sirine.status === 'telegram_error' ||
       fund1.status === 'telegram_error' ||
       compare.status === 'telegram_error' ||
-      revo.status === 'telegram_error'
+      revo.status === 'telegram_error' ||
+      novaSqz.status === 'telegram_error'
     ) {
       process.exitCode = 1;
     }

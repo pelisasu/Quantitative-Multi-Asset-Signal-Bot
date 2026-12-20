@@ -1,0 +1,114 @@
+name: NOVA-SQZ Challenger (Compression-VWAP-CLV)
+
+on:
+  schedule:
+    - cron: "9 * * * *"
+    - cron: "24 * * * *"
+    - cron: "39 * * * *"
+    - cron: "54 * * * *"
+  workflow_dispatch:
+    inputs:
+      interval:
+        description: "Candle timeframe"
+        required: false
+        default: "15m"
+        type: choice
+        options:
+          - 15m
+          - 1h
+          - 4h
+
+permissions:
+  contents: write
+
+concurrency:
+  group: nova-sqz-pipeline-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  nova-sqz-bot:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Cache npm dependencies
+        uses: actions/cache@v4
+        with:
+          path: ~/.npm
+          key: npm-${{ runner.os }}-node22-${{ hashFiles('package.json', 'package-lock.json', 'bun.lock') }}
+          restore-keys: |
+            npm-${{ runner.os }}-node22-
+
+      - name: Install dependencies
+        run: |
+          if [ -f package-lock.json ]; then
+            npm ci --no-audit --no-fund
+          else
+            npm install --no-audit --no-fund
+          fi
+
+      - name: Restore NOVA-SQZ state (nova-sqz-state branch)
+        run: |
+          set -euo pipefail
+          if git ls-remote --exit-code origin refs/heads/nova-sqz-state >/dev/null 2>&1; then
+            git fetch --depth=1 origin nova-sqz-state:refs/remotes/origin/nova-sqz-state
+            for f in nova_sqz_state.json nova_sqz_journal.jsonl; do
+              if git cat-file -e "origin/nova-sqz-state:$f" 2>/dev/null; then
+                git show "origin/nova-sqz-state:$f" > "$f"
+                echo "Restored $f"
+              fi
+            done
+          fi
+
+      - name: Run NOVA-SQZ Independent Challenger
+        env:
+          INTERVAL: ${{ github.event.inputs.interval || '15m' }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+        run: |
+          set -euo pipefail
+          npx tsx server/cli.ts --mode nova-sqz --interval "$INTERVAL"
+
+      - name: Persist NOVA-SQZ state (nova-sqz-state branch)
+        if: always()
+        run: |
+          set -euo pipefail
+          found=""
+          for f in nova_sqz_state.json nova_sqz_journal.jsonl; do
+            if [ -f "$f" ]; then
+              cp -f "$f" "/tmp/$f"
+              rm -f "$f"
+              found="1"
+            fi
+          done
+          if [ -z "$found" ]; then exit 0; fi
+          git config user.name "nova-sqz-state-sync"
+          git config user.email "actions@users.noreply.github.com"
+          ok=""
+          for attempt in 1 2 3; do
+            if git ls-remote --exit-code origin refs/heads/nova-sqz-state >/dev/null 2>&1; then
+              git fetch --depth=1 --force origin "+nova-sqz-state:refs/remotes/origin/nova-sqz-state" || true
+              git checkout -f -B nova-sqz-state origin/nova-sqz-state
+            else
+              git checkout --orphan nova-sqz-state
+              git rm -rf --cached . >/dev/null 2>&1 || true
+            fi
+            for f in nova_sqz_state.json nova_sqz_journal.jsonl; do
+              if [ -f "/tmp/$f" ]; then
+                cp -f "/tmp/$f" "$f"
+                git add "$f"
+              fi
+            done
+            if git diff --cached --quiet; then ok=skip; break; fi
+            git -c commit.gpgsign=false commit -m "nova-sqz state sync run=${{ github.run_id }} [skip ci]" || true
+            if git push origin nova-sqz-state; then ok=pushed; break; fi
+            sleep 10
+          done
+          if [ -z "$ok" ]; then echo "nova-sqz state persist failed"; exit 1; fi

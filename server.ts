@@ -387,6 +387,7 @@ async function createApp() {
       fund1: readJsonState('fund1_state.json', null),
       compare: readJsonState('compare_state.json', null),
       revo: readJsonState('analyst_state.json', null),
+      nova_sqz: readJsonState('nova_sqz_state.json', null),
     });
   });
 
