@@ -56,6 +56,9 @@ export interface PrimarySignal {
   setup: string;
   reason: string;
   macro_aligned?: boolean;
+  htf_bias?: 'BULL' | 'BEAR' | 'NEUTRAL';
+  htf_aligned?: boolean | null;
+  htf_note?: string;
 }
 
 export interface BuiltSignal extends PrimarySignal {
@@ -98,6 +101,7 @@ export interface FeedMeta {
   spot_note: string;
   gaps_detected: number;
   weekend_bars_filtered: number;
+  bars_dropped_unclosed?: number;
 }
 
 export interface TripleBarrierLabel {

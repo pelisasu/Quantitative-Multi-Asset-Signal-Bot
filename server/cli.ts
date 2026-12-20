@@ -8,7 +8,7 @@ import {
   splitPriceIdentity,
 } from './quant/dataPipeline.ts';
 import { classifyRegime } from './quant/regimeEngine.ts';
-import { generatePrimarySignal } from './quant/strategies.ts';
+import { computeHtfContext, generatePrimarySignal } from './quant/strategies.ts';
 import {
   SignalStore,
   buildSignal,
@@ -37,9 +37,18 @@ function loadPersistedState(): { sent_ids: string[]; last_timestamps: Record<str
   try {
     if (fs.existsSync(STATE_FILE)) {
       const parsed = JSON.parse(fs.readFileSync(STATE_FILE, 'utf-8'));
+      const rawMap =
+        parsed.last_timestamps && typeof parsed.last_timestamps === 'object'
+          ? parsed.last_timestamps
+          : {};
+      const normalized: Record<string, number> = {};
+      for (const [k, v] of Object.entries(rawMap)) {
+        const ms = typeof v === 'number' ? v : typeof v === 'string' ? Date.parse(v) : NaN;
+        if (Number.isFinite(ms) && ms > 0) normalized[k] = ms;
+      }
       return {
-        sent_ids: Array.isArray(parsed.sent_ids) ? parsed.sent_ids : [],
-        last_timestamps: parsed.last_timestamps && typeof parsed.last_timestamps === 'object' ? parsed.last_timestamps : {},
+        sent_ids: Array.isArray(parsed.sent_ids) ? parsed.sent_ids.filter((x: unknown) => typeof x === 'string') : [],
+        last_timestamps: normalized,
       };
     }
   } catch {
@@ -77,7 +86,11 @@ async function runModeLive(interval: string) {
   const latest = features[idx];
   const fresh = checkBarFreshness(latest.timestamp, meta.actual_interval, cfg.hygiene.max_signal_age_bars);
   if (!fresh.fresh) {
-    log('live_blocked_stale', { timestamp: latest.timestamp, ageMinutes: fresh.ageMinutes });
+    log('live_blocked_stale', {
+      timestamp: latest.timestamp,
+      isUnclosed: fresh.isUnclosed,
+      ageMinutes: fresh.ageMinutes,
+    });
     return;
   }
 
@@ -88,13 +101,15 @@ async function runModeLive(interval: string) {
   }
 
   const regime = classifyRegime(features, idx, meta.spot_spread, 300, cfg);
-  const primary = generatePrimarySignal(features, idx, regime, null, cfg);
+  const htf = computeHtfContext(closed, meta.actual_interval);
+  const primary = generatePrimarySignal(features, idx, regime, null, cfg, htf);
   if (!primary) {
     log('live_no_signal', {
       source: meta.source_name,
       interval: meta.actual_interval,
       bar: latest.timestamp,
       regime: regime.regime,
+      htf_bias: htf.bias,
       reason: regime.reason,
     });
     return;
@@ -138,8 +153,10 @@ async function runModeLive(interval: string) {
     entry: signal.entry_ref,
     rr: signal.rr,
     bar_close_ts: signal.bar_close_ts,
+    htf_bias: htf.bias,
   });
 
+  let telegramSent = false;
   if (process.env.TELEGRAM_BOT_TOKEN && process.env.TELEGRAM_CHAT_ID) {
     const tg = await sendTelegramMessage(alertHtml, 3, { parseMode: 'HTML' });
     if (!tg.ok) {
@@ -147,21 +164,32 @@ async function runModeLive(interval: string) {
       process.exitCode = 1;
       return;
     }
+    telegramSent = true;
     store.markAlertSent(signal.signal_id);
     log('telegram_sent', { signal_id: signal.signal_id, attempts: tg.attempts });
   } else {
     log('telegram_skipped_no_env', { preview: alert });
   }
 
-  const nextIds = [...new Set([...persisted.sent_ids, signal.signal_id])].slice(-500);
-  const key = `${signal.symbol}|${signal.timeframe.toUpperCase()}|${signal.direction}`;
-  persisted.last_timestamps[key] = Date.parse(signal.timestamp);
-  savePersistedState({
-    sent_ids: nextIds,
-    last_timestamps: persisted.last_timestamps,
-    last_signal: signal,
-    updated_at: new Date().toISOString(),
-  });
+  // Only add signal_id to persistent sent_ids when Telegram actually confirmed delivery
+  if (telegramSent) {
+    const nextIds = [...new Set([...persisted.sent_ids, signal.signal_id])].slice(-500);
+    const key = `${signal.symbol}|${signal.timeframe.toUpperCase()}|${signal.direction}`;
+    persisted.last_timestamps[key] = Date.parse(signal.timestamp);
+    savePersistedState({
+      sent_ids: nextIds,
+      last_timestamps: persisted.last_timestamps,
+      last_signal: signal,
+      updated_at: new Date().toISOString(),
+    });
+  } else {
+    savePersistedState({
+      sent_ids: persisted.sent_ids,
+      last_timestamps: persisted.last_timestamps,
+      last_signal: signal,
+      updated_at: new Date().toISOString(),
+    });
+  }
 }
 
 async function main() {

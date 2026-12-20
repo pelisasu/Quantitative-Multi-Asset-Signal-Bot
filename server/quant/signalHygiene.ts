@@ -61,13 +61,21 @@ export function buildSignal(
     isFallbackHistorical?: boolean;
   } = {}
 ): BuiltSignal {
+  const row = df[idx];
+  if (!row) {
+    throw new Error(`buildSignal: missing FeatureBar at index ${idx}`);
+  }
+  const openMs = Date.parse(row.timestamp);
+  if (!Number.isFinite(openMs)) {
+    throw new Error(`buildSignal: invalid bar timestamp "${row.timestamp}"`);
+  }
+
   const symbol = opts.symbol ?? 'XAUUSD';
   const timeframe = (opts.timeframe ?? 'H1').toUpperCase();
-  const openMs = Date.parse(df[idx].timestamp);
   const barTs = new Date(openMs).toISOString().replace(/\.\d{3}Z$/, 'Z');
-  const barCloseTs = Number.isFinite(openMs)
-    ? new Date(openMs + getIntervalMs(timeframe)).toISOString().replace(/\.\d{3}Z$/, 'Z')
-    : barTs;
+  const barCloseTs = new Date(openMs + getIntervalMs(timeframe))
+    .toISOString()
+    .replace(/\.\d{3}Z$/, 'Z');
 
   const rawOff = opts.calibrationOffset ?? 0;
   const off = Number.isFinite(rawOff) ? round2(rawOff) : 0;
@@ -137,6 +145,54 @@ export function validatePriceOrder(
   return false;
 }
 
+/**
+ * Verify complete canonical contract & legacy/canonical field consistency (INV-04).
+ */
+export function validateSignalContract(sig: BuiltSignal): { ok: boolean; reason: string } {
+  for (const f of REQUIRED_SIGNAL_FIELDS) {
+    if (sig[f] === undefined || sig[f] === null || sig[f] === '') {
+      return { ok: false, reason: `Missing required field: ${f}` };
+    }
+  }
+  if (!Number.isFinite(sig.atr) || sig.atr <= 0) {
+    return { ok: false, reason: 'Invalid ATR (must be finite and > 0)' };
+  }
+  if (!Number.isFinite(sig.rr) || sig.rr <= 0) {
+    return { ok: false, reason: 'Invalid R:R (must be finite and > 0)' };
+  }
+  const openMs = Date.parse(sig.timestamp);
+  const closeMs = Date.parse(sig.bar_close_ts);
+  if (!Number.isFinite(openMs) || !Number.isFinite(closeMs) || closeMs <= openMs) {
+    return { ok: false, reason: 'Invalid bar timestamp / bar_close_ts (close must be > open)' };
+  }
+  if (sig.side !== sig.direction) {
+    return { ok: false, reason: `Contract mismatch: side=${sig.side} !== direction=${sig.direction}` };
+  }
+  if (sig.tf.toUpperCase() !== sig.timeframe.toUpperCase()) {
+    return { ok: false, reason: `Contract mismatch: tf=${sig.tf} !== timeframe=${sig.timeframe}` };
+  }
+  if (
+    Math.abs(sig.entry - sig.entry_ref) > 0.01 ||
+    Math.abs(sig.sl - sig.stop_loss) > 0.01 ||
+    Math.abs(sig.tp - sig.take_profit_2) > 0.01
+  ) {
+    return { ok: false, reason: 'Contract mismatch between canonical entry/sl/tp and legacy fields' };
+  }
+  if (!validatePriceOrder(sig)) {
+    return { ok: false, reason: 'Invalid price order (SL/Entry/TP1/TP2)' };
+  }
+  const calcRisk = Math.abs(sig.entry - sig.sl);
+  const calcReward = Math.abs(sig.tp - sig.entry);
+  const calcRr = calcRisk > 0 ? calcReward / calcRisk : 0;
+  if (Math.abs(calcRr - sig.rr) > 0.05) {
+    return {
+      ok: false,
+      reason: `Contract mismatch: rr=${sig.rr} deviates from computed ${calcRr.toFixed(2)}`,
+    };
+  }
+  return { ok: true, reason: 'ok' };
+}
+
 export function checkEnvironment(
   df: FeatureBar[],
   idx: number,
@@ -161,34 +217,58 @@ export function checkEnvironment(
   return { ok: reasons.length === 0, reasons };
 }
 
+const MAX_STORED_SIGNALS = 1000;
+const MAX_SENT_IDS = 2000;
+
 export class SignalStore {
   private signals: BuiltSignal[] = [];
   private lastTimestampMs: Record<string, number> = {};
-  private sentAlertIds = new Set<string>();
+  private sentAlertIds: string[] = [];
+  private sentAlertSet = new Set<string>();
+  private inFlightAlertIds = new Set<string>();
 
   isDuplicate(signalId: string): boolean {
     return this.signals.some((s) => s.signal_id === signalId);
   }
 
   isAlertSent(signalId: string): boolean {
-    return this.sentAlertIds.has(signalId);
+    return this.sentAlertSet.has(signalId);
+  }
+
+  tryAcquireAlertLock(signalId: string): boolean {
+    if (this.sentAlertSet.has(signalId) || this.inFlightAlertIds.has(signalId)) {
+      return false;
+    }
+    this.inFlightAlertIds.add(signalId);
+    return true;
+  }
+
+  releaseAlertLock(signalId: string): void {
+    this.inFlightAlertIds.delete(signalId);
   }
 
   markAlertSent(signalId: string): void {
-    this.sentAlertIds.add(signalId);
+    if (!signalId || this.sentAlertSet.has(signalId)) return;
+    this.sentAlertSet.add(signalId);
+    this.sentAlertIds.push(signalId);
+    while (this.sentAlertIds.length > MAX_SENT_IDS) {
+      const oldest = this.sentAlertIds.shift();
+      if (oldest) this.sentAlertSet.delete(oldest);
+    }
   }
 
   /**
-   * Restore persisted dedup IDs and cooldown timestamps from disk (used by CLI across runs).
+   * Restore persisted dedup IDs and cooldown timestamps (accepts both epoch ms numbers and ISO UTC strings).
    */
-  hydrateState(sentIds: string[], lastTimestamps: Record<string, number>): void {
+  hydrateState(sentIds: string[], lastTimestamps: Record<string, number | string>): void {
     for (const id of sentIds) {
       if (typeof id === 'string' && id.trim().length > 0) {
-        this.sentAlertIds.add(id.trim());
+        this.markAlertSent(id.trim());
       }
     }
-    for (const [key, ms] of Object.entries(lastTimestamps)) {
-      if (typeof ms === 'number' && Number.isFinite(ms) && ms > 0) {
+    for (const [key, raw] of Object.entries(lastTimestamps)) {
+      const ms = typeof raw === 'number' ? raw : typeof raw === 'string' ? Date.parse(raw) : NaN;
+      if (Number.isFinite(ms) && ms > 0) {
         const prev = this.lastTimestampMs[key];
         this.lastTimestampMs[key] = prev !== undefined ? Math.max(prev, ms) : ms;
       }
@@ -219,25 +299,12 @@ export class SignalStore {
     cfg: QuantConfig = getConfig(),
     opts: { enforceFreshness?: boolean; nowMs?: number } = {}
   ): { accepted: boolean; reason: string } {
-    for (const f of REQUIRED_SIGNAL_FIELDS) {
-      if (sig[f] === undefined || sig[f] === null || sig[f] === '') {
-        return { accepted: false, reason: `Missing required field: ${f}` };
-      }
-    }
-    if (!Number.isFinite(sig.atr) || sig.atr <= 0) {
-      return { accepted: false, reason: 'Invalid ATR (must be finite and > 0)' };
-    }
-    if (!Number.isFinite(sig.rr) || sig.rr <= 0) {
-      return { accepted: false, reason: 'Invalid R:R (must be finite and > 0)' };
-    }
-    if (!Number.isFinite(Date.parse(sig.timestamp))) {
-      return { accepted: false, reason: 'Invalid bar timestamp' };
+    const contract = validateSignalContract(sig);
+    if (!contract.ok) {
+      return { accepted: false, reason: contract.reason };
     }
     if (sig.is_fallback_historical && opts.enforceFreshness) {
       return { accepted: false, reason: 'Historical fallback dataset cannot emit live OP signal' };
-    }
-    if (!validatePriceOrder(sig)) {
-      return { accepted: false, reason: 'Invalid price order (SL/Entry/TP1/TP2)' };
     }
     if (opts.enforceFreshness) {
       const fresh = checkBarFreshness(
@@ -256,7 +323,7 @@ export class SignalStore {
         };
       }
     }
-    if (this.isDuplicate(sig.signal_id)) {
+    if (this.isDuplicate(sig.signal_id) || this.isAlertSent(sig.signal_id)) {
       return { accepted: false, reason: 'Duplicate signal_id (anti-spam)' };
     }
     if (!this.cooldownOk(sig.symbol, sig.timeframe, sig.direction, sig.timestamp, cfg)) {
@@ -266,6 +333,9 @@ export class SignalStore {
       };
     }
     this.signals.push(sig);
+    if (this.signals.length > MAX_STORED_SIGNALS) {
+      this.signals.splice(0, this.signals.length - MAX_STORED_SIGNALS);
+    }
     this.lastTimestampMs[`${sig.symbol}|${sig.timeframe.toUpperCase()}|${sig.direction}`] =
       Date.parse(sig.timestamp);
     return { accepted: true, reason: 'ok' };
@@ -277,7 +347,7 @@ export class SignalStore {
       last_timestamps: Object.fromEntries(
         Object.entries(this.lastTimestampMs).map(([k, ms]) => [k, new Date(ms).toISOString()])
       ),
-      alerts_sent_count: this.sentAlertIds.size,
+      alerts_sent_count: this.sentAlertSet.size,
       total_accepted: this.signals.length,
     };
   }
@@ -285,7 +355,9 @@ export class SignalStore {
   clear() {
     this.signals = [];
     this.lastTimestampMs = {};
-    this.sentAlertIds.clear();
+    this.sentAlertIds = [];
+    this.sentAlertSet.clear();
+    this.inFlightAlertIds.clear();
   }
 }
 
@@ -309,6 +381,7 @@ export function formatAlert(sig: BuiltSignal): string {
   const arrow = sig.direction === 'BUY' ? '🟢' : '🔴';
   const meta =
     sig.meta_probability !== undefined ? ` | meta_p=${sig.meta_probability.toFixed(2)}` : '';
+  const htfLine = sig.htf_bias ? `HTF bias: ${sig.htf_bias}${sig.htf_note ? ` (${sig.htf_note})` : ''}` : '';
   const offSign = sig.calibration_offset >= 0 ? '+' : '';
   const tfUpper = sig.timeframe.toUpperCase();
   const execMaxMin = getExecMaxMinutes(tfUpper);
@@ -336,6 +409,7 @@ export function formatAlert(sig: BuiltSignal): string {
   return [
     `${arrow} ${sig.symbol} ${tfUpper} — ${sig.direction}${warnFallback}`,
     `Regime: ${sig.regime} | Style: ${sig.style}${meta}`,
+    htfLine,
     `Bar close: ${closeIso.slice(0, 16).replace('T', ' ')} UTC (= ${formatUtcToWib(closeIso)})`,
     expiryUtc ? `Valid until: ${expiryUtc.slice(0, 16).replace('T', ' ')} UTC (= ${formatUtcToWib(expiryUtc)})` : '',
     `Source: ${sig.source_name} (offset ${offSign}${sig.calibration_offset.toFixed(2)})`,
@@ -377,10 +451,14 @@ export function formatAlertHtml(sig: BuiltSignal): string {
       : '';
   const meta =
     sig.meta_probability !== undefined ? ` | meta_p=${sig.meta_probability.toFixed(2)}` : '';
+  const htfLine = sig.htf_bias
+    ? `HTF bias: <code>${escapeHtml(sig.htf_bias)}</code>${sig.htf_note ? ` (${escapeHtml(sig.htf_note)})` : ''}`
+    : '';
 
   return [
     `${arrow} <b>${escapeHtml(sig.symbol)} ${tfUpper} — ${escapeHtml(sig.direction)}</b>${warnFallback}`,
     `Regime: <code>${escapeHtml(sig.regime)}</code> | Style: <code>${escapeHtml(sig.style)}</code>${escapeHtml(meta)}`,
+    htfLine,
     `Bar close: <code>${escapeHtml(closeIso.slice(0, 16).replace('T', ' '))} UTC</code> (= ${escapeHtml(formatUtcToWib(closeIso))})`,
     expiryUtc
       ? `Valid until: <code>${escapeHtml(expiryUtc.slice(0, 16).replace('T', ' '))} UTC</code> (= ${escapeHtml(formatUtcToWib(expiryUtc))})`

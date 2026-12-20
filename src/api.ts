@@ -98,6 +98,12 @@ export interface LiveResponse {
     atrZ: number | null;
     reason: string;
   };
+  htf_context?: {
+    htf_timeframe: string;
+    bars_used: number;
+    bias: 'BULL' | 'BEAR' | 'NEUTRAL';
+    note: string;
+  };
   macro: {
     real_yield_delta: number | null;
     bias: -1 | 0 | 1;

@@ -15,7 +15,7 @@ import {
   validatePriceOrder,
 } from './signalHygiene.ts';
 import { escapeHtml } from './telegram.ts';
-import { generatePrimarySignal } from './strategies.ts';
+import { computeHtfContext, applyHtfConsensus, generatePrimarySignal } from './strategies.ts';
 import type { BuiltSignal, OhlcvBar, RegimeLabel } from './types.ts';
 
 export interface BacktestSignalRow extends BuiltSignal {
@@ -24,7 +24,7 @@ export interface BacktestSignalRow extends BuiltSignal {
   tb_label?: -1 | 0 | 1;
   tb_exit_ts?: string | null;
   tb_return_r?: number | null;
-  exit_reason?: 'SL' | 'TP2' | 'TIMEOUT' | 'GAP_SL' | 'GAP_TP2' | 'SKIPPED_OPEN_POS';
+  exit_reason?: 'SL' | 'TP2' | 'TIMEOUT' | 'GAP_SL' | 'GAP_TP2' | 'SKIPPED_OPEN_POS' | 'SKIPPED_END_OF_DATA';
 }
 
 export function runPipelineBacktest(
@@ -130,6 +130,7 @@ export function runPipelineBacktest(
   let losses = 0;
   let timeouts = 0;
   let skippedOverlap = 0;
+  let skippedEndOfData = 0;
   let grossWinR = 0;
   let grossLossR = 0;
   let activeExitIdx = -1;
@@ -140,6 +141,11 @@ export function runPipelineBacktest(
 
   for (const s of rawSignals) {
     if (!s.accepted) continue;
+    if (s.bar_index + 1 >= features.length) {
+      s.exit_reason = 'SKIPPED_END_OF_DATA';
+      skippedEndOfData++;
+      continue;
+    }
     if (!allowOverlap && s.bar_index <= activeExitIdx) {
       s.exit_reason = 'SKIPPED_OPEN_POS';
       skippedOverlap++;
@@ -289,6 +295,7 @@ export function runPipelineBacktest(
       accepted_signals: acceptedCount,
       executed_trades: closedTrades,
       skipped_overlap: skippedOverlap,
+      skipped_end_of_data: skippedEndOfData,
       rejected_signals: rawSignals.length - acceptedCount,
       cusum_events: cusumEvents.length,
       meta_min_samples: cfg.quant_ml.meta_min_samples,
@@ -706,6 +713,117 @@ export function runSelfTests(): {
       detail: ok
         ? 'Unclosed H1 bar blocked; canonical tf/side/entry/sl/tp/rr/bar_close_ts/dedup_key & HTML escaping verified.'
         : 'Canonical schema, unclosed bar rejection, or HTML escaping failed.',
+    });
+  }
+
+  // 10) In-Flight Alert Mutex, ISO Hydration, sentIds Dedup & Contract Mismatch Rejection
+  {
+    const store = new SignalStore();
+    const feats = addCausalFeatures(makeSyntheticBars(80), cfg);
+    const sig = buildSignal(
+      feats,
+      70,
+      {
+        style: 'trend_pullback',
+        regime: 'TREND_EXPANSION',
+        direction: 'BUY',
+        entry_ref: 3700,
+        stop_loss: 3685,
+        take_profit_1: 3710,
+        take_profit_2: 3725,
+        atr: 10,
+        bar_index: 70,
+        setup: 'test',
+        reason: 'test',
+      },
+      { timeframe: 'H1' }
+    );
+    const lock1 = store.tryAcquireAlertLock(sig.signal_id);
+    const lock2 = store.tryAcquireAlertLock(sig.signal_id); // MUST be blocked while in-flight
+    store.releaseAlertLock(sig.signal_id);
+    const lock3 = store.tryAcquireAlertLock(sig.signal_id);
+    store.releaseAlertLock(sig.signal_id);
+
+    store.hydrateState(['already_sent_id'], { 'XAUUSD|H1|BUY': '2026-01-03T18:00:00Z' });
+    const dupSent = store.accept(
+      { ...sig, signal_id: 'already_sent_id', timestamp: '2026-01-04T10:00:00Z' },
+      cfg
+    );
+    const isoCoolBlocked = store.accept(
+      { ...sig, signal_id: 'iso_cool_sig', timestamp: '2026-01-03T20:00:00Z' },
+      cfg
+    );
+    const mismatchBlocked = store.accept(
+      { ...sig, signal_id: 'mismatch_sig', side: 'SELL' },
+      cfg
+    );
+
+    const ok =
+      lock1 && !lock2 && lock3 && !dupSent.accepted && !isoCoolBlocked.accepted && !mismatchBlocked.accepted;
+    results.push({
+      name: 'Alert Mutex, ISO Hydration & Contract Mismatch Guard',
+      passed: ok,
+      detail: ok
+        ? 'Concurrent double-send lock, ISO cooldown hydration, sentAlertIds dedup, and side!==direction rejection verified.'
+        : 'Mutex, ISO hydration, or contract mismatch guard failed.',
+    });
+  }
+
+  // 11) Causal HTF Consensus & Counter-Trend Pullback Veto
+  {
+    const upBars: OhlcvBar[] = [];
+    const startMs = Date.parse('2026-01-01T00:00:00Z');
+    for (let i = 0; i < 160; i++) {
+      const p = 3500 + i * 2.5;
+      upBars.push({
+        timestamp: new Date(startMs + i * 3600_000).toISOString(),
+        open: p - 1,
+        high: p + 2,
+        low: p - 2,
+        close: p,
+        volume: 100,
+      });
+    }
+    const htf = computeHtfContext(upBars, '1h');
+    const sellPullback = applyHtfConsensus(
+      {
+        style: 'trend_pullback',
+        regime: 'TREND_EXPANSION',
+        direction: 'SELL',
+        entry_ref: 3900,
+        stop_loss: 3915,
+        take_profit_1: 3890,
+        take_profit_2: 3875,
+        atr: 10,
+        bar_index: 159,
+        setup: 'test',
+        reason: 'test',
+      },
+      htf
+    );
+    const buyPullback = applyHtfConsensus(
+      {
+        style: 'trend_pullback',
+        regime: 'TREND_EXPANSION',
+        direction: 'BUY',
+        entry_ref: 3900,
+        stop_loss: 3885,
+        take_profit_1: 3910,
+        take_profit_2: 3925,
+        atr: 10,
+        bar_index: 159,
+        setup: 'test',
+        reason: 'test',
+      },
+      htf
+    );
+    const ok = htf.bias === 'BULL' && sellPullback === null && buyPullback?.htf_aligned === true;
+    results.push({
+      name: 'Causal HTF Consensus & Counter-Trend Veto',
+      passed: ok,
+      detail: ok
+        ? `Closed ${htf.htf_timeframe} BULL bias vetoed SELL trend_pullback and annotated BUY htf_aligned=true.`
+        : `Expected BULL HTF veto, got bias=${htf.bias}.`,
     });
   }
 

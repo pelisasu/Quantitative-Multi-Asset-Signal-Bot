@@ -1,8 +1,114 @@
 import { getConfig } from './config.ts';
-import type { FeatureBar, PrimarySignal, QuantConfig, RegimeResult } from './types.ts';
+import { getIntervalMs } from './dataPipeline.ts';
+import type { FeatureBar, OhlcvBar, PrimarySignal, QuantConfig, RegimeResult } from './types.ts';
 
 function round2(n: number): number {
   return Math.round(n * 100) / 100;
+}
+
+export interface HtfContext {
+  htf_timeframe: string;
+  bars_used: number;
+  bias: 'BULL' | 'BEAR' | 'NEUTRAL';
+  note: string;
+}
+
+function getHigherTimeframe(ltf: string): string | null {
+  const norm = ltf.toLowerCase();
+  if (norm === '5m' || norm === 'm5') return '15m';
+  if (norm === '15m' || norm === 'm15') return '1h';
+  if (norm === '30m' || norm === 'm30') return '4h';
+  if (norm === '1h' || norm === 'h1') return '4h';
+  if (norm === '4h' || norm === 'h4') return '1d';
+  return null;
+}
+
+/**
+ * Derive a strictly causal higher-timeframe bias by aggregating only completed UTC buckets
+ * from closed LTF bars (<= idx). Zero external calls, zero lookahead.
+ */
+export function computeHtfContext(
+  closedBars: OhlcvBar[],
+  ltfInterval: string,
+  fastSpan = 10,
+  slowSpan = 21
+): HtfContext {
+  const htf = getHigherTimeframe(ltfInterval);
+  if (!htf) {
+    return {
+      htf_timeframe: 'N/A',
+      bars_used: 0,
+      bias: 'NEUTRAL',
+      note: `No higher timeframe configured for ${ltfInterval}`,
+    };
+  }
+  const ltfMs = getIntervalMs(ltfInterval);
+  const htfMs = getIntervalMs(htf);
+  const expectedPerBucket = Math.max(2, Math.round(htfMs / ltfMs));
+
+  const buckets = new Map<number, OhlcvBar[]>();
+  for (const b of closedBars) {
+    const ms = Date.parse(b.timestamp);
+    if (!Number.isFinite(ms)) continue;
+    const bucket = Math.floor(ms / htfMs) * htfMs;
+    const arr = buckets.get(bucket) ?? [];
+    arr.push(b);
+    buckets.set(bucket, arr);
+  }
+
+  // Only include completed HTF buckets (no partially formed HTF bar!)
+  const sortedKeys = Array.from(buckets.keys()).sort((a, b) => a - b);
+  const htfCloses: number[] = [];
+  for (const k of sortedKeys) {
+    const arr = buckets.get(k)!;
+    const lastOpenMs = Date.parse(arr[arr.length - 1].timestamp);
+    const bucketEndMs = k + htfMs;
+    const isBucketClosed = Number.isFinite(lastOpenMs) && lastOpenMs + ltfMs >= bucketEndMs;
+    if (arr.length >= Math.min(expectedPerBucket, 2) && isBucketClosed) {
+      htfCloses.push(arr[arr.length - 1].close);
+    }
+  }
+
+  if (htfCloses.length < slowSpan + 2) {
+    return {
+      htf_timeframe: htf.toUpperCase(),
+      bars_used: htfCloses.length,
+      bias: 'NEUTRAL',
+      note: `Insufficient closed ${htf.toUpperCase()} buckets (${htfCloses.length}/${slowSpan + 2}) — degraded neutral`,
+    };
+  }
+
+  const aFast = 2 / (fastSpan + 1);
+  const aSlow = 2 / (slowSpan + 1);
+  let eFast = htfCloses[0];
+  let eSlow = htfCloses[0];
+  for (let i = 1; i < htfCloses.length; i++) {
+    eFast = aFast * htfCloses[i] + (1 - aFast) * eFast;
+    eSlow = aSlow * htfCloses[i] + (1 - aSlow) * eSlow;
+  }
+  const lastClose = htfCloses[htfCloses.length - 1];
+  if (eFast > eSlow && lastClose > eSlow) {
+    return {
+      htf_timeframe: htf.toUpperCase(),
+      bars_used: htfCloses.length,
+      bias: 'BULL',
+      note: `${htf.toUpperCase()} closed EMA${fastSpan}>EMA${slowSpan} & close>${eSlow.toFixed(2)}`,
+    };
+  }
+  if (eFast < eSlow && lastClose < eSlow) {
+    return {
+      htf_timeframe: htf.toUpperCase(),
+      bars_used: htfCloses.length,
+      bias: 'BEAR',
+      note: `${htf.toUpperCase()} closed EMA${fastSpan}<EMA${slowSpan} & close<${eSlow.toFixed(2)}`,
+    };
+  }
+  return {
+    htf_timeframe: htf.toUpperCase(),
+    bars_used: htfCloses.length,
+    bias: 'NEUTRAL',
+    note: `${htf.toUpperCase()} closed structure mixed`,
+  };
 }
 
 function buildBaseSignal(
@@ -140,12 +246,35 @@ export function applyMacroFilter(
   return null;
 }
 
+/**
+ * Apply explicit MTF conflict resolution (INV-02 / INV-04):
+ * - trend_pullback entries opposing closed HTF trend are vetoed.
+ * - mean_reversion entries retain signal but annotate htf_aligned/htf_note explicitly.
+ */
+export function applyHtfConsensus(
+  sig: PrimarySignal | null,
+  htf?: HtfContext | null
+): PrimarySignal | null {
+  if (!sig || !htf) return sig;
+  if (htf.bias === 'NEUTRAL') {
+    return { ...sig, htf_bias: 'NEUTRAL', htf_aligned: null, htf_note: htf.note };
+  }
+  const aligned =
+    (sig.direction === 'BUY' && htf.bias === 'BULL') ||
+    (sig.direction === 'SELL' && htf.bias === 'BEAR');
+  if (!aligned && sig.style === 'trend_pullback') {
+    return null; // Explicit veto: never take trend pullback against closed HTF bias
+  }
+  return { ...sig, htf_bias: htf.bias, htf_aligned: aligned, htf_note: htf.note };
+}
+
 export function generatePrimarySignal(
   df: FeatureBar[],
   idx: number,
   regime: RegimeResult,
   realYieldDelta: number | null = null,
-  cfg: QuantConfig = getConfig()
+  cfg: QuantConfig = getConfig(),
+  htf?: HtfContext | null
 ): PrimarySignal | null {
   let sig: PrimarySignal | null = null;
   if (regime.regime === 'TREND_EXPANSION') {
@@ -153,5 +282,6 @@ export function generatePrimarySignal(
   } else if (regime.regime === 'RANGE_CONSOLIDATION') {
     sig = meanReversion(df, idx, regime, cfg);
   }
-  return applyMacroFilter(sig, realYieldDelta);
+  sig = applyMacroFilter(sig, realYieldDelta);
+  return applyHtfConsensus(sig, htf);
 }

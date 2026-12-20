@@ -3,6 +3,7 @@ import path from 'node:path';
 import { getConfig } from './config.ts';
 import {
   countIntraweekGaps,
+  dropUnclosedBar,
   filterWeekendBarsForXau,
   getIntervalMs,
   sanitizeOhlcv,
@@ -242,15 +243,16 @@ export function loadLocalCsvHistory(): { bars: OhlcvBar[]; source: string; inter
   const lines = raw.trim().split(/\r?\n/);
   const bars: OhlcvBar[] = [];
   for (let i = 1; i < lines.length; i++) {
-    const parts = lines[i].split(',');
+    const parts = lines[i].split(',').map((p) => p.trim());
     if (parts.length < 5) continue;
+    const rawVol = parts.length >= 6 && parts[5] !== '' ? Number(parts[5]) : 0;
     bars.push({
       timestamp: parts[0],
       open: Number(parts[1]),
       high: Number(parts[2]),
       low: Number(parts[3]),
       close: Number(parts[4]),
-      volume: 0,
+      volume: Number.isFinite(rawVol) && rawVol >= 0 ? rawVol : 0,
     });
   }
   const clean = sanitizeOhlcv(bars);
@@ -274,11 +276,21 @@ export async function fetchSpotXauSwissquote(): Promise<{
       2
     );
     if (Array.isArray(payload) && payload.length > 0) {
+      const ts = Number(payload[0]?.ts);
+      if (Number.isFinite(ts) && ts > 0 && Date.now() - ts > 15 * 60_000) {
+        return null; // Reject stale spot quote (>15m old)
+      }
       const prof = payload[0]?.spreadProfilePrices;
       if (Array.isArray(prof) && prof.length > 0) {
         const bid = Number(prof[0].bid);
         const ask = Number(prof[0].ask);
-        if (Number.isFinite(bid) && Number.isFinite(ask) && bid > 0 && ask >= bid) {
+        if (
+          Number.isFinite(bid) &&
+          Number.isFinite(ask) &&
+          bid > 100 &&
+          ask < 50_000 &&
+          ask >= bid
+        ) {
           return {
             bid,
             ask,
@@ -400,6 +412,18 @@ export async function fetchOhlcvWithFailover(
     throw new Error(`All price sources failed. Log: ${JSON.stringify(attempts)}`);
   }
 
+  // Drop unclosed forming bars BEFORE computing meta price/offset/gaps so FeedMeta matches the signal bar strictly
+  let barsDroppedUnclosed = 0;
+  if (!isFallbackHistorical) {
+    const closed = dropUnclosedBar(selectedBars, actualInterval);
+    barsDroppedUnclosed = selectedBars.length - closed.length;
+    if (closed.length >= 20) {
+      selectedBars = closed;
+    } else if (closed.length === 0) {
+      throw new Error(`All ${selectedBars.length} bars from ${sourceName} are unclosed/future`);
+    }
+  }
+
   const lastBar = selectedBars[selectedBars.length - 1];
   const lastRaw = lastBar.close;
   const lastAgeMs = Date.now() - Date.parse(lastBar.timestamp);
@@ -452,6 +476,7 @@ export async function fetchOhlcvWithFailover(
     spot_note: spotNote,
     gaps_detected: gapsDetected,
     weekend_bars_filtered: weekendRemoved,
+    bars_dropped_unclosed: barsDroppedUnclosed,
   };
 
   return { bars: selectedBars, meta };

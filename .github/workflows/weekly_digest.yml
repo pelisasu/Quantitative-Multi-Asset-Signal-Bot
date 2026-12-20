@@ -51,7 +51,7 @@ jobs:
           CHECK_OUT=$(npx tsx server/cli.ts --mode check)
           echo "$CHECK_OUT"
           if [ -n "${TELEGRAM_BOT_TOKEN:-}" ] && [ -n "${TELEGRAM_CHAT_ID:-}" ]; then
-            LAST_SIG=$(node -e "const fs=require('fs'); if(fs.existsSync('state_latest_signals.json')){const s=JSON.parse(fs.readFileSync('state_latest_signals.json','utf8')); console.log(s.last_signal ? s.last_signal.direction+' '+s.last_signal.symbol+' '+s.last_signal.timeframe+' @ '+s.last_signal.entry_ref+' ('+s.last_signal.timestamp+')' : 'belum ada sinyal tersimpan');}else{console.log('belum ada file state');}")
+            LAST_SIG=$(node -e "const fs=require('fs'); const esc=s=>String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;'); if(fs.existsSync('state_latest_signals.json')){const s=JSON.parse(fs.readFileSync('state_latest_signals.json','utf8')); console.log(esc(s.last_signal ? s.last_signal.direction+' '+s.last_signal.symbol+' '+s.last_signal.timeframe+' @ '+s.last_signal.entry_ref+' ('+(s.last_signal.bar_close_ts||s.last_signal.timestamp)+')' : 'belum ada sinyal tersimpan'));}else{console.log('belum ada file state');}")
             curl -sf --max-time 15 -X POST "https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendMessage" \
               -d chat_id="${TELEGRAM_CHAT_ID}" \
               -d parse_mode=HTML \

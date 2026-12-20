@@ -9,14 +9,14 @@ import {
   splitPriceIdentity,
 } from './server/quant/dataPipeline.ts';
 import { classifyRegime } from './server/quant/regimeEngine.ts';
-import { generatePrimarySignal, macroBias } from './server/quant/strategies.ts';
+import { computeHtfContext, generatePrimarySignal, macroBias } from './server/quant/strategies.ts';
 import {
   SignalStore,
   buildSignal,
   checkEnvironment,
   formatAlert,
   formatAlertHtml,
-  validatePriceOrder,
+  validateSignalContract,
 } from './server/quant/signalHygiene.ts';
 import { fetchOhlcvWithFailover, loadLocalCsvHistory } from './server/quant/multiFeedLoader.ts';
 import { runPipelineBacktest, runSelfTests } from './server/quant/backtest.ts';
@@ -125,9 +125,10 @@ async function createApp() {
       }
 
       // Block live signal emission if env unsafe, data stale, or historical fallback
+      const htfContext = computeHtfContext(closedBars, activeInterval);
       const liveEligible = env.ok && freshness.fresh && !meta.is_fallback_historical;
       const primary = liveEligible
-        ? generatePrimarySignal(features, idx, regime, realYieldDelta, cfg)
+        ? generatePrimarySignal(features, idx, regime, realYieldDelta, cfg, htfContext)
         : null;
 
       let signal: BuiltSignal | null = null;
@@ -184,6 +185,7 @@ async function createApp() {
           swing_low: latest.swingLow !== null ? Math.round(latest.swingLow * 100) / 100 : null,
         },
         regime,
+        htf_context: htfContext,
         macro: {
           real_yield_delta: realYieldDelta,
           bias: macroBias(realYieldDelta),
@@ -191,7 +193,7 @@ async function createApp() {
         environment: env,
         signal,
         alert_preview: alertPreview,
-        bars_dropped_unclosed: bars.length - closedBars.length,
+        bars_dropped_unclosed: (meta.bars_dropped_unclosed ?? 0) + (bars.length - closedBars.length),
         chart_bars: features.slice(-140).map((b) => ({
           timestamp: b.timestamp,
           time: b.timestamp.slice(5, 16).replace('T', ' '),
@@ -297,15 +299,23 @@ async function createApp() {
       });
       return;
     }
-    if (!validatePriceOrder(sig)) {
+    const contract = validateSignalContract(sig);
+    if (!contract.ok) {
       res.status(400).json({
         ok: false,
-        error: 'Blocked: invalid SL/Entry/TP1/TP2 price order',
+        error: `Blocked: ${contract.reason}`,
       });
       return;
     }
     const cfg = getConfig();
     const fresh = checkBarFreshness(sig.timestamp, sig.timeframe, cfg.hygiene.max_signal_age_bars);
+    if (fresh.isUnclosed) {
+      res.status(400).json({
+        ok: false,
+        error: 'Blocked: cannot send signal from unclosed forming bar',
+      });
+      return;
+    }
     if (!fresh.fresh) {
       res.status(400).json({
         ok: false,
@@ -313,38 +323,42 @@ async function createApp() {
       });
       return;
     }
-    if (liveSignalStore.isAlertSent(sig.signal_id)) {
+    if (!liveSignalStore.tryAcquireAlertLock(sig.signal_id)) {
       res.status(409).json({
         ok: false,
-        error: `Duplicate alert blocked: signal_id ${sig.signal_id} was already sent to Telegram`,
+        error: `Duplicate/in-flight alert blocked: signal_id ${sig.signal_id}`,
       });
       return;
     }
 
-    const text = formatAlert(sig);
-    const html = formatAlertHtml(sig);
-    const tg = await sendTelegramMessage(html, 3, { parseMode: 'HTML' });
-    if (!tg.ok) {
-      logStructured('error', 'telegram_send_failed', {
+    try {
+      const text = formatAlert(sig);
+      const html = formatAlertHtml(sig);
+      const tg = await sendTelegramMessage(html, 3, { parseMode: 'HTML' });
+      if (!tg.ok) {
+        logStructured('error', 'telegram_send_failed', {
+          signal_id: sig.signal_id,
+          error: tg.error,
+          attempts: tg.attempts,
+        });
+        res.status(tg.attempts === 0 ? 400 : 502).json({
+          ok: false,
+          error: tg.error,
+          attempts: tg.attempts,
+          preview: text,
+        });
+        return;
+      }
+
+      liveSignalStore.markAlertSent(sig.signal_id);
+      logStructured('info', 'telegram_send_ok', {
         signal_id: sig.signal_id,
-        error: tg.error,
         attempts: tg.attempts,
       });
-      res.status(tg.attempts === 0 ? 400 : 502).json({
-        ok: false,
-        error: tg.error,
-        attempts: tg.attempts,
-        preview: text,
-      });
-      return;
+      res.json({ ok: true, attempts: tg.attempts, sent_text: text });
+    } finally {
+      liveSignalStore.releaseAlertLock(sig.signal_id);
     }
-
-    liveSignalStore.markAlertSent(sig.signal_id);
-    logStructured('info', 'telegram_send_ok', {
-      signal_id: sig.signal_id,
-      attempts: tg.attempts,
-    });
-    res.json({ ok: true, attempts: tg.attempts, sent_text: text });
   });
 
   app.get('/api/reports', (_req, res) => {
