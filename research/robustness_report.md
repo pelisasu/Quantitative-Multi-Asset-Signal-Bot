@@ -160,3 +160,26 @@ biaya dasar 0.10R; gate rollover+weekend diterapkan; gate berita tak bisa direpl
   Telegram gagal (state last_journalled_key terpisah dari last_key pengiriman).
 - Putusan: parameter taktik Revo TIDAK DIUBAH (bukti belum cukup); infrastruktur
   diperkuat. Replay diulang tiap siklus — sampel tumbuh otomatis.
+
+## Addendum RN-092 — Audit Forensik Ulang (2026-12-20)
+
+1. Kesehatan pipeline: signal_bot/bot_audit/compare/revo/sirine/fund1 SEMUA hijau.
+   TEMUAN: weekly_digest.yml TIDAK PERNAH jalan sejak RN-049 (0 run; cron mingguan
+   di-drop scheduler — pola RN-044; piggyback lama hanya menjaga 4 workflow).
+   PERBAIKAN: weekly_digest.yml:604800 masuk piggyback keep-alive signal_bot.
+2. Gerbang anti-halusinasi dgn data segar (GC=F 15m 4.452 bar, 130 trade = SUFFICIENT):
+   status FAILED secara jujur — expectancy keseluruhan −0.143R (PF 0.78),
+   OOS +0.046R (< ambang 0.05R), MC P95 DD 31.3% (> 18%), ruin 43%, WF positif 33%.
+   Artinya: jalur 15m bot TIDAK layak produksi utk saat ini. Konsisten dgn sejarah
+   (dual_macd_m15 Appel rugi −5.1R; kandidat M15 overfit digugurkan RN-082).
+   TIDAK ADA angka yang diubah tanpa bukti penuh; jalur M5 champion (fib)
+   tetap terkonfirmasi terpisah (+96.8R, plateau 11/25). Tindak lanjut: jalur
+   15m diperlakukan penelitian, bukan dasar OP.
+3. Self-review diff RN-089..091: kontrak non-fatal notify terjaga (HTTPError
+   ditangkap sebelum keluar send_telegram; fallback polos non-raise); jurnal
+   dedup key terpisah dari dedup kirim (tanpa duplikasi dalam bucket 4 jam).
+4. Revo bias-check: swing/fib/sweep semuanya dari bar TERTUTUP (konfirmasi fractal
+   k=2 butuh bar berikutnya — sudah lewat saat analisa); tanpa lookahead.
+   Catatan jujur: resolve jurnal dibatasi jendela 300 bar H1 — entri >12.5 hari
+   resolve sbg TIMEOUT (konservatif).
+5. replay_revo.py: dead code dihapus; hasil replay identik (5 OP / 165 WAIT).

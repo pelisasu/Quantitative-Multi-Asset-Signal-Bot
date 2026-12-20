@@ -51,28 +51,6 @@ def resample_ohlcv(df: pd.DataFrame, rule: str) -> pd.DataFrame:
     return out.reset_index()
 
 
-def resolve(entry: float, sl: float, tp: float, direction: str,
-            fwd_hi: np.ndarray, fwd_lo: np.ndarray, fwd_cl: np.ndarray,
-            bars_per_day: float) -> tuple[float, str]:
-    """SL dulu bila satu bar menyentuh dua-duanya (konservatif, sama dgn jurnal)."""
-    is_buy = direction == "BUY"
-    limit = int(TIMEOUT_H * bars_per_day)
-    n = min(len(fwd_hi), limit)
-    for j in range(n):
-        if is_buy:
-            if fwd_lo[j] <= sl:
-                return -1.0, "SL"
-            if fwd_hi[j] >= tp:
-                return 1.0, "TP"
-        else:
-            if fwd_hi[j] >= sl:
-                return -1.0, "SL"
-            if fwd_lo[j] <= tp:
-                return 1.0, "TP"
-    if n == 0:
-        return 0.0, "OPEN"
-    r = ((fwd_cl[n - 1] - entry) if is_buy else (entry - fwd_cl[n - 1])) / (abs(entry - sl) or 1e-9)
-    return round(r, 2), "TIMEOUT"
 
 
 def blocked_by_gates(ts: pd.Timestamp) -> bool:
@@ -106,20 +84,8 @@ def analyze_pass(h1: pd.DataFrame, h4: pd.DataFrame, d1: pd.DataFrame,
     return signals
 
 
-def resolve_signals(signals: list[dict], h1: pd.DataFrame) -> None:
-    hi, lo, cl = h1["high"].to_numpy(float), h1["low"].to_numpy(float), h1["close"].to_numpy(float)
-    per_day = 24.0
-    for s in signals:
-        if s["dir"] is None or s["sl"] is None or s["tp"] is None or not np.isfinite(s["sl"]):
-            s["outcome"], s["how"] = 0.0, "NONE"
-            continue
-        r, how = resolve(s["entry"], s["sl"], s["tp"], s["dir"],
-                         hi[s["i"] + 1:], lo[s["i"] + 1:], cl[s["i"] + 1:], per_day)
-        s["outcome"], s["how"] = r, how
 
 
-def run_variant(signals: list[dict], score_op: float, min_rr: float, cost_r: float) -> dict:
-    return run_variant_2(signals, score_op, min_rr, cost_r)
 
 
 def summarize(trades: list[dict]) -> dict:

@@ -213,6 +213,11 @@ jobs:
         # < gap terpanjang jadwal audit (8,5 jam). Dispatch aman dari ganda:
         # bot_audit.yml punya concurrency queue bot-pipeline (mengantre, bukan
         # paralel) dan workflow_dispatch sudah terdaftar.
+        # v4.9.27 (RN-092): audit forensik menemukan weekly_digest.yml TIDAK
+        # PERNAH jalan sejak RN-049 (0 run; cron Minggu 12:05 UTC selalu di-drop
+        # scheduler GitHub — pola jadwal langka RN-044). Ditambahkan ke piggyback
+        # dgn umur maks 7 hari: dispatch sekali per minggu bila cron bintang.
+        # Digest READ-ONLY (tidak push state) — aman di-dispatch ulang.
         if: github.event_name != 'pull_request' && (github.event.inputs.mode || 'live') == 'live'
         continue-on-error: true
         env:
@@ -220,7 +225,7 @@ jobs:
           REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
-          for spec in "compare_bot.yml:720" "sirine_bot.yml:3600" "revo_analyst.yml:2400" "bot_audit.yml:18000"; do
+          for spec in "compare_bot.yml:720" "sirine_bot.yml:3600" "revo_analyst.yml:2400" "bot_audit.yml:18000" "weekly_digest.yml:604800"; do
             WF="${spec%%:*}"; MAX_AGE="${spec##*:}"
             LAST=$(gh api "repos/${REPO}/actions/workflows/${WF}/runs?per_page=1" \
               --jq '.workflow_runs[0].created_at' 2>/dev/null || echo "")
