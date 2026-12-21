@@ -2,15 +2,14 @@ name: Quantitative Multi-Asset Signal Bot
 
 on:
   schedule:
-    # Diselaraskan 2 menit setelah penutupan bar M15/M30/H1 (:00, :15, :30, :45)
-    # tanpa tumpang-tindih cron berlebihan.
-    - cron: "2 * * * *"
-    - cron: "17 * * * *"
-    - cron: "32 * * * *"
-    - cron: "47 * * * *"
+    # Cadangan otomatis 1 menit setelah penutupan bar M15/M30/H1 (:00, :15, :30, :45)
+    - cron: "1 * * * *"
+    - cron: "16 * * * *"
+    - cron: "31 * * * *"
+    - cron: "46 * * * *"
     # Slot cadangan bila scheduler GitHub menunda slot utama
-    - cron: "7 * * * *"
-    - cron: "37 * * * *"
+    - cron: "6 * * * *"
+    - cron: "36 * * * *"
 
   workflow_run:
     workflows: ["Bot Daily Audit (Forensik & Dead-Man's Switch)"]
@@ -23,18 +22,20 @@ on:
   workflow_dispatch:
     inputs:
       mode:
-        description: "Execution mode"
+        description: "Execution mode (live automatically runs all 6 engines)"
         required: true
-        default: "live"
+        default: "all-live"
         type: choice
         options:
+          - all-live
           - live
+          - live-only
           - backtest
           - audit
           - check
           - self-test
       interval:
-        description: "Candle timeframe"
+        description: "Candle timeframe for Main/COMPARE/REVO"
         required: false
         default: "1h"
         type: choice
@@ -49,7 +50,7 @@ permissions:
   contents: write
   actions: write
 
-# Satu grup untuk LIVE + AUDIT + BACKTEST + side-bots yang menulis state-data
+# Satu grup untuk seluruh pipeline yang menulis state-data
 # agar state JSON tidak pernah mengalami race condition.
 concurrency:
   group: bot-pipeline-${{ github.ref }}
@@ -58,7 +59,7 @@ concurrency:
 jobs:
   run-signal-bot:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 10
     defaults:
       run:
         working-directory: ${{ github.workspace }}
@@ -77,15 +78,15 @@ jobs:
         with:
           node-version: "22"
 
-      - name: Cache npm dependencies
+      - name: Cache node_modules (fast startup)
+        id: cache-nm
         uses: actions/cache@v4
         with:
-          path: ~/.npm
-          key: npm-${{ runner.os }}-node22-${{ hashFiles('package.json', 'package-lock.json', 'bun.lock') }}
-          restore-keys: |
-            npm-${{ runner.os }}-node22-
+          path: node_modules
+          key: nm-${{ runner.os }}-node22-${{ hashFiles('package.json', 'package-lock.json', 'bun.lock') }}
 
-      - name: Install dependencies
+      - name: Install dependencies (cache miss only)
+        if: steps.cache-nm.outputs.cache-hit != 'true'
         run: |
           if [ -f package-lock.json ]; then
             npm ci --no-audit --no-fund
@@ -93,19 +94,37 @@ jobs:
             npm install --no-audit --no-fund
           fi
 
-      - name: Restore durable state (state-data branch)
+      - name: Restore unified durable state (state-data branch)
         if: github.event_name != 'pull_request'
         run: |
           set -euo pipefail
-          STATE_REF=$(git ls-remote --heads origin refs/heads/state-data)
-          if [ -n "$STATE_REF" ]; then
+          if git ls-remote --exit-code origin refs/heads/state-data >/dev/null 2>&1; then
             git fetch --depth=1 origin state-data:refs/remotes/origin/state-data
-            if git cat-file -e "origin/state-data:state_latest_signals.json" 2>/dev/null; then
-              git show "origin/state-data:state_latest_signals.json" > state_latest_signals.json
-              echo "Restored state_latest_signals.json from state-data"
-            fi
+            for f in state_latest_signals.json sirine_state.json fund1_state.json compare_state.json analyst_state.json analyst_journal.jsonl nova_sqz_state.json nova_sqz_journal.jsonl; do
+              if git cat-file -e "origin/state-data:$f" 2>/dev/null; then
+                git show "origin/state-data:$f" > "$f"
+                echo "Restored $f from state-data"
+              fi
+            done
           else
             echo "state-data branch not present yet (first run)"
+          fi
+          # One-time migration fallback for isolated legacy branches
+          if [ ! -f compare_state.json ] && git ls-remote --exit-code origin refs/heads/compare-state >/dev/null 2>&1; then
+            git fetch --depth=1 origin compare-state:refs/remotes/origin/compare-state || true
+            if git cat-file -e "origin/compare-state:compare_state.json" 2>/dev/null; then
+              git show "origin/compare-state:compare_state.json" > compare_state.json
+              echo "Migrated compare_state.json from compare-state"
+            fi
+          fi
+          if [ ! -f nova_sqz_state.json ] && git ls-remote --exit-code origin refs/heads/nova-sqz-state >/dev/null 2>&1; then
+            git fetch --depth=1 origin nova-sqz-state:refs/remotes/origin/nova-sqz-state || true
+            for f in nova_sqz_state.json nova_sqz_journal.jsonl; do
+              if git cat-file -e "origin/nova-sqz-state:$f" 2>/dev/null; then
+                git show "origin/nova-sqz-state:$f" > "$f"
+                echo "Migrated $f from nova-sqz-state"
+              fi
+            done
           fi
 
       - name: Run deterministic offline self-test (PR)
@@ -115,20 +134,28 @@ jobs:
           npm run lint
           npx tsx server/cli.ts --mode self-test
 
-      - name: Execute Node.js quant signal engine
+      - name: Execute ALL 6 quant engines (low-latency parallel)
         if: github.event_name != 'pull_request'
         env:
-          MODE: ${{ github.event.inputs.mode || 'live' }}
+          REQ_MODE: ${{ github.event.inputs.mode || 'all-live' }}
           INTERVAL: ${{ github.event.inputs.interval || '1h' }}
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           TWELVEDATA_API_KEY: ${{ secrets.TWELVEDATA_API_KEY }}
         run: |
           set -euo pipefail
-          npx tsx server/cli.ts --mode "$MODE" --interval "$INTERVAL"
+          if [ "$REQ_MODE" = "live" ] || [ "$REQ_MODE" = "all-live" ]; then
+            RUN_MODE="all-live"
+          elif [ "$REQ_MODE" = "live-only" ]; then
+            RUN_MODE="live"
+          else
+            RUN_MODE="$REQ_MODE"
+          fi
+          echo "Running mode=$RUN_MODE interval=$INTERVAL"
+          npx tsx server/cli.ts --mode "$RUN_MODE" --interval "$INTERVAL"
 
       - name: Keep-alive dispatch for daily audit
-        if: github.event_name != 'pull_request' && (github.event.inputs.mode || 'live') == 'live'
+        if: github.event_name != 'pull_request' && (github.event.inputs.mode || 'all-live') != 'backtest' && (github.event.inputs.mode || 'all-live') != 'self-test'
         continue-on-error: true
         env:
           GH_TOKEN: ${{ github.token }}
@@ -154,35 +181,32 @@ jobs:
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
         run: |
           if [ -n "${TELEGRAM_BOT_TOKEN:-}" ] && [ -n "${TELEGRAM_CHAT_ID:-}" ]; then
+            MSG=$(printf '<b>ALARM PRODUKSI</b>: run bot (%s) gagal pada %s. Cek tab Actions untuk log.' "${{ github.event.inputs.mode || 'all-live' }}" "${GITHUB_RUN_ID}")
             curl -sf --max-time 15 -X POST "https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendMessage" \
               -d chat_id="${TELEGRAM_CHAT_ID}" \
               -d parse_mode=HTML \
-              --data-urlencode text="<b>ALARM PRODUKSI</b>: run bot (${{ github.event.inputs.mode || 'live' }}) gagal pada ${GITHUB_RUN_ID}. Cek tab Actions untuk log." \
+              --data-urlencode "text=${MSG}" \
               || echo "::warning::Telegram dead-man curl gagal"
           fi
 
-      - name: Upload diagnostic artifacts
-        if: always() && github.event_name != 'pull_request'
-        uses: actions/upload-artifact@v4
-        with:
-          retention-days: 7
-          name: bot-artifacts-${{ github.run_number }}
-          path: |
-            state_latest_signals.json
-            reports/audit_node_latest.json
-          if-no-files-found: ignore
-
-      - name: Persist durable state (state-data branch)
+      - name: Persist unified durable state (state-data branch)
         if: always() && github.event_name != 'pull_request'
         run: |
           set -euo pipefail
-          if [ ! -f state_latest_signals.json ]; then
-            echo "no state_latest_signals.json to persist"
+          mkdir -p /tmp/durable-state
+          FILES="state_latest_signals.json sirine_state.json fund1_state.json compare_state.json analyst_state.json analyst_journal.jsonl nova_sqz_state.json nova_sqz_journal.jsonl"
+          FOUND=""
+          for f in $FILES; do
+            if [ -f "$f" ]; then
+              cp -f "$f" "/tmp/durable-state/$f"
+              rm -f "$f"
+              FOUND="1"
+            fi
+          done
+          if [ -z "$FOUND" ]; then
+            echo "no state files to persist"
             exit 0
           fi
-          mkdir -p /tmp/durable-state
-          cp -f state_latest_signals.json /tmp/durable-state/state_latest_signals.json
-          rm -f state_latest_signals.json
           git config user.email "actions@users.noreply.github.com"
           git config user.name "bot-state-sync"
           ok=""
@@ -195,14 +219,18 @@ jobs:
               git checkout --orphan state-data
               git rm -rf --cached . >/dev/null 2>&1 || true
             fi
-            cp -f /tmp/durable-state/state_latest_signals.json state_latest_signals.json
-            git add state_latest_signals.json
+            for f in $FILES; do
+              if [ -f "/tmp/durable-state/$f" ]; then
+                cp -f "/tmp/durable-state/$f" "$f"
+                git add "$f"
+              fi
+            done
             if git diff --cached --quiet; then
               echo "state unchanged, skip commit"
               ok=skip
               break
             fi
-            git -c commit.gpgsign=false commit -m "state sync run=${{ github.run_id }} $(date -u +%FT%TZ)" || true
+            git -c commit.gpgsign=false commit -m "unified state sync run=${{ github.run_id }} $(date -u +%FT%TZ) [skip ci]" || true
             if git push origin state-data; then
               ok=pushed
               break

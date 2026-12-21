@@ -194,13 +194,7 @@ export function classifyMacroRegime(metrics: MacroMetric[]): {
   };
 }
 
-export async function runFund1Engine(): Promise<Fund1RunResult> {
-  const metrics = await Promise.all([
-    fetchYahooDailyCloses('DX-Y.NYB'),
-    fetchYahooDailyCloses('^TNX'),
-    fetchYahooDailyCloses('^VIX'),
-  ]);
-  const { regime, score, summary } = classifyMacroRegime(metrics);
+export async function runFund1Engine(options?: { skipHttpIfFreshDaily?: boolean }): Promise<Fund1RunResult> {
   const state = readJsonState<Fund1State>(FUND1_STATE_FILE, {
     last_sent_date: null,
     last_regime: null,
@@ -209,6 +203,27 @@ export async function runFund1Engine(): Promise<Fund1RunResult> {
   });
   const nowIso = new Date().toISOString();
   const todayUtc = nowIso.slice(0, 10);
+
+  if (options?.skipHttpIfFreshDaily && state.last_sent_date === todayUtc && state.last_report_ts) {
+    const ageMs = Date.now() - Date.parse(state.last_report_ts);
+    if (Number.isFinite(ageMs) && ageMs >= 0 && ageMs < 6 * 3600_000) {
+      return {
+        engine: 'FUND-1',
+        status: 'duplicate_daily_skipped',
+        regime: state.last_regime ?? 'NEUTRAL',
+        score: 0,
+        summary: 'Already sent today (fresh <6h) — skipped Yahoo HTTP fetch',
+        metrics: state.metrics,
+      };
+    }
+  }
+
+  const metrics = await Promise.all([
+    fetchYahooDailyCloses('DX-Y.NYB'),
+    fetchYahooDailyCloses('^TNX'),
+    fetchYahooDailyCloses('^VIX'),
+  ]);
+  const { regime, score, summary } = classifyMacroRegime(metrics);
 
   if (regime === 'DATA_UNAVAILABLE') {
     writeJsonStateAtomic(FUND1_STATE_FILE, {

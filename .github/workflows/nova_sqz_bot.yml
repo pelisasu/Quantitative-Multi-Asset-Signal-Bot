@@ -1,11 +1,8 @@
 name: NOVA-SQZ Challenger (Compression-VWAP-CLV)
 
 on:
-  schedule:
-    - cron: "9 * * * *"
-    - cron: "24 * * * *"
-    - cron: "39 * * * *"
-    - cron: "54 * * * *"
+  # Dijalankan otomatis setiap 5 menit oleh signal_bot.yml (--mode all-live)
+  # agar tidak terkena delay/drop cron GitHub Actions. Manual run tetap tersedia.
   workflow_dispatch:
     inputs:
       interval:
@@ -22,13 +19,13 @@ permissions:
   contents: write
 
 concurrency:
-  group: nova-sqz-pipeline-${{ github.ref }}
+  group: bot-pipeline-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
   nova-sqz-bot:
     runs-on: ubuntu-latest
-    timeout-minutes: 12
+    timeout-minutes: 10
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -38,15 +35,15 @@ jobs:
         with:
           node-version: "22"
 
-      - name: Cache npm dependencies
+      - name: Cache node_modules
+        id: cache-nm
         uses: actions/cache@v4
         with:
-          path: ~/.npm
-          key: npm-${{ runner.os }}-node22-${{ hashFiles('package.json', 'package-lock.json', 'bun.lock') }}
-          restore-keys: |
-            npm-${{ runner.os }}-node22-
+          path: node_modules
+          key: nm-${{ runner.os }}-node22-${{ hashFiles('package.json', 'package-lock.json', 'bun.lock') }}
 
-      - name: Install dependencies
+      - name: Install dependencies (cache miss only)
+        if: steps.cache-nm.outputs.cache-hit != 'true'
         run: |
           if [ -f package-lock.json ]; then
             npm ci --no-audit --no-fund
@@ -54,15 +51,15 @@ jobs:
             npm install --no-audit --no-fund
           fi
 
-      - name: Restore NOVA-SQZ state (nova-sqz-state branch)
+      - name: Restore NOVA-SQZ state (state-data branch)
         run: |
           set -euo pipefail
-          if git ls-remote --exit-code origin refs/heads/nova-sqz-state >/dev/null 2>&1; then
-            git fetch --depth=1 origin nova-sqz-state:refs/remotes/origin/nova-sqz-state
+          if git ls-remote --exit-code origin refs/heads/state-data >/dev/null 2>&1; then
+            git fetch --depth=1 origin state-data:refs/remotes/origin/state-data
             for f in nova_sqz_state.json nova_sqz_journal.jsonl; do
-              if git cat-file -e "origin/nova-sqz-state:$f" 2>/dev/null; then
-                git show "origin/nova-sqz-state:$f" > "$f"
-                echo "Restored $f"
+              if git cat-file -e "origin/state-data:$f" 2>/dev/null; then
+                git show "origin/state-data:$f" > "$f"
+                echo "Restored $f from state-data"
               fi
             done
           fi
@@ -76,7 +73,7 @@ jobs:
           set -euo pipefail
           npx tsx server/cli.ts --mode nova-sqz --interval "$INTERVAL"
 
-      - name: Persist NOVA-SQZ state (nova-sqz-state branch)
+      - name: Persist NOVA-SQZ state (state-data branch)
         if: always()
         run: |
           set -euo pipefail
@@ -89,15 +86,15 @@ jobs:
             fi
           done
           if [ -z "$found" ]; then exit 0; fi
-          git config user.name "nova-sqz-state-sync"
+          git config user.name "bot-state-sync"
           git config user.email "actions@users.noreply.github.com"
           ok=""
           for attempt in 1 2 3; do
-            if git ls-remote --exit-code origin refs/heads/nova-sqz-state >/dev/null 2>&1; then
-              git fetch --depth=1 --force origin "+nova-sqz-state:refs/remotes/origin/nova-sqz-state" || true
-              git checkout -f -B nova-sqz-state origin/nova-sqz-state
+            if git ls-remote --exit-code origin refs/heads/state-data >/dev/null 2>&1; then
+              git fetch --depth=1 --force origin "+state-data:refs/remotes/origin/state-data" || true
+              git checkout -f -B state-data origin/state-data
             else
-              git checkout --orphan nova-sqz-state
+              git checkout --orphan state-data
               git rm -rf --cached . >/dev/null 2>&1 || true
             fi
             for f in nova_sqz_state.json nova_sqz_journal.jsonl; do
@@ -108,7 +105,7 @@ jobs:
             done
             if git diff --cached --quiet; then ok=skip; break; fi
             git -c commit.gpgsign=false commit -m "nova-sqz state sync run=${{ github.run_id }} [skip ci]" || true
-            if git push origin nova-sqz-state; then ok=pushed; break; fi
+            if git push origin state-data; then ok=pushed; break; fi
             sleep 10
           done
           if [ -z "$ok" ]; then echo "nova-sqz state persist failed"; exit 1; fi

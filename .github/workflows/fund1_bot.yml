@@ -1,8 +1,8 @@
 name: FUND-1 (Bot Rezim Fundamental — KEYLESS)
 
 on:
-  schedule:
-    - cron: "15 7 * * *"
+  # Dijalankan otomatis oleh signal_bot.yml (--mode all-live, throttled harian)
+  # agar tidak terkena delay/drop cron GitHub Actions. Manual run tetap tersedia.
   workflow_dispatch:
 
 permissions:
@@ -26,15 +26,15 @@ jobs:
         with:
           node-version: "22"
 
-      - name: Cache npm dependencies
+      - name: Cache node_modules
+        id: cache-nm
         uses: actions/cache@v4
         with:
-          path: ~/.npm
-          key: npm-${{ runner.os }}-node22-${{ hashFiles('package.json', 'package-lock.json', 'bun.lock') }}
-          restore-keys: |
-            npm-${{ runner.os }}-node22-
+          path: node_modules
+          key: nm-${{ runner.os }}-node22-${{ hashFiles('package.json', 'package-lock.json', 'bun.lock') }}
 
-      - name: Install dependencies
+      - name: Install dependencies (cache miss only)
+        if: steps.cache-nm.outputs.cache-hit != 'true'
         run: |
           if [ -f package-lock.json ]; then
             npm ci --no-audit --no-fund

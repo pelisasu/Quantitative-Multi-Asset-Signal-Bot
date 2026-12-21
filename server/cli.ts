@@ -300,13 +300,65 @@ async function main() {
     return;
   }
 
+  if (mode === 'all-live') {
+    const startedMs = Date.now();
+    let mainOk = true;
+    let mainError: string | null = null;
+    try {
+      await runModeLive(interval);
+    } catch (err) {
+      mainOk = false;
+      mainError = err instanceof Error ? err.message : String(err);
+      log('all_live_main_error', { error: mainError });
+    }
+
+    const settled = await Promise.allSettled([
+      runSirineEngine(),
+      runFund1Engine({ skipHttpIfFreshDaily: true }),
+      runCompareEngine(interval),
+      runRevoAnalystEngine(interval),
+      runNovaSqzEngine('15m'),
+    ]);
+
+    const fmt = (res: PromiseSettledResult<any>) =>
+      res.status === 'fulfilled'
+        ? {
+            status: res.value?.status,
+            bar_close_ts: res.value?.bar_close_ts ?? null,
+            regime: res.value?.regime,
+            reason: res.value?.reason ?? res.value?.summary,
+          }
+        : { status: 'engine_error', error: res.reason instanceof Error ? res.reason.message : String(res.reason) };
+
+    const [sirineRes, fund1Res, compareRes, revoRes, novaRes] = settled;
+    const summary = {
+      elapsed_ms: Date.now() - startedMs,
+      main: mainOk ? { status: 'ok', interval } : { status: 'engine_error', error: mainError },
+      sirine: fmt(sirineRes),
+      fund1: fmt(fund1Res),
+      compare: fmt(compareRes),
+      revo: fmt(revoRes),
+      nova_sqz: fmt(novaRes),
+    };
+    log('all_live_result', summary);
+
+    const anyTgError = settled.some(
+      (s) => s.status === 'fulfilled' && s.value?.status === 'telegram_error'
+    );
+    const anyFatalReject = !mainOk;
+    if (anyTgError || anyFatalReject) {
+      process.exitCode = 1;
+    }
+    return;
+  }
+
   if (mode === 'all-companions') {
     const [sirine, fund1, compare, revo, novaSqz] = await Promise.all([
       runSirineEngine(),
       runFund1Engine(),
       runCompareEngine(interval),
       runRevoAnalystEngine(interval),
-      runNovaSqzEngine(interval),
+      runNovaSqzEngine('15m'),
     ]);
     log('all_companions_result', {
       sirine: { status: sirine.status, reason: sirine.reason },
