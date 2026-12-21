@@ -1,1 +1,41 @@
-{}
+{
+  "sent_ids": [
+    "2c8b8578a35b3d1c"
+  ],
+  "last_timestamps": {
+    "XAUUSD|1H|BUY": 1797807600000
+  },
+  "last_signal": {
+    "style": "trend_pullback",
+    "regime": "TRANSITION",
+    "direction": "BUY",
+    "entry_ref": 3652.92,
+    "stop_loss": 3635.18,
+    "take_profit_1": 3668.12,
+    "take_profit_2": 3688.39,
+    "atr": 12.67,
+    "bar_index": 241,
+    "setup": "Bullish CHoCH (BUY)",
+    "reason": "Closed body crossed past swing level (3644.48), RSI=55.0",
+    "htf_bias": "BEAR",
+    "htf_aligned": false,
+    "htf_note": "4H closed EMA10<EMA21 & close<3657.68",
+    "raw_entry_ref": 3652.92,
+    "entry": 3652.92,
+    "sl": 3635.18,
+    "tp": 3688.39,
+    "rr": 2,
+    "timestamp": "2026-12-20T23:00:00Z",
+    "bar_close_ts": "2026-12-21T00:00:00Z",
+    "symbol": "XAUUSD",
+    "timeframe": "1H",
+    "tf": "1H",
+    "side": "BUY",
+    "signal_id": "2c8b8578a35b3d1c",
+    "dedup_key": "XAUUSD:1H:2026-12-21T00:00:00Z:BUY:2c8b8578a35b3d1c",
+    "source_name": "revo:binance_vision_paxg",
+    "calibration_offset": 0,
+    "is_fallback_historical": false
+  },
+  "updated_at": "2026-12-21T00:17:54.825Z"
+}
