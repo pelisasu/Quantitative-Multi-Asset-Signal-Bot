@@ -345,8 +345,9 @@ async function main() {
     const anyTgError = settled.some(
       (s) => s.status === 'fulfilled' && s.value?.status === 'telegram_error'
     );
+    const anyCompanionReject = settled.some((s) => s.status === 'rejected');
     const anyFatalReject = !mainOk;
-    if (anyTgError || anyFatalReject) {
+    if (anyTgError || anyFatalReject || anyCompanionReject) {
       process.exitCode = 1;
     }
     return;

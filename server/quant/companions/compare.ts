@@ -167,14 +167,15 @@ export async function runCompareEngine(interval = '1h'): Promise<CompareRunResul
     isFallbackHistorical: false,
   });
 
-  const persisted = readJsonState<CompareState>(COMPARE_STATE_FILE, {
-    sent_ids: [],
-    last_timestamps: {},
-    last_signal: null,
-    updated_at: null,
-  });
+  const persistedRaw = readJsonState<Partial<CompareState>>(COMPARE_STATE_FILE, {});
+  const persisted: CompareState = {
+    sent_ids: Array.isArray(persistedRaw.sent_ids) ? persistedRaw.sent_ids.filter((x): x is string => typeof x === 'string') : [],
+    last_timestamps: persistedRaw.last_timestamps && typeof persistedRaw.last_timestamps === 'object' ? persistedRaw.last_timestamps : {},
+    last_signal: persistedRaw.last_signal ?? null,
+    updated_at: typeof persistedRaw.updated_at === 'string' ? persistedRaw.updated_at : null,
+  };
   const normTs: Record<string, number> = {};
-  for (const [k, v] of Object.entries(persisted.last_timestamps || {})) {
+  for (const [k, v] of Object.entries(persisted.last_timestamps)) {
     const ms = normalizeEpochMs(v);
     if (ms !== null) normTs[k] = ms;
   }

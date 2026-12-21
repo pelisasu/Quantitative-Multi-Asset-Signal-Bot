@@ -185,12 +185,13 @@ export async function runSirineEngine(): Promise<SirineRunResult> {
   }
 
   const events = detectSirineEvents(features, idx, meta.actual_interval);
-  const state = readJsonState<SirineState>(SIRINE_STATE_FILE, {
-    sent_event_ids: [],
-    last_kind_ts: {},
-    last_check_ts: null,
-    last_events: [],
-  });
+  const rawState = readJsonState<Partial<SirineState>>(SIRINE_STATE_FILE, {});
+  const state: SirineState = {
+    sent_event_ids: Array.isArray(rawState.sent_event_ids) ? rawState.sent_event_ids.filter((x): x is string => typeof x === 'string') : [],
+    last_kind_ts: rawState.last_kind_ts && typeof rawState.last_kind_ts === 'object' ? rawState.last_kind_ts : {},
+    last_check_ts: typeof rawState.last_check_ts === 'string' ? rawState.last_check_ts : null,
+    last_events: Array.isArray(rawState.last_events) ? rawState.last_events : [],
+  };
   const nowIso = new Date().toISOString();
 
   if (events.length === 0) {

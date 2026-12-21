@@ -586,13 +586,14 @@ export async function runNovaSqzEngine(interval = '1h'): Promise<NovaSqzRunResul
 
   const evaluated = evaluateNovaSqz(closed, idx, DEFAULT_NOVA_SQZ_PARAMS, { checkSession: true });
   const nowIso = new Date().toISOString();
-  const persisted = readJsonState<NovaSqzState>(NOVA_SQZ_STATE_FILE, {
-    sent_ids: [],
-    last_timestamps: {},
-    last_signal: null,
-    last_snapshot: null,
-    updated_at: null,
-  });
+  const persistedRaw = readJsonState<Partial<NovaSqzState>>(NOVA_SQZ_STATE_FILE, {});
+  const persisted: NovaSqzState = {
+    sent_ids: Array.isArray(persistedRaw.sent_ids) ? persistedRaw.sent_ids.filter((x): x is string => typeof x === 'string') : [],
+    last_timestamps: persistedRaw.last_timestamps && typeof persistedRaw.last_timestamps === 'object' ? persistedRaw.last_timestamps : {},
+    last_signal: persistedRaw.last_signal ?? null,
+    last_snapshot: persistedRaw.last_snapshot ?? null,
+    updated_at: typeof persistedRaw.updated_at === 'string' ? persistedRaw.updated_at : null,
+  };
 
   if (!evaluated.signal) {
     writeJsonStateAtomic(NOVA_SQZ_STATE_FILE, {
