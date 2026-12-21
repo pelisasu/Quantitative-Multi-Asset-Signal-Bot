@@ -1,0 +1,50 @@
+{
+  "sent_ids": [
+    "2eb45588d6e1fe2c"
+  ],
+  "last_timestamps": {
+    "XAUUSD|15M|BUY": 1797807600000
+  },
+  "last_signal": {
+    "style": "trend_pullback",
+    "regime": "TREND_EXPANSION",
+    "direction": "BUY",
+    "entry_ref": 3647.34,
+    "stop_loss": 3634.64,
+    "take_profit_1": 3665.13,
+    "take_profit_2": 3680.37,
+    "atr": 5.77,
+    "bar_index": 146,
+    "setup": "NOVA-SQZ Volatility Ignition (BUY)",
+    "reason": "Coil=0.57 -> TR=3.03x, VWAP=3634.76±3.36, CLV=0.99, Vol=17.66x",
+    "raw_entry_ref": 3647.34,
+    "entry": 3647.34,
+    "sl": 3634.64,
+    "tp": 3680.37,
+    "rr": 2.6,
+    "timestamp": "2026-12-20T23:00:00Z",
+    "bar_close_ts": "2026-12-20T23:15:00Z",
+    "symbol": "XAUUSD",
+    "timeframe": "15M",
+    "tf": "15M",
+    "side": "BUY",
+    "signal_id": "2eb45588d6e1fe2c",
+    "dedup_key": "XAUUSD:15M:2026-12-20T23:15:00Z:BUY:2eb45588d6e1fe2c",
+    "source_name": "nova_sqz:binance_vision_paxg",
+    "calibration_offset": 0,
+    "is_fallback_historical": false
+  },
+  "last_snapshot": {
+    "vwap": 3639.047940854919,
+    "vwapStd": 4.425219795973147,
+    "baselineTr": 6.006874999999989,
+    "compressionRatioNow": 0.7610030173759187,
+    "minCompressionRecent": 0.5732222101959009,
+    "coiled": true,
+    "clv": 0.8998778998779305,
+    "trMultiple": 1.363437727603723,
+    "volumeChecked": true,
+    "volumeRatio": 3.365364183332829
+  },
+  "updated_at": "2026-12-21T00:14:51.529Z"
+}
