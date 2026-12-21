@@ -49,6 +49,7 @@ on:
 permissions:
   contents: write
   actions: write
+  issues: write
 
 # Satu grup untuk seluruh pipeline yang menulis state-data
 # agar state JSON tidak pernah mengalami race condition.
@@ -173,6 +174,35 @@ jobs:
           fi
           gh api -X POST "repos/${REPO}/actions/workflows/bot_audit.yml/dispatches" -f ref=main \
             || echo "::warning::dispatch bot_audit.yml gagal"
+
+      - name: Write GitHub Step Summary (6-engine scoreboard)
+        if: always() && github.event_name != 'pull_request'
+        continue-on-error: true
+        run: |
+          set -euo pipefail
+          npx tsx server/cli.ts --mode scoreboard --out public_scoreboard >/dev/null
+          if [ -f public_scoreboard/summary.md ]; then
+            cat public_scoreboard/summary.md >> "$GITHUB_STEP_SUMMARY"
+          fi
+          rm -rf public_scoreboard
+
+      - name: Open or comment incident Issue (production failure)
+        if: failure() && github.event_name != 'pull_request'
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          TITLE="[INCIDENT] Production Quant Bot Failure"
+          BODY=$(printf 'Run produksi gagal pada **%s** (`%s`, run_id=`%s`).\n\nCek log: https://github.com/%s/actions/runs/%s' "$(date -u +%FT%TZ)" "${{ github.event.inputs.mode || 'all-live' }}" "${GITHUB_RUN_ID}" "${REPO}" "${GITHUB_RUN_ID}")
+          EXISTING=$(gh issue list --repo "$REPO" --state open --search "in:title \"${TITLE}\"" --json number --jq '.[0].number // ""' 2>/dev/null || echo "")
+          if [ -n "$EXISTING" ]; then
+            gh issue comment "$EXISTING" --repo "$REPO" --body "$BODY"
+          else
+            gh label create "incident" --repo "$REPO" --color "d73a4a" --description "Automated production bot failure alert" >/dev/null 2>&1 || true
+            gh issue create --repo "$REPO" --title "$TITLE" --label "incident" --body "$BODY"
+          fi
 
       - name: Dead-man's switch alarm (production failure)
         if: failure() && github.event_name != 'pull_request'

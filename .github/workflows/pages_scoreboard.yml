@@ -1,0 +1,86 @@
+name: GitHub Pages Scoreboard (Read-Only Dashboard)
+
+on:
+  schedule:
+    - cron: "20 * * * *" # Refresh dashboard tiap jam
+  workflow_run:
+    workflows: ["Weekly Digest (Rekap Mingguan ke Telegram)"]
+    types: [completed]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages-scoreboard
+  cancel-in-progress: true
+
+jobs:
+  build-and-deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Cache node_modules
+        id: cache-nm
+        uses: actions/cache@v4
+        with:
+          path: node_modules
+          key: nm-${{ runner.os }}-node22-${{ hashFiles('package.json', 'package-lock.json', 'bun.lock') }}
+
+      - name: Install dependencies (cache miss only)
+        if: steps.cache-nm.outputs.cache-hit != 'true'
+        run: |
+          if [ -f package-lock.json ]; then
+            npm ci --no-audit --no-fund
+          else
+            npm install --no-audit --no-fund
+          fi
+
+      - name: Restore durable state (state-data, READ-ONLY)
+        run: |
+          set -euo pipefail
+          if git ls-remote --exit-code origin refs/heads/state-data >/dev/null 2>&1; then
+            git fetch --depth=1 origin state-data:refs/remotes/origin/state-data
+            for f in state_latest_signals.json sirine_state.json fund1_state.json compare_state.json analyst_state.json analyst_journal.jsonl nova_sqz_state.json nova_sqz_journal.jsonl; do
+              if git cat-file -e "origin/state-data:$f" 2>/dev/null; then
+                git show "origin/state-data:$f" > "$f"
+                echo "Restored $f"
+              fi
+            done
+          fi
+
+      - name: Build static scoreboard (zero secrets)
+        run: |
+          set -euo pipefail
+          npx tsx server/cli.ts --mode scoreboard --out public_scoreboard
+          cat public_scoreboard/summary.md >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Configure GitHub Pages
+        id: pages-cfg
+        continue-on-error: true
+        uses: actions/configure-pages@v5
+
+      - name: Upload Pages artifact
+        if: steps.pages-cfg.outcome == 'success'
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: public_scoreboard
+
+      - name: Deploy to GitHub Pages
+        id: deployment
+        if: steps.pages-cfg.outcome == 'success'
+        continue-on-error: true
+        uses: actions/deploy-pages@v4

@@ -11,6 +11,7 @@ concurrency:
 
 permissions:
   contents: read
+  issues: write
 
 jobs:
   weekly-digest:
@@ -25,15 +26,15 @@ jobs:
         with:
           node-version: "22"
 
-      - name: Cache npm dependencies
+      - name: Cache node_modules
+        id: cache-nm
         uses: actions/cache@v4
         with:
-          path: ~/.npm
-          key: npm-${{ runner.os }}-node22-${{ hashFiles('package.json', 'package-lock.json', 'bun.lock') }}
-          restore-keys: |
-            npm-${{ runner.os }}-node22-
+          path: node_modules
+          key: nm-${{ runner.os }}-node22-${{ hashFiles('package.json', 'package-lock.json', 'bun.lock') }}
 
-      - name: Install dependencies
+      - name: Install dependencies (cache miss only)
+        if: steps.cache-nm.outputs.cache-hit != 'true'
         run: |
           if [ -f package-lock.json ]; then
             npm ci --no-audit --no-fund
@@ -41,30 +42,72 @@ jobs:
             npm install --no-audit --no-fund
           fi
 
-      - name: Restore durable state (state-data, READ-ONLY)
+      - name: Restore full durable state (state-data, READ-ONLY)
         run: |
           set -euo pipefail
-          STATE_REF=$(git ls-remote --heads origin refs/heads/state-data)
-          if [ -n "$STATE_REF" ]; then
+          if git ls-remote --exit-code origin refs/heads/state-data >/dev/null 2>&1; then
             git fetch --depth=1 origin state-data:refs/remotes/origin/state-data
-            if git cat-file -e "origin/state-data:state_latest_signals.json" 2>/dev/null; then
-              git show "origin/state-data:state_latest_signals.json" > state_latest_signals.json
-            fi
+            for f in state_latest_signals.json sirine_state.json fund1_state.json compare_state.json analyst_state.json analyst_journal.jsonl nova_sqz_state.json nova_sqz_journal.jsonl; do
+              if git cat-file -e "origin/state-data:$f" 2>/dev/null; then
+                git show "origin/state-data:$f" > "$f"
+                echo "Restored $f"
+              fi
+            done
           else
             echo "state-data branch not present yet (first run)"
           fi
 
-      - name: Run health check & send weekly status digest
+      - name: Generate scoreboard, Step Summary & run health check
+        run: |
+          set -euo pipefail
+          npx tsx server/cli.ts --mode check
+          npx tsx server/cli.ts --mode scoreboard --out public_scoreboard
+          cat public_scoreboard/summary.md >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Update pinned Weekly Scoreboard Issue
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          TITLE="[SCOREBOARD] Weekly Quant Armada Status"
+          EXISTING=$(gh issue list --repo "$REPO" --state open --search "in:title \"${TITLE}\"" --json number --jq '.[0].number // ""' 2>/dev/null || echo "")
+          if [ -n "$EXISTING" ]; then
+            gh issue edit "$EXISTING" --repo "$REPO" --body-file public_scoreboard/summary.md
+            echo "Updated scoreboard issue #$EXISTING"
+          else
+            gh label create "scoreboard" --repo "$REPO" --color "0e8a16" --description "Automated weekly quant bot scoreboard" >/dev/null 2>&1 || true
+            gh issue create --repo "$REPO" --title "$TITLE" --label "scoreboard" --body-file public_scoreboard/summary.md
+          fi
+
+      - name: Upload 30-day backup artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          retention-days: 30
+          name: weekly-quant-backup-${{ github.run_number }}
+          path: |
+            state_latest_signals.json
+            sirine_state.json
+            fund1_state.json
+            compare_state.json
+            analyst_state.json
+            analyst_journal.jsonl
+            nova_sqz_state.json
+            nova_sqz_journal.jsonl
+            public_scoreboard/
+          if-no-files-found: ignore
+
+      - name: Send weekly status digest to Telegram
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
         run: |
           set -euo pipefail
-          CHECK_OUT=$(npx tsx server/cli.ts --mode check)
-          echo "$CHECK_OUT"
           if [ -n "${TELEGRAM_BOT_TOKEN:-}" ] && [ -n "${TELEGRAM_CHAT_ID:-}" ]; then
-            LAST_SIG=$(node -e "const fs=require('fs'); const esc=s=>String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;'); if(fs.existsSync('state_latest_signals.json')){const s=JSON.parse(fs.readFileSync('state_latest_signals.json','utf8')); console.log(esc(s.last_signal ? s.last_signal.direction+' '+s.last_signal.symbol+' '+s.last_signal.timeframe+' @ '+s.last_signal.entry_ref+' ('+(s.last_signal.bar_close_ts||s.last_signal.timestamp)+')' : 'belum ada sinyal tersimpan'));}else{console.log('belum ada file state');}")
-            MSG=$(printf '<b>Weekly Digest (Node.js Quant Bot)</b>\nStatus self-test: PASS\nSinyal tersimpan terakhir: %s' "${LAST_SIG}")
+            DIGEST=$(node -e "const fs=require('fs'); const esc=s=>String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;'); const d=JSON.parse(fs.readFileSync('public_scoreboard/data.json','utf8')); const lines=d.engines.map(e=>'• '+esc(e.engine)+' ('+esc(e.timeframe)+'): '+esc(e.last_side||'WAIT')+(e.last_entry!==null?' @ '+e.last_entry.toFixed(2):'')+' [n='+e.sent_count+']'); console.log('Makro: '+esc(d.macro_regime)+'\nTotal OP: '+d.total_sent_signals+'\n'+lines.join('\n'));")
+            MSG=$(printf '<b>Weekly Digest — XAUUSD Quant Armada</b>\nStatus self-test: PASS (16/16)\n%s' "${DIGEST}")
             curl -sf --max-time 15 -X POST "https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendMessage" \
               -d chat_id="${TELEGRAM_CHAT_ID}" \
               -d parse_mode=HTML \
@@ -81,9 +124,10 @@ jobs:
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
         run: |
           if [ -n "${TELEGRAM_BOT_TOKEN:-}" ] && [ -n "${TELEGRAM_CHAT_ID:-}" ]; then
+            MSG=$(printf '<b>Digest Mingguan GAGAL</b> pada %s. Rekap mingguan tidak terkirim — cek tab Actions.' "$(date -u +%FT%TZ)")
             curl -sf --max-time 15 -X POST "https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendMessage" \
               -d chat_id="${TELEGRAM_CHAT_ID}" \
               -d parse_mode=HTML \
-              --data-urlencode text="⚠️ <b>Digest Mingguan GAGAL</b> pada $(date -u +%FT%TZ). Rekap mingguan tidak terkirim — cek tab Actions." \
+              --data-urlencode "text=${MSG}" \
               || echo "::warning::Telegram failure alarm curl gagal"
           fi

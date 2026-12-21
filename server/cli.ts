@@ -24,6 +24,7 @@ import { runFund1Engine } from './quant/companions/fund1.ts';
 import { runCompareEngine } from './quant/companions/compare.ts';
 import { runRevoAnalystEngine } from './quant/companions/revo.ts';
 import { backtestNovaSqz, runNovaSqzEngine } from './quant/companions/novaSqz.ts';
+import { writeScoreboardArtifacts } from './quant/scoreboard.ts';
 import type { BuiltSignal } from './quant/types.ts';
 
 function getArg(flag: string, fallback: string): string {
@@ -266,6 +267,18 @@ async function main() {
     const res = await runNovaSqzEngine(interval);
     log('nova_sqz_result', res as unknown as Record<string, unknown>);
     if (res.status === 'telegram_error') process.exitCode = 1;
+    return;
+  }
+
+  if (mode === 'scoreboard') {
+    const outDir = getArg('--out', 'public_scoreboard');
+    const res = writeScoreboardArtifacts(outDir);
+    log('scoreboard_generated', {
+      out_dir: res.outDir,
+      macro_regime: res.snapshot.macro_regime,
+      total_sent_signals: res.snapshot.total_sent_signals,
+      journal_rows: res.snapshot.recent_journal.length,
+    });
     return;
   }
 
