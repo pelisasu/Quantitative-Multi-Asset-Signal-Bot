@@ -1,38 +1,39 @@
 {
   "sent_ids": [
-    "234591e8337eebe1"
+    "234591e8337eebe1",
+    "5022da1053e5b3ea"
   ],
   "last_timestamps": {
-    "XAUUSD|1H|SELL": 1797854400000
+    "XAUUSD|1H|SELL": 1797912000000
   },
   "last_signal": {
     "style": "trend_pullback",
     "regime": "TRANSITION",
     "direction": "SELL",
-    "entry_ref": 3616.31,
-    "stop_loss": 3634.44,
-    "take_profit_1": 3598.18,
-    "take_profit_2": 3580.05,
-    "atr": 12.09,
+    "entry_ref": 3595.68,
+    "stop_loss": 3613.56,
+    "take_profit_1": 3577.8,
+    "take_profit_2": 3559.92,
+    "atr": 11.92,
     "bar_index": 242,
     "setup": "TSMOM+Donchian20 Breakout (SELL)",
-    "reason": "close=3616.31 broke past-only Donchian20 [3617.42, 3666.70], mom10=-0.35%",
-    "raw_entry_ref": 3616.31,
-    "entry": 3616.31,
-    "sl": 3634.44,
-    "tp": 3580.05,
+    "reason": "close=3581.67 broke past-only Donchian20 [3587.01, 3630.32], mom10=-0.50%",
+    "raw_entry_ref": 3581.67,
+    "entry": 3595.68,
+    "sl": 3613.56,
+    "tp": 3559.92,
     "rr": 2,
-    "timestamp": "2026-12-21T12:00:00Z",
-    "bar_close_ts": "2026-12-21T13:00:00Z",
+    "timestamp": "2026-12-22T04:00:00Z",
+    "bar_close_ts": "2026-12-22T05:00:00Z",
     "symbol": "XAUUSD",
     "timeframe": "1H",
     "tf": "1H",
     "side": "SELL",
-    "signal_id": "234591e8337eebe1",
-    "dedup_key": "XAUUSD:1H:2026-12-21T13:00:00Z:SELL:234591e8337eebe1",
+    "signal_id": "5022da1053e5b3ea",
+    "dedup_key": "XAUUSD:1H:2026-12-22T05:00:00Z:SELL:5022da1053e5b3ea",
     "source_name": "compare:binance_vision_paxg",
-    "calibration_offset": 0,
+    "calibration_offset": 14.01,
     "is_fallback_historical": false
   },
-  "updated_at": "2026-12-21T13:00:51.964Z"
+  "updated_at": "2026-12-22T05:00:45.289Z"
 }

@@ -1,10 +1,21 @@
 {
   "sent_event_ids": [
-    "ff4fd77d062b5f"
+    "ff4fd77d062b5f",
+    "8a58c173e5a70e"
   ],
   "last_kind_ts": {
-    "DONCHIAN55_BREAK_DOWN": 1797861600000
+    "DONCHIAN55_BREAK_DOWN": 1797915600000
   },
-  "last_check_ts": "2026-12-22T04:55:28.706Z",
-  "last_events": []
+  "last_check_ts": "2026-12-22T05:00:44.879Z",
+  "last_events": [
+    {
+      "event_id": "8a58c173e5a70e",
+      "kind": "DONCHIAN55_BREAK_DOWN",
+      "severity": "HIGH",
+      "bar_open_ts": "2026-12-22T04:00:00.000Z",
+      "bar_close_ts": "2026-12-22T05:00:00Z",
+      "price": 3581.67,
+      "detail": "Close 3581.67 < Donchian-55 low 3587.01"
+    }
+  ]
 }

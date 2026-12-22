@@ -1,43 +1,44 @@
 {
   "sent_ids": [
     "2c8b8578a35b3d1c",
-    "234591e8337eebe1"
+    "234591e8337eebe1",
+    "5022da1053e5b3ea"
   ],
   "last_timestamps": {
     "XAUUSD|1H|BUY": 1797807600000,
-    "XAUUSD|1H|SELL": 1797854400000
+    "XAUUSD|1H|SELL": 1797912000000
   },
   "last_signal": {
     "style": "trend_pullback",
     "regime": "TRANSITION",
     "direction": "SELL",
-    "entry_ref": 3616.31,
-    "stop_loss": 3633.23,
-    "take_profit_1": 3601.81,
-    "take_profit_2": 3582.47,
-    "atr": 12.09,
+    "entry_ref": 3595.73,
+    "stop_loss": 3612.42,
+    "take_profit_1": 3581.43,
+    "take_profit_2": 3562.35,
+    "atr": 11.92,
     "bar_index": 242,
     "setup": "Bearish BOS (SELL)",
-    "reason": "Closed body crossed past swing level (3617.42), RSI=39.5",
+    "reason": "Closed body crossed past swing level (3587.01), RSI=30.7",
     "htf_bias": "BEAR",
     "htf_aligned": true,
-    "htf_note": "4H closed EMA10<EMA21 & close<3650.09",
-    "raw_entry_ref": 3616.31,
-    "entry": 3616.31,
-    "sl": 3633.23,
-    "tp": 3582.47,
+    "htf_note": "4H closed EMA10<EMA21 & close<3635.45",
+    "raw_entry_ref": 3581.67,
+    "entry": 3595.73,
+    "sl": 3612.42,
+    "tp": 3562.35,
     "rr": 2,
-    "timestamp": "2026-12-21T12:00:00Z",
-    "bar_close_ts": "2026-12-21T13:00:00Z",
+    "timestamp": "2026-12-22T04:00:00Z",
+    "bar_close_ts": "2026-12-22T05:00:00Z",
     "symbol": "XAUUSD",
     "timeframe": "1H",
     "tf": "1H",
     "side": "SELL",
-    "signal_id": "234591e8337eebe1",
-    "dedup_key": "XAUUSD:1H:2026-12-21T13:00:00Z:SELL:234591e8337eebe1",
+    "signal_id": "5022da1053e5b3ea",
+    "dedup_key": "XAUUSD:1H:2026-12-22T05:00:00Z:SELL:5022da1053e5b3ea",
     "source_name": "revo:binance_vision_paxg",
-    "calibration_offset": 0,
+    "calibration_offset": 14.06,
     "is_fallback_historical": false
   },
-  "updated_at": "2026-12-21T13:00:52.299Z"
+  "updated_at": "2026-12-22T05:00:45.799Z"
 }
