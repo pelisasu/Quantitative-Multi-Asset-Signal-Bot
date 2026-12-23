@@ -1,31 +1,31 @@
 {
-  "last_sent_date": "2026-12-22",
+  "last_sent_date": "2026-12-23",
   "last_regime": "GOLD_HEADWIND",
-  "last_report_ts": "2026-12-22T00:00:51.258Z",
+  "last_report_ts": "2026-12-23T00:00:52.053Z",
   "metrics": [
     {
       "symbol": "DX-Y.NYB",
       "label": "DXY (USD Index)",
-      "last_close": 106.14,
-      "change_5d_pct": 0.21,
-      "change_20d_pct": 2.25,
-      "last_date_utc": "2026-12-21"
+      "last_close": 106.13,
+      "change_5d_pct": 0.38,
+      "change_20d_pct": 1.73,
+      "last_date_utc": "2026-12-22"
     },
     {
       "symbol": "^TNX",
       "label": "US10Y Yield",
       "last_close": 5.01,
-      "change_5d_pct": 3.11,
-      "change_20d_pct": 2,
-      "last_date_utc": "2026-12-21"
+      "change_5d_pct": 3.55,
+      "change_20d_pct": 1.89,
+      "last_date_utc": "2026-12-22"
     },
     {
       "symbol": "^VIX",
       "label": "VIX Volatility",
-      "last_close": 17,
-      "change_5d_pct": -30.92,
-      "change_20d_pct": -36.14,
-      "last_date_utc": "2026-12-21"
+      "last_close": 17.35,
+      "change_5d_pct": -31.69,
+      "change_20d_pct": -34.18,
+      "last_date_utc": "2026-12-22"
     }
   ]
 }
