@@ -3,22 +3,23 @@
     "ff4fd77d062b5f",
     "8a58c173e5a70e",
     "d9b84a0158b3ad",
-    "5be738024d9c16"
+    "5be738024d9c16",
+    "6dafdbdaa95c46"
   ],
   "last_kind_ts": {
     "DONCHIAN55_BREAK_DOWN": 1797933600000,
-    "DONCHIAN55_BREAK_UP": 1798081200000
+    "DONCHIAN55_BREAK_UP": 1798095600000
   },
-  "last_check_ts": "2026-12-24T06:55:28.774Z",
+  "last_check_ts": "2026-12-24T07:00:43.413Z",
   "last_events": [
     {
-      "event_id": "25b05ef5c33745",
+      "event_id": "6dafdbdaa95c46",
       "kind": "DONCHIAN55_BREAK_UP",
       "severity": "HIGH",
-      "bar_open_ts": "2026-12-24T05:00:00.000Z",
-      "bar_close_ts": "2026-12-24T06:00:00Z",
-      "price": 3628.1,
-      "detail": "Close 3628.10 > Donchian-55 high 3620.32"
+      "bar_open_ts": "2026-12-24T06:00:00.000Z",
+      "bar_close_ts": "2026-12-24T07:00:00Z",
+      "price": 3630.93,
+      "detail": "Close 3630.93 > Donchian-55 high 3628.59"
     }
   ]
 }
