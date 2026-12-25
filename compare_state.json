@@ -5,40 +5,41 @@
     "41b2b7a74c13f7e9",
     "ad2f4898505a1fb4",
     "e362789bfbbcb249",
-    "f8742bff051eb4a4"
+    "f8742bff051eb4a4",
+    "680e59f98e654eab"
   ],
   "last_timestamps": {
     "XAUUSD|1H|SELL": 1798030800000,
-    "XAUUSD|1H|BUY": 1798077600000
+    "XAUUSD|1H|BUY": 1798214400000
   },
   "last_signal": {
     "style": "trend_pullback",
     "regime": "TRANSITION",
     "direction": "BUY",
-    "entry_ref": 3613.18,
-    "stop_loss": 3594.9,
-    "take_profit_1": 3631.46,
-    "take_profit_2": 3649.74,
-    "atr": 12.19,
+    "entry_ref": 3616.11,
+    "stop_loss": 3611.03,
+    "take_profit_1": 3621.19,
+    "take_profit_2": 3626.26,
+    "atr": 3.38,
     "bar_index": 242,
     "setup": "TSMOM+Donchian20 Breakout (BUY)",
-    "reason": "close=3613.18 broke past-only Donchian20 [3553.12, 3608.36], mom10=1.13%",
-    "raw_entry_ref": 3613.18,
-    "entry": 3613.18,
-    "sl": 3594.9,
-    "tp": 3649.74,
+    "reason": "close=3616.11 broke past-only Donchian20 [3610.79, 3615.19], mom10=0.09%",
+    "raw_entry_ref": 3616.11,
+    "entry": 3616.11,
+    "sl": 3611.03,
+    "tp": 3626.26,
     "rr": 2,
-    "timestamp": "2026-12-24T02:00:00Z",
-    "bar_close_ts": "2026-12-24T03:00:00Z",
+    "timestamp": "2026-12-25T16:00:00Z",
+    "bar_close_ts": "2026-12-25T17:00:00Z",
     "symbol": "XAUUSD",
     "timeframe": "1H",
     "tf": "1H",
     "side": "BUY",
-    "signal_id": "f8742bff051eb4a4",
-    "dedup_key": "XAUUSD:1H:2026-12-24T03:00:00Z:BUY:f8742bff051eb4a4",
+    "signal_id": "680e59f98e654eab",
+    "dedup_key": "XAUUSD:1H:2026-12-25T17:00:00Z:BUY:680e59f98e654eab",
     "source_name": "compare:binance_vision_paxg",
     "calibration_offset": 0,
     "is_fallback_historical": false
   },
-  "updated_at": "2026-12-24T03:00:44.511Z"
+  "updated_at": "2026-12-25T17:00:46.112Z"
 }
