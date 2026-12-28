@@ -1,15 +1,15 @@
 {
-  "last_sent_date": "2026-12-27",
+  "last_sent_date": "2026-12-28",
   "last_regime": "NEUTRAL",
-  "last_report_ts": "2026-12-27T00:00:46.517Z",
+  "last_report_ts": "2026-12-28T00:00:58.675Z",
   "metrics": [
     {
       "symbol": "DX-Y.NYB",
       "label": "DXY (USD Index)",
-      "last_close": 106.06,
-      "change_5d_pct": 0.01,
-      "change_20d_pct": 2.31,
-      "last_date_utc": "2026-12-24"
+      "last_close": 106.14,
+      "change_5d_pct": -0.14,
+      "change_20d_pct": 2.05,
+      "last_date_utc": "2026-12-27"
     },
     {
       "symbol": "^TNX",
