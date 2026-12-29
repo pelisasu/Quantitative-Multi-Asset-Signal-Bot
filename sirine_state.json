@@ -9,32 +9,24 @@
     "0c0c9293133bc6",
     "521e0f6653935e",
     "295ff078def664",
-    "51d32b72422391"
+    "51d32b72422391",
+    "093a7a3d60945c"
   ],
   "last_kind_ts": {
     "DONCHIAN55_BREAK_DOWN": 1798570800000,
     "DONCHIAN55_BREAK_UP": 1798095600000,
-    "RSI_OVERSOLD": 1798563600000
+    "RSI_OVERSOLD": 1798578000000
   },
-  "last_check_ts": "2026-12-29T20:57:02.283Z",
+  "last_check_ts": "2026-12-29T21:00:52.048Z",
   "last_events": [
     {
-      "event_id": "58505ff5059565",
+      "event_id": "093a7a3d60945c",
       "kind": "RSI_OVERSOLD",
       "severity": "HIGH",
-      "bar_open_ts": "2026-12-29T19:00:00.000Z",
-      "bar_close_ts": "2026-12-29T20:00:00Z",
-      "price": 3526.55,
-      "detail": "RSI(14)=21.7 (<=25 oversold)"
-    },
-    {
-      "event_id": "53d3e88440a414",
-      "kind": "DONCHIAN55_BREAK_DOWN",
-      "severity": "HIGH",
-      "bar_open_ts": "2026-12-29T19:00:00.000Z",
-      "bar_close_ts": "2026-12-29T20:00:00Z",
-      "price": 3526.55,
-      "detail": "Close 3526.55 < Donchian-55 low 3530.65"
+      "bar_open_ts": "2026-12-29T20:00:00.000Z",
+      "bar_close_ts": "2026-12-29T21:00:00Z",
+      "price": 3527.14,
+      "detail": "RSI(14)=22.3 (<=25 oversold)"
     }
   ]
 }
