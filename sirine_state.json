@@ -17,6 +17,16 @@
     "DONCHIAN55_BREAK_UP": 1798095600000,
     "RSI_OVERSOLD": 1798578000000
   },
-  "last_check_ts": "2026-12-29T23:56:07.119Z",
-  "last_events": []
+  "last_check_ts": "2026-12-30T00:00:46.332Z",
+  "last_events": [
+    {
+      "event_id": "81584d2d2cfaba",
+      "kind": "RSI_OVERSOLD",
+      "severity": "HIGH",
+      "bar_open_ts": "2026-12-29T23:00:00.000Z",
+      "bar_close_ts": "2026-12-30T00:00:00Z",
+      "price": 3525.38,
+      "detail": "RSI(14)=23.5 (<=25 oversold)"
+    }
+  ]
 }
