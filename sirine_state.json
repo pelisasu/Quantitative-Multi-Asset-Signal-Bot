@@ -11,13 +11,35 @@
     "295ff078def664",
     "51d32b72422391",
     "093a7a3d60945c",
-    "b84b067487938c"
+    "b84b067487938c",
+    "592efade3afa9d",
+    "da22bd4d0c7ad2"
   ],
   "last_kind_ts": {
-    "DONCHIAN55_BREAK_DOWN": 1798635600000,
+    "DONCHIAN55_BREAK_DOWN": 1798650000000,
     "DONCHIAN55_BREAK_UP": 1798095600000,
-    "RSI_OVERSOLD": 1798578000000
+    "RSI_OVERSOLD": 1798578000000,
+    "ATR_VOL_SPIKE": 1798650000000
   },
-  "last_check_ts": "2026-12-30T16:55:29.505Z",
-  "last_events": []
+  "last_check_ts": "2026-12-30T17:00:43.820Z",
+  "last_events": [
+    {
+      "event_id": "592efade3afa9d",
+      "kind": "DONCHIAN55_BREAK_DOWN",
+      "severity": "HIGH",
+      "bar_open_ts": "2026-12-30T16:00:00.000Z",
+      "bar_close_ts": "2026-12-30T17:00:00Z",
+      "price": 3506.36,
+      "detail": "Close 3506.36 < Donchian-55 low 3508.28"
+    },
+    {
+      "event_id": "da22bd4d0c7ad2",
+      "kind": "ATR_VOL_SPIKE",
+      "severity": "HIGH",
+      "bar_open_ts": "2026-12-30T16:00:00.000Z",
+      "bar_close_ts": "2026-12-30T17:00:00Z",
+      "price": 3506.36,
+      "detail": "ATR Z-score=2.62 (>=2.5 spike volatilitas)"
+    }
+  ]
 }
