@@ -22,16 +22,6 @@
     "RSI_OVERSOLD": 1798578000000,
     "ATR_VOL_SPIKE": 1798686000000
   },
-  "last_check_ts": "2026-12-31T04:55:30.312Z",
-  "last_events": [
-    {
-      "event_id": "d2b531409f9fe5",
-      "kind": "ATR_VOL_SPIKE",
-      "severity": "HIGH",
-      "bar_open_ts": "2026-12-31T03:00:00.000Z",
-      "bar_close_ts": "2026-12-31T04:00:00Z",
-      "price": 3555.97,
-      "detail": "ATR Z-score=2.80 (>=2.5 spike volatilitas)"
-    }
-  ]
+  "last_check_ts": "2026-12-31T05:00:40.817Z",
+  "last_events": []
 }
