@@ -41,17 +41,6 @@
     "calibration_offset": 13.68,
     "is_fallback_historical": false
   },
-  "last_snapshot": {
-    "vwap": 3558.5033968425396,
-    "vwapStd": 1.8619468153951313,
-    "baselineTr": 3.4304166666666824,
-    "compressionRatioNow": 0.25142718328675834,
-    "minCompressionRecent": 0.25142718328675834,
-    "coiled": true,
-    "clv": 1,
-    "trMultiple": 0.002915097777301562,
-    "volumeChecked": true,
-    "volumeRatio": 1.2712914647333708
-  },
-  "updated_at": "2027-01-01T03:55:36.146Z"
+  "last_snapshot": null,
+  "updated_at": "2027-01-01T04:00:44.652Z"
 }
