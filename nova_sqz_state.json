@@ -42,16 +42,16 @@
     "is_fallback_historical": false
   },
   "last_snapshot": {
-    "vwap": 3558.501575390578,
-    "vwapStd": 1.3116037942958552,
-    "baselineTr": 5.234791666666685,
-    "compressionRatioNow": 0.20702829625501462,
-    "minCompressionRecent": 0.16325282788137857,
+    "vwap": 3558.689988514372,
+    "vwapStd": 1.458224334179827,
+    "baselineTr": 5.071666666666687,
+    "compressionRatioNow": 0.24671376930659852,
+    "minCompressionRecent": 0.17182662538698779,
     "coiled": true,
-    "clv": 0.1485148514852399,
-    "trMultiple": 0.3858797309666844,
+    "clv": 0.16129032258028236,
+    "trMultiple": 0.18337167269138993,
     "volumeChecked": true,
-    "volumeRatio": 1.8939485374419116
+    "volumeRatio": 0.418775920384578
   },
-  "updated_at": "2027-01-01T01:55:27.509Z"
+  "updated_at": "2027-01-01T02:01:02.592Z"
 }
